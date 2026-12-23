@@ -6,16 +6,20 @@ use mors_kernel::engine::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self, Read},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
 };
+
+static DIRECT_COLUMN_STREAM_HITS: AtomicU64 = AtomicU64::new(0);
+static ROW_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
+static MIDSTREAM_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
 
 struct Connection {
     state: Mutex<Session>,
@@ -25,8 +29,14 @@ struct Connection {
     cancel: Arc<AtomicBool>,
     closed: AtomicBool,
 }
+// One slot per session, already sized for Reply. Avoid boxing on every continuation.
+#[allow(clippy::large_enum_variant)]
+enum PendingPayload {
+    Reply(Reply),
+    PreEncodedBatches(VecDeque<Vec<u8>>),
+}
 struct Pending {
-    reply: Reply,
+    payload: PendingPayload,
     stage: u8,
     sequence: u64,
     status: TypedStatus,
@@ -407,14 +417,47 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 if typed {
                     session.validate_typed_select(&sql, &params)?;
                 }
+                let mut sink = if typed {
+                    Some(typed_batch::TypedBatchSink::new_strict())
+                } else if adaptive {
+                    Some(typed_batch::TypedBatchSink::new_adaptive())
+                } else {
+                    None
+                };
+                let receiver = sink
+                    .as_mut()
+                    .map(|s| s as &mut dyn mors_kernel::engine::ColumnResultSink);
                 let reply = if prepared_execution {
                     if prepare {
                         return Err(invalid());
                     }
-                    session.execute_prepared(&sql, &params)?
+                    session.execute_prepared_with_sink(&sql, &params, receiver)?
                 } else {
-                    session.execute(&sql, &params, prepare)?
+                    session.execute_with_sink(&sql, &params, prepare, receiver)?
                 };
+                if let Some(sink) = sink {
+                    if sink.is_active() {
+                        debug_assert!(reply.rows.is_empty());
+                        let (schema, batches) = sink.finish()?;
+                        *connection
+                            .pending
+                            .lock()
+                            .map_err(|_| internal("session poisoned"))? = Some(Pending {
+                            payload: PendingPayload::PreEncodedBatches(batches),
+                            stage: 2,
+                            sequence: 1,
+                            status: TypedStatus::from_reply(&reply),
+                        });
+                        DIRECT_COLUMN_STREAM_HITS.fetch_add(1, Ordering::Relaxed);
+                        return Ok(schema);
+                    }
+                    let counter = if sink.fell_back() {
+                        &MIDSTREAM_FALLBACK_HITS
+                    } else {
+                        &ROW_FALLBACK_HITS
+                    };
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
                 if typed && reply.columns.is_empty() {
                     return Err(Error::unsupported("typed_batch requires a SELECT result"));
                 }
@@ -451,13 +494,35 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .take()
                     .ok_or_else(|| internal("no result continuation"))?
             };
-            let value = frame_reply(
-                &connection,
-                stored.reply,
-                stored.stage,
-                stored.sequence,
-                stored.status,
-            );
+            let value = match stored.payload {
+                PendingPayload::Reply(reply) => frame_reply(
+                    &connection,
+                    reply,
+                    stored.stage,
+                    stored.sequence,
+                    stored.status,
+                ),
+                PendingPayload::PreEncodedBatches(mut batches) => {
+                    let frame = batches
+                        .pop_front()
+                        .ok_or_else(|| internal("missing pre-encoded typed batch"))?;
+                    let (payload, stage) = if batches.is_empty() {
+                        (PendingPayload::Reply(Reply::default()), 3)
+                    } else {
+                        (PendingPayload::PreEncodedBatches(batches), 2)
+                    };
+                    *connection
+                        .pending
+                        .lock()
+                        .map_err(|_| internal("session poisoned"))? = Some(Pending {
+                        payload,
+                        stage,
+                        sequence: stored.sequence + 1,
+                        status: stored.status,
+                    });
+                    Ok(frame)
+                }
+            };
             drop(session);
             value
         }
@@ -735,33 +800,21 @@ fn frame_reply(
     status: TypedStatus,
 ) -> Result<Vec<u8>> {
     if stage == 1 {
-        let status = TypedStatus::from_reply(&reply);
+        let frame = typed_batch::encode_schema(&reply)?;
         *connection
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-            reply,
+            payload: PendingPayload::Reply(reply),
             stage: 2,
             sequence: 1,
             status,
         });
-        let pending = connection
-            .pending
-            .lock()
-            .map_err(|_| internal("session poisoned"))?;
-        let frame = typed_batch::encode_schema(&pending.as_ref().unwrap().reply);
-        drop(pending);
-        if frame.is_err() {
-            *connection
-                .pending
-                .lock()
-                .map_err(|_| internal("session poisoned"))? = None;
-        }
-        return frame;
+        return Ok(frame);
     }
     if stage == 2 {
         let next = typed_batch::detach_typed_batch(&mut reply)?.map(|rest| Pending {
-            reply: rest,
+            payload: PendingPayload::Reply(rest),
             stage: 2,
             sequence: sequence + 1,
             status,
@@ -772,7 +825,7 @@ fn frame_reply(
             .lock()
             .map_err(|_| internal("session poisoned"))? = next.or_else(|| {
             Some(Pending {
-                reply: Reply::default(),
+                payload: PendingPayload::Reply(Reply::default()),
                 stage: 3,
                 sequence: sequence + 1,
                 status,
@@ -785,7 +838,7 @@ fn frame_reply(
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-            reply: Reply::default(),
+            payload: PendingPayload::Reply(Reply::default()),
             stage: 4,
             sequence: sequence + 1,
             status,
@@ -801,7 +854,7 @@ fn frame_reply(
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-            reply: rest,
+            payload: PendingPayload::Reply(rest),
             stage: 0,
             sequence: 0,
             status,
@@ -907,6 +960,8 @@ pub extern "C" fn mors_buffer_free(token: u64) -> i32 {
     .unwrap_or(-1)
 }
 
+#[cfg(test)]
+mod column_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1179,6 +1234,7 @@ mod tests {
 
     #[test]
     fn typed_batch_or_json() {
+        let _guard = column_tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::env::temp_dir().join(format!(
             "mors-frame-{}-{}",
             std::process::id(),
@@ -1206,7 +1262,9 @@ mod tests {
             invoke_envelope(serde_json::from_value(request(sql, prepare, prepared)).unwrap())
         };
         let fallback = |sql: &str| {
+            let [d, r, m] = column_tests::hits();
             let bytes = run(sql, false, false).unwrap();
+            assert_eq!(column_tests::hits(), [d, r + 1, m], "{sql}");
             let value: Value = serde_json::from_slice(&bytes).unwrap();
             assert!(
                 connection(session)

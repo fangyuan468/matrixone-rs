@@ -10,7 +10,17 @@ pub(super) fn select(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
-    execute(session, query, view, context, prepare, None)
+    select_with_sink(session, query, view, context, prepare, None)
+}
+pub(super) fn select_with_sink(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+    column_sink: Option<&mut dyn ColumnResultSink>,
+) -> Result<(Reply, Schema)> {
+    execute_with_sink(session, query, view, context, prepare, None, column_sink)
 }
 
 /// Apply the derived-query multi-source checks before any source is read.
@@ -107,6 +117,18 @@ pub(super) fn execute(
     prepare: bool,
     sink: Option<&mut crate::types::RowSink<'_>>,
 ) -> Result<(Reply, Schema)> {
+    execute_with_sink(session, query, view, context, prepare, sink, None)
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_with_sink(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+    sink: Option<&mut crate::types::RowSink<'_>>,
+    column_sink: Option<&mut dyn ColumnResultSink>,
+) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
     if !context
         .subqueries
@@ -122,6 +144,7 @@ pub(super) fn execute(
         &session.cancel,
         prepare,
         sink,
+        column_sink,
     )
 }
 

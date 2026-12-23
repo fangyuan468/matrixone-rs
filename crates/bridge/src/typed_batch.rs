@@ -1,22 +1,38 @@
 //! Typed result frame encoder. The test decoder below remains the semantic fixture oracle.
-use mors_kernel::engine::{Cell, Column, Error, Reply};
+use mors_kernel::engine::{Cell, Column, ColumnCell, Error, Reply};
+mod sink;
+#[cfg(test)]
+thread_local! {
+    static INTERRUPT: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+    pub(crate) static DRAIN_PREFIX: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+#[cfg(test)]
+pub(crate) fn interrupt_after_chunk(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    INTERRUPT.set(Some(flag));
+}
 #[cfg(test)]
 use serde_json::{Value, json};
-#[cfg(test)]
+pub(crate) use sink::TypedBatchSink;
 type Result<T> = std::result::Result<T, &'static str>;
 
 fn header(typ: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(49 + payload.len());
+    let mut out = frame_header(typ, seq, payload.len());
+    out.extend_from_slice(payload);
+    out
+}
+fn frame_header(typ: u8, seq: u64, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(49 + len);
     out.extend_from_slice(b"MORSBCH1");
     out.extend_from_slice(&1u16.to_le_bytes());
     out.push(typ);
     out.extend_from_slice(&[0u32, 21, 16, 11, 3, 3, 3][typ as usize].to_le_bytes());
     out.extend_from_slice(&49u16.to_le_bytes());
-    out.extend_from_slice(&((49 + payload.len()) as u64).to_le_bytes());
+    out.extend_from_slice(&((49 + len) as u64).to_le_bytes());
     out.extend_from_slice(&7u64.to_le_bytes());
     out.extend_from_slice(&9u64.to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(payload);
     out
 }
 fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Error> {
@@ -123,19 +139,21 @@ fn valid_calendar(s: &str, scale: Option<usize>) -> bool {
     })
 }
 
-fn variable_bytes<'a>(c: &Column, cell: &'a Cell) -> std::result::Result<&'a [u8], Error> {
+fn variable_bytes<'a>(c: &Column, cell: ColumnCell<'a>) -> std::result::Result<&'a [u8], Error> {
     match (c.kind.as_str(), cell) {
-        ("decimal", Cell::Decimal(s)) if valid_decimal(s, c.scale.unwrap_or_default()) => {
+        ("decimal", ColumnCell::Decimal(s)) if valid_decimal(s, c.scale.unwrap_or_default()) => {
             Ok(s.as_bytes())
         }
-        ("date", Cell::Date(s)) if valid_calendar(s, None) => Ok(s.as_bytes()),
-        ("datetime", Cell::DateTime(s)) | ("timestamp", Cell::Timestamp(s))
+        ("date", ColumnCell::Date(s)) if valid_calendar(s, None) => Ok(s.as_bytes()),
+        ("datetime", ColumnCell::DateTime(s)) | ("timestamp", ColumnCell::Timestamp(s))
             if valid_calendar(s, c.scale) =>
         {
             Ok(s.as_bytes())
         }
-        ("binary", Cell::Binary(b)) => Ok(b),
-        ("varchar" | "text", Cell::Text(s)) | ("json", Cell::Json(s)) => Ok(s.as_bytes()),
+        ("binary", ColumnCell::Binary(b)) => Ok(b),
+        ("varchar" | "text", ColumnCell::Text(s)) | ("json", ColumnCell::Json(s)) => {
+            Ok(s.as_bytes())
+        }
         _ => Err(Error::unsupported(format!("typed cell kind {}", c.kind))),
     }
 }
@@ -144,26 +162,26 @@ fn variable(kind: u8) -> bool {
     matches!(kind, 4..=7 | 9..=11)
 }
 
-fn fixed_bytes(c: &Column, cell: &Cell) -> std::result::Result<[u8; 8], Error> {
+fn fixed_bytes(c: &Column, cell: ColumnCell<'_>) -> std::result::Result<[u8; 8], Error> {
     let kind = c.kind.as_str();
     const MAX_TIME: u64 = (2562047787 * 3600 + 59 * 60 + 59) * 1_000_000 + 999_999;
     match (kind, cell) {
-        ("time", Cell::Time(v))
+        ("time", ColumnCell::Time(v))
             if v.unsigned_abs() <= MAX_TIME
                 && v % 10_i64.pow(6 - c.scale.unwrap_or_default() as u32) == 0 =>
         {
             Ok(v.to_le_bytes())
         }
-        ("int" | "int8" | "int16" | "int24" | "int32" | "int64", Cell::Int(v)) => {
+        ("int" | "int8" | "int16" | "int24" | "int32" | "int64", ColumnCell::Int(v)) => {
             Ok(v.to_le_bytes())
         }
-        ("boolean", Cell::Int(v @ 0..=1)) => Ok(v.to_le_bytes()),
-        ("uint8", Cell::Int(v)) if u8::try_from(*v).is_ok() => Ok((*v as u64).to_le_bytes()),
-        ("uint16", Cell::Int(v)) if u16::try_from(*v).is_ok() => Ok((*v as u64).to_le_bytes()),
-        ("uint32", Cell::Int(v)) if u32::try_from(*v).is_ok() => Ok((*v as u64).to_le_bytes()),
-        ("uint64", Cell::UInt(v)) => Ok(v.to_le_bytes()),
-        ("float" | "float32", Cell::Float(v))
-            if v.is_finite() && (kind == "float" || f64::from(*v as f32) == *v) =>
+        ("boolean", ColumnCell::Int(v @ 0..=1)) => Ok(v.to_le_bytes()),
+        ("uint8", ColumnCell::Int(v)) if u8::try_from(v).is_ok() => Ok((v as u64).to_le_bytes()),
+        ("uint16", ColumnCell::Int(v)) if u16::try_from(v).is_ok() => Ok((v as u64).to_le_bytes()),
+        ("uint32", ColumnCell::Int(v)) if u32::try_from(v).is_ok() => Ok((v as u64).to_le_bytes()),
+        ("uint64", ColumnCell::UInt(v)) => Ok(v.to_le_bytes()),
+        ("float" | "float32", ColumnCell::Float(v))
+            if v.is_finite() && (kind == "float" || f64::from(v as f32) == v) =>
         {
             Ok(v.to_bits().to_le_bytes())
         }
@@ -215,15 +233,15 @@ fn cell_payload<'a>(
     c: &Column,
     kind: u8,
     dim: usize,
-    cell: &'a Cell,
+    cell: ColumnCell<'a>,
 ) -> std::result::Result<CellPayload<'a>, Error> {
     match (kind, cell) {
-        (12, Cell::Vector(values))
+        (12, ColumnCell::Vector(values))
             if values.len() == dim && values.iter().all(|v| v.is_finite()) =>
         {
             Ok(CellPayload::Vector(values))
         }
-        (13, Cell::Vector64(values))
+        (13, ColumnCell::Vector64(values))
             if values.len() == dim && values.iter().all(|v| v.is_finite()) =>
         {
             Ok(CellPayload::Vector64(values))
@@ -237,9 +255,12 @@ fn cell_payload<'a>(
 }
 
 pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error> {
+    encode_schema_columns(&reply.columns)
+}
+fn encode_schema_columns(columns: &[Column]) -> std::result::Result<Vec<u8>, Error> {
     let mut p = Vec::new();
-    p.extend_from_slice(&(reply.columns.len() as u32).to_le_bytes());
-    for (i, c) in reply.columns.iter().enumerate() {
+    p.extend_from_slice(&(columns.len() as u32).to_le_bytes());
+    for (i, c) in columns.iter().enumerate() {
         let (kind, width, scale, dim) = wire_column(c)?;
         if c.name.len() > u16::MAX as usize {
             return Err(Error::new(1037, "HY001", "typed schema too large"));
@@ -267,7 +288,7 @@ pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
         for row in &reply.rows {
             let cell = &row[i];
             if !matches!(cell, Cell::Null) {
-                cell_payload(c, kind, dim, cell)?;
+                cell_payload(c, kind, dim, cell.into())?;
             }
         }
     }
@@ -284,6 +305,18 @@ fn overhead(cols: usize, variable_cols: usize, rows: usize) -> usize {
     57 + cols * (17 + rows.div_ceil(8)) + variable_cols * 4 * (rows + 1)
 }
 
+fn check_integer(column: &Column, v: i64) -> std::result::Result<(), Error> {
+    let valid = match column.kind.as_str() {
+        "int8" => i8::try_from(v).is_ok(),
+        "int16" => i16::try_from(v).is_ok(),
+        "int32" => i32::try_from(v).is_ok(),
+        _ => true,
+    };
+    if !valid {
+        return Err(Error::unsupported("integer out of range"));
+    }
+    Ok(())
+}
 fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Error> {
     let cols = reply.columns.len();
     if !(1..=4096).contains(&cols) {
@@ -320,17 +353,9 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
             }
             let (kind, _, _, dim) = kinds[j];
             if preflight && let Cell::Int(v) = cell {
-                let valid = match reply.columns[j].kind.as_str() {
-                    "int8" => i8::try_from(*v).is_ok(),
-                    "int16" => i16::try_from(*v).is_ok(),
-                    "int32" => i32::try_from(*v).is_ok(),
-                    _ => true,
-                };
-                if !valid {
-                    return Err(Error::unsupported("integer out of range"));
-                }
+                check_integer(&reply.columns[j], *v)?;
             }
-            let bytes = cell_payload(&reply.columns[j], kind, dim, cell)?.len();
+            let bytes = cell_payload(&reply.columns[j], kind, dim, cell.into())?.len();
             sizes[j] = if preflight { bytes } else { sizes[j] + bytes };
             total += bytes;
             if sizes[j] > COLUMN_LIMIT {
@@ -349,12 +374,14 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
     Ok(reply.rows.len())
 }
 
+fn adaptive_schema(columns: &[Column]) -> bool {
+    columns
+        .iter()
+        .all(|c| c.name.len() <= 1024 && !matches!(c.kind.as_str(), "int24" | "int64"))
+}
 pub(crate) fn can_stream_reply(reply: &Reply) -> bool {
     (1..=4096).contains(&reply.columns.len())
-        && reply
-            .columns
-            .iter()
-            .all(|c| c.name.len() <= 1024 && !matches!(c.kind.as_str(), "int24" | "int64"))
+        && adaptive_schema(&reply.columns)
         && encode_schema(reply).is_ok_and(|s| s.len() <= FRAME_LIMIT)
         && validate_reply(reply).is_ok()
         && batch_prefix(reply, true).is_ok()
@@ -394,7 +421,7 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
         for (r, row) in reply.rows.iter().enumerate() {
             match row.get(col) {
                 Some(Cell::Null) => bitmap[r / 8] |= 1 << (r % 8),
-                Some(cell) => cell_payload(column, kind, dim, cell)?.append_to(&mut data)?,
+                Some(cell) => cell_payload(column, kind, dim, cell.into())?.append_to(&mut data)?,
                 None => return Err(Error::unsupported("typed row column mismatch")),
             }
             if variable(kind) {
@@ -426,9 +453,7 @@ pub(crate) fn encode_status(status: crate::database::TypedStatus, seq: u64) -> V
     p.extend_from_slice(&status.wait_timeout.to_le_bytes());
     header(3, seq, &p)
 }
-#[cfg(test)]
 struct Reader<'a>(&'a [u8]);
-#[cfg(test)]
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let (a, b) = self.0.split_at_checked(n).ok_or("truncated")?;
@@ -441,6 +466,7 @@ impl<'a> Reader<'a> {
     fn byte(&mut self) -> Result<u8> {
         Ok(self.bytes::<1>()?[0])
     }
+    #[cfg(test)]
     fn short(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.bytes()?))
     }
@@ -450,6 +476,9 @@ impl<'a> Reader<'a> {
     fn long(&mut self) -> Result<u64> {
         Ok(u64::from_le_bytes(self.bytes()?))
     }
+}
+#[cfg(test)]
+impl<'a> Reader<'a> {
     fn boolean(&mut self) -> Result<bool> {
         match self.byte()? {
             0 => Ok(false),

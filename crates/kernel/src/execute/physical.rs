@@ -424,6 +424,7 @@ impl PhysicalPlan {
         coordinator: &mut Coordinator<'_>,
         stats: &ExecutionStats,
         mut sink: Option<&mut crate::types::RowSink<'_>>,
+        column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<Reply> {
         let coordinator = RefCell::new(coordinator);
         let runtime_filters = RuntimeFilterTable::new();
@@ -450,6 +451,14 @@ impl PhysicalPlan {
             dependent_candidate_rows: &dependent_candidate_rows,
             lookup: None,
         };
+        use crate::batch::column_result::{ChunkAction, ColumnChunkView};
+        let mut column_sink = column_sink.filter(|_| sink.is_none());
+        if let Some(cs) = column_sink.as_deref_mut()
+            && !cs.begin(&reply.columns)
+        {
+            column_sink = None;
+        }
+        let zone = exec.eval_env.context.map(|c| c.time_zone);
         let mut finished = false;
         self.execute_bound(&exec, &mut |chunk| {
             if finished {
@@ -457,11 +466,38 @@ impl PhysicalPlan {
             }
             let count = chunk.selected().len();
             let width = self.output_width.min(chunk.columns().len());
-            for row in 0..count {
+            let mut start = 0;
+            if let Some(cs) = column_sink.as_deref_mut() {
+                check_cancel(cancel)?;
+                if count == 0 {
+                    return Ok(());
+                }
+                let view = ColumnChunkView::new(&chunk, width, zone);
+                match cs.push_chunk(&view)? {
+                    ChunkAction::Consumed => return Ok(()),
+                    ChunkAction::FallbackToRows { resume_row } => {
+                        if resume_row > count {
+                            return Err(crate::types::bad("invalid column result resume row"));
+                        }
+                        cs.drain_rows(&mut reply.rows)?;
+                        column_sink = None;
+                        reply.timestamps_displayed = true;
+                        start = resume_row;
+                    }
+                }
+            }
+            for row in start..count {
                 check_cancel(cancel)?;
                 let mut out = Vec::with_capacity(width);
                 for col in 0..width {
-                    out.push(chunk.value(SlotId(col as u16), row)?.into_cell());
+                    let mut cell = chunk.value(SlotId(col as u16), row)?.into_cell();
+                    if reply.timestamps_displayed
+                        && let Some(z) = zone
+                        && let crate::types::Cell::Timestamp(v) = &mut cell
+                    {
+                        *v = crate::timestamp::display(v, z)?;
+                    }
+                    out.push(cell);
                 }
                 if let Some(consume) = &mut sink {
                     if !consume(out)? {

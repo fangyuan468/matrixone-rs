@@ -139,4 +139,16 @@ No benchmark was run and no performance result is claimed.
 
 普通与二进制预处理执行选择 `typed_batch_or_json`。只执行一次，跳过严格 SELECT 预检，在同一 Reply 上核对 schema、所有值及单行容量，再决定首帧。无列、超限、非共同类型或附带未编码元数据时沿用 JSON。准备请求拒绝此模式。kind 9 的 scale 位 0 表示长度存在，位 1 表示 text，区分未指定长度和零。两端同步升级。detach_typed_batch 在每列 4 MiB、全帧 8 MiB、行数和单元格数各 1,048,576 内取最大前缀，计入位图和变长偏移。
 
-借鉴 MatrixOne pkg/frontend/output.go 的 ColumnSlices 和 pkg/frontend/mysql_protocol.go 的 appendNullBitMap2、appendResultSetBinaryRow2、appendResultSetTextRow2，按列缓存视图，定宽列仅非 NULL 推进游标，二进制 NULL 位偏移 2。避开 extractRowFromVector2 的行对象。借鉴 DuckDB src/include/duckdb/main/query_result_stream.hpp 的 StreamsByDefault 和 ResultStreamBase 分离元信息、批次及关闭责任。本地按执行后结果决定格式，失败重置 pending，保留已提交写的成功回执。Go 回调直接构造 MySQL 行，不恢复 [][]Cell。仍累积 MySQL RowDatas，Rust 仍物化 Reply.rows，列批直出留待 C-09.4b，不开启 capability bit。
+借鉴 MatrixOne pkg/frontend/output.go 的 ColumnSlices 和 pkg/frontend/mysql_protocol.go 的 appendNullBitMap2、appendResultSetBinaryRow2、appendResultSetTextRow2，按列缓存视图，定宽列仅非 NULL 推进游标，二进制 NULL 位偏移 2。避开 extractRowFromVector2 的行对象。借鉴 DuckDB src/include/duckdb/main/query_result_stream.hpp 的 StreamsByDefault 和 ResultStreamBase 分离元信息、批次及关闭责任。本地按执行后结果决定格式，失败重置 pending，保留已提交写的成功回执。Go 回调直接构造 MySQL 行，不恢复 [][]Cell。在 C-09.4a 阶段 Go 累积 MySQL RowDatas，Rust 物化 Reply.rows，未开启 capability bit。
+
+## C-09.4b 执行期列批直出
+
+DuckDB 的 src/include/duckdb/main/result_format.hpp 中 ResultFormat 要求 AppendToUnit 在流水线复用 DataChunk 前复制内容，IsUnitFinished 判断上限，FinishUnit 交付独立单元。参考 ChunkFormat 的所有权边界，本地只保留编码字节。query_result_stream.hpp 的 StreamsByDefault 和 ResultStreamBase 分开处理消费条件和关闭。这里执行成功才交付首帧，取消和断连释放剩余帧。与 DuckDB 的空单元约定不同，空结果也发一个空批。MatrixOne 的 pkg/frontend/output.go 中 ColumnSlices 通过 GetType 和 IsNull 读取列。这里由内核处理选择向量和隐藏列，桥只借用可见值。
+
+PhysicalPlan::run 向 ColumnResultSink 同步提供 ColumnChunkView，消费后释放执行租约，跳过 Reply.rows。准备、锁定读、写入行接收器、子查询和要求保存的结果不接入。TypedBatchSink 在提交整行前检查值域与单行容量，按上述四个上限封口为 MORSBCH1 帧。Pending 的 PreEncodedBatches 在 Fetch 时 O(1) 弹出队首，执行结束前仍需容纳全部编码结果。
+
+自适应 FallbackToRows 先还原已封帧和在建批，再从未提交行继续物化。前缀时间戳已转为显示时区，后缀在物化时转换，timestamps_displayed 阻止会话重复转换。严格模式失败不发布部分结果。未覆盖的类型和错误信封仍使用 JSON，feature_bits 保持 31。
+
+普通单表 FOR UPDATE 获取锁时可能没有 `lock_trace`，因此在会话的 `select_lock` 判断处关闭直出，并保留 Route 的 trace 检查。FOR SHARE 在 SQL 校验时拒绝。启用保存且 SaveDecision 要求保存时才关闭直出。回退测试在 SELECT 的 CASE 投影绑定 4.5 MiB 文本，保留写入时的 4 MiB 限制。第 72 行触发回退时已封 1 帧，在建批有 1 行。转换到 +08:00 后的完整 JSON 与原路径一致。
+
+Linux arm64 的 BenchmarkGatewayTypedVsJSON 对照 C-09.4a 留存结果，12 组完整结果哈希一致。三轮中位数中，多帧文本从 5.562 降至 2.987 ms/op，二进制从 5.504 降至 2.940 ms/op。CHAR 回退的二进制延迟增加 0.08%。Go 堆分配基本持平。测量从会话执行到 MySQL 结果构造，不含网络，也未单独测 Rust 内存。BLOB、CHAR、带显示精度浮点、向量度量、归一化、动态维度和未编码元数据仍需 JSON，暂不广告 bit 5。

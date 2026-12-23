@@ -6461,7 +6461,7 @@ mod staged_tests {
             unreachable!()
         };
         let range_reply = crate::execute::route::Route::new()
-            .select(&range, &view, &sequences, context, &cancel)
+            .select(&range, &view, &sequences, context, &cancel, None)
             .unwrap();
         assert_eq!(
             range_reply.rows,

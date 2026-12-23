@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use crate::batch::column_result::{ChunkAction, ColumnCell, ColumnChunkView, ColumnResultSink};
+pub use crate::{batch::format_date_days, decimal::format_fixed_decimal};
 mod account_sql;
 mod accounts;
 mod bootstrap;
@@ -2131,11 +2133,28 @@ impl Session {
         if let Some(hook) = test_execute_hook {
             hook();
         }
-        self.execute_statement(sql, params, prepare, sql)
+        self.execute_statement(sql, params, prepare, sql, None)
     }
 
     pub fn execute_prepared(&mut self, sql: &str, params: &[Cell]) -> Result<Reply> {
-        self.execute_statement(sql, params, false, "")
+        self.execute_statement(sql, params, false, "", None)
+    }
+    pub fn execute_with_sink(
+        &mut self,
+        sql: &str,
+        params: &[Cell],
+        prepare: bool,
+        column_sink: Option<&mut dyn ColumnResultSink>,
+    ) -> Result<Reply> {
+        self.execute_statement(sql, params, prepare, sql, column_sink)
+    }
+    pub fn execute_prepared_with_sink(
+        &mut self,
+        sql: &str,
+        params: &[Cell],
+        column_sink: Option<&mut dyn ColumnResultSink>,
+    ) -> Result<Reply> {
+        self.execute_statement(sql, params, false, "", column_sink)
     }
 
     /// Classify a typed-result request before execution using the same compiler
@@ -2154,6 +2173,7 @@ impl Session {
         params: &[Cell],
         prepare: bool,
         catalog_source: &str,
+        column_sink: Option<&mut dyn ColumnResultSink>,
     ) -> Result<Reply> {
         if self.engine.stopped.load(Ordering::Acquire) {
             return Err(storage(
@@ -2183,18 +2203,28 @@ impl Session {
             if statement.len() != normalized.len() && sql.len() > crate::types::MAX_SQL_REQUEST {
                 return Err(Error::resource("SQL exceeds 4 MiB"));
             }
-            let mut reply =
-                self.execute_inner(statement, params, prepare, &save_decision, catalog_source)?;
+            let column_sink =
+                column_sink.filter(|_| !prepare && !self.query_results.saving(&save_decision));
+            let mut reply = self.execute_inner(
+                statement,
+                params,
+                prepare,
+                &save_decision,
+                catalog_source,
+                column_sink,
+            )?;
             if !prepare {
                 if !reply.columns.is_empty() && matches!(normalized, std::borrow::Cow::Owned(_)) {
                     self.reject_executable_comment_result_save(&save_decision)?;
                 }
                 self.save_query_result(&query_id, sql, &save_decision, &mut reply)?;
             }
-            for row in &mut reply.rows {
-                for cell in row {
-                    if let Cell::Timestamp(value) = cell {
-                        *value = crate::timestamp::display(value, &self.time_zone)?;
+            if !reply.timestamps_displayed {
+                for row in &mut reply.rows {
+                    for cell in row {
+                        if let Cell::Timestamp(value) = cell {
+                            *value = crate::timestamp::display(value, &self.time_zone)?;
+                        }
                     }
                 }
             }
@@ -2260,6 +2290,7 @@ impl Session {
         prepare: bool,
         save_decision: &query_result::SaveDecision<'_>,
         catalog_source: &str,
+        column_sink: Option<&mut dyn ColumnResultSink>,
     ) -> Result<Reply> {
         check_cancel(&self.cancel)?;
         self.refresh_read_committed_snapshot()?;
@@ -2298,9 +2329,11 @@ impl Session {
         if let Some(reply) = role_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
+        let mut column_sink = column_sink;
         if !prepare
             && params.is_empty()
-            && let Some(reply) = session_prepare::execute(self, sql, save_decision)?
+            && let Some(reply) =
+                session_prepare::execute(self, sql, save_decision, &mut column_sink)?
         {
             return Ok(Reply {
                 in_transaction: self.transaction.is_some(),
@@ -2730,6 +2763,8 @@ impl Session {
                 }
                 _ => false,
             };
+        // Plain locking reads can acquire locks without an identity trace.
+        let column_sink = column_sink.filter(|_| !select_lock);
         let finish_select_lock = select_lock && self.transaction.is_none();
         if finish_select_lock {
             self.begin_transaction(false)?;
@@ -3278,6 +3313,7 @@ impl Session {
                                 &self.cancel,
                                 prepare,
                                 None,
+                                column_sink,
                             )
                             .map(|(reply, _)| reply);
                         }
@@ -3345,8 +3381,15 @@ impl Session {
                                 sqlparser::ast::SetExpr::SetOperation { .. }
                             )
                         {
-                            return select_source::select(self, query, &view, context, prepare)
-                                .map(|(reply, _)| reply);
+                            return select_source::select_with_sink(
+                                self,
+                                query,
+                                &view,
+                                context,
+                                prepare,
+                                column_sink,
+                            )
+                            .map(|(reply, _)| reply);
                         }
                         let command = crate::sql::Command::Select(query.clone(), parameters);
                         if let Some((name, _)) =
@@ -3413,6 +3456,7 @@ impl Session {
                             &self.engine.sequences,
                             context,
                             &self.cancel,
+                            column_sink,
                         )
                     })
                     .map(|mut r| {

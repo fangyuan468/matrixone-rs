@@ -132,7 +132,7 @@ pub(crate) fn explain_scalar(
     let start = std::time::Instant::now();
     let rows_count = if analyze && !prepare {
         execution
-            .select(query, view, sequences, context, context.cancel)?
+            .select(query, view, sequences, context, context.cancel, None)?
             .rows
             .len()
     } else {

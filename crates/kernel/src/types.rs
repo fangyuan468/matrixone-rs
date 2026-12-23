@@ -651,6 +651,8 @@ fn skip_zero(value: &u64) -> bool {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Reply {
+    #[serde(skip)]
+    pub(crate) timestamps_displayed: bool,
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
     pub affected: u64,

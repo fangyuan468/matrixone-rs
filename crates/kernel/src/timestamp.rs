@@ -3,14 +3,39 @@ use crate::{
     time_zone::TimeZone,
     types::{Cell, Error, Result, storage},
 };
-use chrono::{Datelike, NaiveDateTime};
+use chrono::{Datelike, NaiveDateTime, Timelike};
+use std::io::Write;
+
+fn write_calendar(dt: NaiveDateTime, mut out: impl Write) {
+    let (leap, nanos) = (
+        dt.nanosecond() / 1_000_000_000,
+        dt.nanosecond() % 1_000_000_000,
+    );
+    write!(
+        out,
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second() + leap,
+        nanos / 1000
+    )
+    .expect("calendar buffer");
+}
 
 const FORMAT: &str = "%Y-%m-%d %H:%M:%S%.6f";
 
 fn parse_canonical(value: &str) -> Result<NaiveDateTime> {
     let result = NaiveDateTime::parse_from_str(value, FORMAT)
         .map_err(|_| storage("invalid stored TIMESTAMP"))?;
-    if !(1..=9999).contains(&result.year()) || result.format(FORMAT).to_string() != value {
+    if !(1..=9999).contains(&result.year()) {
+        return Err(storage("noncanonical stored TIMESTAMP"));
+    }
+    let mut bytes = [0; 26];
+    write_calendar(result, &mut bytes[..]);
+    if bytes != value.as_bytes() {
         return Err(storage("noncanonical stored TIMESTAMP"));
     }
     Ok(result)
@@ -65,13 +90,20 @@ pub(crate) fn comparison(value: Cell, scale: usize, zone: &TimeZone) -> Result<C
 }
 
 pub(crate) fn display(value: &str, zone: &TimeZone) -> Result<String> {
-    let local = zone.local_from_utc(parse_canonical(value)?);
+    let mut bytes = Vec::with_capacity(26);
+    write_display(value, Some(zone), &mut bytes)?;
+    Ok(String::from_utf8(bytes).expect("calendar ASCII"))
+}
+pub(crate) fn write_display(value: &str, zone: Option<&TimeZone>, out: &mut Vec<u8>) -> Result<()> {
+    let utc = parse_canonical(value)?;
+    let local = zone.map_or(utc, |z| z.local_from_utc(utc));
     if !(1..=9999).contains(&local.year()) {
         return Err(Error::unsupported(
             "local TIMESTAMP outside the supported calendar range",
         ));
     }
-    Ok(local.format(FORMAT).to_string())
+    write_calendar(local, out);
+    Ok(())
 }
 
 pub(crate) fn primary(value: &str) -> Result<i64> {

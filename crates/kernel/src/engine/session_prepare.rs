@@ -16,6 +16,7 @@ pub(super) fn execute(
     session: &mut Session,
     sql: &str,
     save_decision: &super::query_result::SaveDecision<'_>,
+    column_sink: &mut Option<&mut dyn super::ColumnResultSink>,
 ) -> Result<Option<Reply>> {
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
@@ -94,7 +95,7 @@ pub(super) fn execute(
                 ));
             }
             // The existing binary prepare path validates/binds without executing.
-            session.execute_inner(&source, &[], true, save_decision, "")?
+            session.execute_inner(&source, &[], true, save_decision, "", None)?
         };
         let count =
             session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
@@ -158,7 +159,14 @@ pub(super) fn execute(
             // MO binds unqualified objects to the database selected during
             // PREPARE, even when the current database changes before EXECUTE.
             let selected = std::mem::replace(&mut session.database, database);
-            let result = session.execute_inner(&source, &values, false, save_decision, "");
+            let result = session.execute_inner(
+                &source,
+                &values,
+                false,
+                save_decision,
+                "",
+                column_sink.take(),
+            );
             session.database = selected;
             Ok(Some(result?))
         }

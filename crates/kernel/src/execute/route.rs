@@ -574,6 +574,7 @@ impl Route {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn select_general_inner(
         &self,
         query: &Query,
@@ -582,6 +583,7 @@ impl Route {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
         sink: Option<&mut crate::types::RowSink<'_>>,
+        column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<Reply> {
         let cpu = self.cpu;
         check_cancel(cancel)?;
@@ -647,6 +649,7 @@ impl Route {
             let (shared, admission) = shared_budget(cancel)?;
             (Budget::with_parent(QUERY_BUDGET_BYTES, &shared), admission)
         };
+        let column_sink = column_sink.filter(|_| context.lock_trace.is_none() && sink.is_none());
         let stats = super::physical::ExecutionStats::default();
         let run = |coordinator: &mut super::scheduler::Coordinator<'_>| {
             let previous = ACTIVE_PLAN_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
@@ -669,6 +672,7 @@ impl Route {
                 coordinator,
                 &stats,
                 sink,
+                column_sink,
             )
         };
         let result = if enclosing_budget.is_some() {
@@ -789,6 +793,7 @@ impl Route {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn select_general_for_caller(
         query: &Query,
         view: &View<'_>,
@@ -797,6 +802,7 @@ impl Route {
         cancel: &AtomicBool,
         prepare: bool,
         sink: Option<&mut crate::types::RowSink<'_>>,
+        column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<(Reply, Schema)> {
         if prepare {
             return Self::describe_select(query, view, context, cancel);
@@ -809,8 +815,15 @@ impl Route {
         } else {
             (sink, None)
         };
-        let mut reply =
-            route.select_general_inner(query, view, sequences, context, cancel, stream)?;
+        let mut reply = route.select_general_inner(
+            query,
+            view,
+            sequences,
+            context,
+            cancel,
+            stream,
+            column_sink,
+        )?;
         let schema = reply
             .result_schema
             .clone()
@@ -832,8 +845,17 @@ impl Route {
         sequences: &crate::sequences::Sequences,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
+        column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<Reply> {
-        self.select_general_inner(query, view, Some(sequences), context, cancel, None)
+        self.select_general_inner(
+            query,
+            view,
+            Some(sequences),
+            context,
+            cancel,
+            None,
+            column_sink,
+        )
     }
 
     #[inline(never)]

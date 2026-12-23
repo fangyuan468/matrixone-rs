@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-24 — C-09.4b Rust 执行器列批直出
+
+- 受支持的 SELECT 跳过行物化，桥接层预编码并按需交付批次。超限时恢复已编码行，保留时区和行序。锁定读、要求保存的查询及不支持的列保留原路径。ABI 15.3、feature bits 31 和 Go 生产代码不变。
+- Linux arm64 运行 `go test -run='^$' -bench=BenchmarkGatewayTypedVsJSON -benchmem -count=3 ./internal/gateway`。12 组哈希与 C-09.4a 一致，多帧文本和二进制中位延迟分别下降 46.29% 和 46.59%，CHAR 二进制回退增加 0.08%。Go 分配基本持平，仍累积 MySQL RowDatas。详见 [ADR 0206](docs/adr/0206-typed-select-result-bridge.md)。
+- 通过 Rust 路径与回退测试、53 份双端 fixture、Go race、`make check-docker` 和 `make inventory`。未扩展类型或 typed ERROR 帧，未重跑 M-01。
+
 ### 2026-12-23 — C-09.4a MySQL 网关按批编码
 
 - 网关单次执行后选择 typed 或原 JSON，按二进制大小、行数和单元格数拆批，保留 VARCHAR 与 TEXT 的类型和长度状态。Go 直接编码文本及二进制行，遇到不支持的结果沿用 JSON。Rust 仍生成 Reply.rows，Go 仍累积协议行。ABI 15.3 和 feature bits 31 不变。

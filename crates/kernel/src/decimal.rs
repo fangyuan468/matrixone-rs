@@ -619,26 +619,84 @@ fn fixed_scale(
     fixed_fits(value, precision).then_some(value)
 }
 
-fn fixed_cell(value: i128, scale: usize) -> Cell {
-    let negative = value < 0;
-    let digits = value.unsigned_abs().to_string();
-    let mut output = String::new();
-    if negative {
-        output.push('-');
+#[test]
+fn column_result_decimal() {
+    let mut out = Vec::new();
+    for value in [
+        0,
+        1,
+        -1,
+        123,
+        -123,
+        10_i128.pow(38) - 1,
+        i128::MIN,
+        i128::MAX,
+    ] {
+        for scale in [0, 1, 3, 5, 38] {
+            out.clear();
+            format_fixed_decimal(value, scale, &mut out);
+            assert_eq!(
+                out.len(),
+                FixedDecimal {
+                    coefficient: value,
+                    scale
+                }
+                .formatted_len()
+                .unwrap()
+            );
+            let digits = format!("{:0width$}", value.unsigned_abs(), width = scale + 1);
+            let mut expected = digits;
+            if scale > 0 {
+                expected.insert(expected.len() - scale, '.')
+            }
+            if value < 0 {
+                expected.insert(0, '-')
+            }
+            assert_eq!(out, expected.as_bytes());
+            assert_eq!(fixed_cell(value, scale), Cell::Decimal(expected));
+        }
+    }
+}
+pub fn format_fixed_decimal(value: i128, scale: usize, out: &mut Vec<u8>) {
+    let mut digits = [0u8; 39];
+    let mut n = value.unsigned_abs();
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let digits = &digits[start..];
+    if value < 0 {
+        out.push(b'-');
     }
     if scale == 0 {
-        output.push_str(&digits);
+        out.extend_from_slice(digits)
     } else if digits.len() <= scale {
-        output.push_str("0.");
-        output.extend(std::iter::repeat_n('0', scale - digits.len()));
-        output.push_str(&digits);
+        out.extend_from_slice(b"0.");
+        out.extend(std::iter::repeat_n(b'0', scale - digits.len()));
+        out.extend_from_slice(digits)
     } else {
-        let split = digits.len() - scale;
-        output.push_str(&digits[..split]);
-        output.push('.');
-        output.push_str(&digits[split..]);
+        let (whole, frac) = digits.split_at(digits.len() - scale);
+        out.extend_from_slice(whole);
+        out.push(b'.');
+        out.extend_from_slice(frac);
     }
-    Cell::Decimal(output)
+}
+fn fixed_cell(value: i128, scale: usize) -> Cell {
+    let mut out = Vec::with_capacity(
+        FixedDecimal {
+            coefficient: value,
+            scale,
+        }
+        .formatted_len()
+        .expect("validated scale"),
+    );
+    format_fixed_decimal(value, scale, &mut out);
+    Cell::Decimal(String::from_utf8(out).expect("decimal ASCII"))
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]

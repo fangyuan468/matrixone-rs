@@ -1,4 +1,5 @@
 //! Typed column batches shared by storage scans and compiled execution.
+pub(crate) mod column_result;
 pub(crate) mod lease;
 use crate::decimal::FixedDecimal;
 use crate::types::*;
@@ -431,9 +432,22 @@ pub(crate) fn canonical_date_days(text: &str) -> Option<i32> {
 }
 
 fn date_from_days(days: i32) -> String {
+    let mut out = [0; 10];
+    format_date_days(days, &mut out);
+    String::from_utf8(out.to_vec()).expect("date ASCII")
+}
+pub fn format_date_days(days: i32, out: &mut [u8; 10]) {
     use chrono::Datelike;
+    use std::io::Write;
     let date = chrono::NaiveDate::from_num_days_from_ce_opt(days).expect("validated date days");
-    format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+    write!(
+        &mut out[..],
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        date.month(),
+        date.day()
+    )
+    .expect("validated date")
 }
 
 pub(crate) enum DateColumn {
@@ -1916,6 +1930,76 @@ mod fast_scan_tests {
             comment: String::new(),
             view: false,
         }
+    }
+
+    #[test]
+    fn column_result_selection_and_dates() {
+        use super::column_result::{ColumnCell, ColumnChunkView};
+        use super::{
+            ChunkVector, DataChunk, SelectionVector, date_from_days, format_date_days, lease,
+        };
+        use crate::types::Cell;
+        use chrono::Datelike;
+        for date in [
+            "0001-01-01",
+            "1900-02-28",
+            "1900-03-01",
+            "2000-02-29",
+            "2024-02-29",
+            "9999-12-31",
+        ] {
+            let days = date
+                .parse::<chrono::NaiveDate>()
+                .unwrap()
+                .num_days_from_ce();
+            let mut buf = [0; 10];
+            format_date_days(days, &mut buf);
+            assert_eq!(buf, date.as_bytes());
+            assert_eq!(buf, date_from_days(days).as_bytes());
+        }
+        let budget = lease::Budget::new(65536);
+        let make = || {
+            let rows = (0..5).map(|v| vec![Cell::Int(v)]).collect::<Vec<_>>();
+            let b = DataBatch::from_key_rows(
+                &schema(vec![field("i", Kind::Int)]),
+                &[0],
+                &rows,
+                &false.into(),
+            )
+            .unwrap();
+            ChunkVector::from_batch(b, budget.reserve(1024).unwrap()).unwrap()
+        };
+        let mut chunk = DataChunk::new(vec![make(), make()], 5, budget.clone()).unwrap();
+        for (selection, expected) in [
+            (
+                SelectionVector::Range { start: 1, len: 4 },
+                vec![1, 2, 3, 4],
+            ),
+            (
+                SelectionVector::from_indices(&budget, &[3, 0, 3]).unwrap(),
+                vec![4, 1, 4],
+            ),
+        ] {
+            chunk.select(selection).unwrap();
+            let view = ColumnChunkView::new(&chunk, 1, None);
+            assert_eq!(view.row_count(), expected.len());
+            assert_eq!(view.col_count(), 1);
+            assert!(view.cell(1, 0).is_err());
+            assert!(view.cell(0, expected.len()).is_err());
+            for (i, n) in expected.iter().enumerate() {
+                assert!(matches!(view.cell(0,i).unwrap(),ColumnCell::Int(x) if x==*n))
+            }
+            let mut out = Vec::new();
+            view.write_display_timestamp("2026-12-23 01:02:03.123456", &mut out)
+                .unwrap();
+            assert_eq!(out, b"2026-12-23 01:02:03.123456");
+            assert!(
+                view.write_display_timestamp("0000-01-01 00:00:00.000000", &mut out)
+                    .is_err()
+            );
+        }
+        drop(chunk);
+        assert_eq!(budget.used(), 0);
     }
 
     fn mixed_schema() -> Schema {

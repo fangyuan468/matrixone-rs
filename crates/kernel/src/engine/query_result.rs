@@ -133,6 +133,9 @@ pub(super) struct SessionState {
     sources: RefCell<Option<HistoricalSources>>,
 }
 impl SessionState {
+    pub(super) fn saving(&self, decision: &SaveDecision<'_>) -> bool {
+        self.settings.enabled && decision.requested()
+    }
     pub(super) fn new(settings: Settings) -> Self {
         Self {
             settings,
@@ -1146,7 +1149,7 @@ impl Session {
         &self,
         decision: &SaveDecision<'_>,
     ) -> Result<()> {
-        if self.query_results.settings.enabled && decision.requested() {
+        if self.query_results.saving(decision) {
             return Err(Error::unsupported(
                 "saving query results with executable comments is not implemented",
             ));
