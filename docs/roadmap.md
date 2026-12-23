@@ -6,7 +6,7 @@
 
 **C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。当前生产路径中，冷块扫描和 ORDER BY 输入扫描可以命中 worker lane，Hash Join 主体、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。C-08 没有同输入修前修后基线，因此不宣称性能收益。
 
-**C-09.0、C-09.1a、C-09.1b-1 和 C-09.1b-2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，覆盖多帧 fetch、Reply 状态恢复、取消、NULL 和无副作用 guard。C-09.1b-2 完成同输入 JSON/typed 性能对照，7 个场景逐字段 hash 一致，typed 在宽结果降低了端到端延迟和 wire 字节，窄结果存在小幅延迟或分配代价。默认 JSON、ABI 布局和 capability bit 保持不变。当前不支持 prepared SELECT、非 NULL boolean、float、decimal、日期时间、binary、vector 及其他未列出的 Cell 类型，单个变长列还有 4 MiB payload 限制。是否扩大类型和 prepared SELECT 覆盖由后续实测决定。
+**C-09.0、C-09.1a、C-09.1b-1 和 C-09.1b-2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，覆盖多帧 fetch、Reply 状态恢复、取消、NULL 和无副作用 guard。C-09.1b-2 的最终报告以源码基线 `9ca634518cfe8c0c2aaa9d387eb4b8170e7e5649` 为起点，7 个场景逐字段 hash 一致，性能数字统一来自同一最终 JSON。p95/p99 仅有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。测试期间出现后台列维护停止告警，数据不能外推到维护持续运行环境。默认 JSON、ABI 布局和 capability bit 保持不变。当前不支持 prepared SELECT、非 NULL boolean、float、decimal、日期时间、binary、vector 及其他未列出的 Cell 类型，单个变长列还有 4 MiB payload 限制。是否扩大类型和 prepared SELECT 覆盖由后续实测决定。
 
 | 顺序 | 目标 | 完成后有什么变化 |
 |---|---|---|

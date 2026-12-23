@@ -244,22 +244,24 @@ Rust and Go now compare every legal fixture result to the same manifest `expecte
 
 The Rust and Go fixture tests assert the exact canonical manifest case count. `sequence-limit.bin` is derived from `end.bin` with only the eight-byte sequence field at offset 41 changed from 0 to 65,536, and both decoders classify it as `sequence`. This is an independent upper-bound negative case alongside `bad-sequence.bin`, which continues to cover a sequence mismatch. The codec remains test-only and the default SQL path remains JSON.
 
-## C-09.1b-2 typed 与 JSON 同输入性能对照（2026-12-23）
+## C-09.1b-2 typed 与 JSON 同输入性能对照（2026-12-23，证据统一修复）
 
-本轮在同一 Linux Docker 工具链、同一合成数据库和同一 `Session` 条件下，交替调用公共 `Session.Execute(ctx, sql)` 与 `Session.ExecuteTyped(ctx, sql)`。每个场景先 warmup 2 次，再正式重复 10 次。每次成功结果都核对行数、列数、列定义、NULL 位置、值顺序、Reply 状态和完整 Reply SHA-256。性能数字是 Go 端到端调用成本，包含 Rust 执行、C bridge、结果传输和 Go 解码。没有独立 Rust 阶段计时，因此不把数字归因成 Rust 执行成本，也不把额外 wire 探针当作公共 API 性能结果。
+本轮最终性能报告的源码基线是 `9ca634518cfe8c0c2aaa9d387eb4b8170e7e5649`，最终 commit SHA 记录在 `target/c09-1b-2-typed-json-evidence-reconcile/final-commit-sha.txt`。所有性能数字均来自同一份 `target/c09-1b-2-typed-json-evidence-reconcile/typed-json-report.json`，本节不复用上一轮其他运行的数字。
 
-正式场景覆盖 `SELECT 1`、整数与 NULL 窄结果、1000 行窄表、单列约 3.6 MiB 结果、双文本列多帧结果、约 3.9 MiB 文本结果和约 3.9 MiB JSON 结果。双文本列场景明确产生多帧。`TEXT` 列会造成 JSON 列定义 `text` 与 typed `varchar` 的差异，因而本轮使用现有 typed 集成测试同样采用的 `VARCHAR` 列来保证逐字段一致。当前 typed 单个变长列的 4 MiB payload 上限也使单列超过该边界的场景无法作为成功对照，已列入限制。
+测试在同一 Linux Docker 工具链、同一合成数据库和同一会话条件下，交替调用公共 `Session.Execute(ctx, sql)` 与 `Session.ExecuteTyped(ctx, sql)`。每个场景 warmup 2 次，正式重复 10 次。每次成功结果都核对行数、列数、列定义、NULL 位置、值顺序、Reply 状态和完整 Reply SHA-256。p50、p95、p99 都来自 10 个正式样本。由于样本数较小，p95 和 p99 接近最大样本，只用于方向判断。性能数字是 Go 端到端调用成本，包含 Rust 执行、C bridge、结果传输和 Go 解码。当前没有独立 Rust 阶段计时。
 
-| 场景 | JSON p50/p95/p99 | typed p50/p95/p99 | JSON/typed 结果 hash | 额外 wire 观测 |
-|---|---:|---:|---|---|
-| `SELECT 1` | 28.6/59.5/59.5 µs | 36.5/61.0/61.0 µs | 一致 | JSON 1 帧 168 B，typed 4 帧 275 B |
-| 整数与 NULL | 131.8/211.0/211.0 µs | 149.0/211.4/211.4 µs | 一致 | JSON 1 帧 251 B，typed 4 帧 283 B |
-| 1000 行窄表 | 1.38/1.52/1.52 ms | 0.67/0.81/0.81 ms | 一致 | JSON 1 帧 88,073 B，typed 4 帧 44,559 B |
-| 单列约 3.6 MiB | 19.38/20.96/20.96 ms | 6.19/8.78/8.78 ms | 一致 | JSON 1 帧 3,603,471 B，typed 4 帧 3,601,045 B |
-| 双文本列多帧 | 82.25/86.70/86.70 ms | 28.54/31.17/31.17 ms | 一致 | JSON 2 帧 14,011,860 B，typed 5 帧 14,002,768 B |
-| 约 3.9 MiB 文本 | 23.69/25.65/25.65 ms | 6.63/7.61/7.61 ms | 一致 | JSON 1 帧 3,903,746 B，typed 4 帧 3,901,107 B |
-| 约 3.9 MiB JSON | 22.78/23.96/23.96 ms | 5.77/7.45/7.45 ms | 一致 | JSON 1 帧 3,904,978 B，typed 4 帧 3,902,082 B |
+| 场景 | rows x cols | JSON p50/p95/p99 | typed p50/p95/p99 | JSON/typed alloc B per sample | JSON/typed GC cycles/pause ns | JSON frames/bytes | typed frames/BATCH/bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `select_1` | 1 x 1 | 28.8 µs/51.5 µs/51.5 µs | 35.7 µs/66.2 µs/66.2 µs | 3344/5238 B | 0/0/0/0 | 1/168 B | 4/1/275 B |
+| `integer_null_narrow` | 5 x 1 | 138.9 µs/154.2 µs/154.2 µs | 156.2 µs/215.5 µs/215.5 µs | 4112/5704 B | 0/0/0/0 | 1/251 B | 4/1/283 B |
+| `narrow_1000_rows` | 1000 x 2 | 1.35 ms/1.59 ms/1.59 ms | 661.0 µs/770.4 µs/770.4 µs | 434643/297733 B | 1/24500/0/0 | 1/88073 B | 4/1/44559 B |
+| `wide_single_column_limit` | 60 x 2 | 18.49 ms/22.15 ms/22.15 ms | 5.70 ms/9.14 ms/9.14 ms | 11156290/11536768 B | 11/322417/8/186375 | 1/3603471 B | 4/1/3601045 B |
+| `multiframe_two_text_columns` | 140 x 3 | 76.87 ms/86.99 ms/86.99 ms | 27.65 ms/37.46 ms/37.46 ms | 44165358/46208739 B | 8/315416/15/396878 | 2/14011860 B | 5/2/14002768 B |
+| `near_4m_text` | 65 x 2 | 20.87 ms/23.64 ms/23.64 ms | 6.35 ms/8.66 ms/8.66 ms | 12091021/12483033 B | 7/239628/9/337373 | 1/3903746 B | 4/1/3901107 B |
+| `near_4m_json` | 65 x 2 | 21.59 ms/25.06 ms/25.06 ms | 5.04 ms/6.91 ms/6.91 ms | 12091066/12509226 B | 6/182457/7/186292 | 1/3904978 B | 4/1/3902082 B |
 
-typed 在本次 7 个场景的 p50 端到端延迟中有 5 个明显下降，两个窄结果略慢。宽结果的 Go 分配次数和分配字节没有统一下降，完整样本、GC 次数、GC pause 增量和结果 hash 保存在 `target/c09-1b-2-typed-json-benchmark/typed-json-report.json`。额外 wire 观测显示 typed 结果帧包含 schema、batch、status 和 end，帧数可能高于 JSON，不能用帧数单独推断性能。
+7 个场景的 JSON/typed 逐字段结果和完整 Reply hash 均一致。`near_4m_text` 和 `near_4m_json` 的实际 wire 结果约为 3.9 MiB，不能称为接近 8 MiB。`multiframe_two_text_columns` 的真实总 wire 结果约为 14 MiB，JSON 为 2 帧，typed 为 5 帧、2 个 BATCH。单列 typed 变长 payload 仍受 4 MiB 限制，这也是单列超过该边界不能作为成功对照的原因。
 
-本轮结论是保留 typed plain SELECT 的窄范围并继续收集真实负载证据。当前数据支持评估后续类型扩展，但不足以宣布 typed 替代 JSON，也不足以单独批准 prepared SELECT。完整 Cell 类型和 prepared SELECT 是否进入下一步，需在补齐单列变长 payload 边界、未支持 Cell 类型和 prepared 语义后另行决策。默认 JSON、ABI 布局、feature bit、MySQL 网关协议和生产 Rust 文件均未改变。
+benchmark 期间 stderr 出现既有后台告警 `column maintenance stopped: column exceeds budget`。告警没有造成 benchmark 失败，也没有造成结果 hash 不一致。它表示本轮数据是在后台列维护停止后的合成测试环境中取得，性能数字不能外推到后台维护持续运行时的完整性能。
+
+本轮实测支持继续评估 typed plain SELECT 的类型扩展，但不足以宣布 typed 替代默认 JSON，也没有接入 prepared SELECT。未测项包括 prepared SELECT、boolean、float、decimal、日期时间、binary、vector 及其他当前 typed 不支持的 Cell 类型。额外 wire frame/byte 是补充观测，不替代公共 API 性能样本。

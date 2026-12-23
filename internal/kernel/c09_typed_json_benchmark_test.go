@@ -64,14 +64,16 @@ type c09TypedJSONScenarioReport struct {
 }
 
 type c09TypedJSONReport struct {
-	Protocol       string                       `json:"protocol"`
-	GoVersion      string                       `json:"go_version"`
-	Warmup         int                          `json:"warmup"`
-	Repeats        int                          `json:"repeats"`
-	ExecutionOrder string                       `json:"execution_order_policy"`
-	NativeBoundary string                       `json:"native_boundary"`
-	KernelBoundary string                       `json:"kernel_timing_boundary"`
-	Scenarios      []c09TypedJSONScenarioReport `json:"scenarios"`
+	Protocol            string                       `json:"protocol"`
+	GoVersion           string                       `json:"go_version"`
+	Warmup              int                          `json:"warmup"`
+	Repeats             int                          `json:"repeats"`
+	ExecutionOrder      string                       `json:"execution_order_policy"`
+	NativeBoundary      string                       `json:"native_boundary"`
+	KernelBoundary      string                       `json:"kernel_timing_boundary"`
+	PercentileNote      string                       `json:"percentile_note"`
+	EnvironmentWarnings []string                     `json:"environment_warnings"`
+	Scenarios           []c09TypedJSONScenarioReport `json:"scenarios"`
 }
 
 type c09TypedJSONScenario struct {
@@ -260,15 +262,17 @@ func TestC09TypedJSONPerformanceGate(t *testing.T) {
 		{Name: "narrow_1000_rows", SQL: "SELECT id,payload FROM c09_narrow ORDER BY id", RowsExpected: 1000, ColumnsExpected: 2},
 		{Name: "wide_single_column_limit", SQL: "SELECT id,payload FROM c09_wide ORDER BY id", RowsExpected: 60, ColumnsExpected: 2},
 		{Name: "multiframe_two_text_columns", SQL: "SELECT id,payload_a,payload_b FROM c09_multiframe ORDER BY id", RowsExpected: 140, ColumnsExpected: 3},
-		{Name: "near_8m_text", SQL: "SELECT id,payload FROM c09_near_text ORDER BY id", RowsExpected: 65, ColumnsExpected: 2},
-		{Name: "near_8m_json", SQL: "SELECT id,payload FROM c09_near_json ORDER BY id", RowsExpected: 65, ColumnsExpected: 2},
+		{Name: "near_4m_text", SQL: "SELECT id,payload FROM c09_near_text ORDER BY id", RowsExpected: 65, ColumnsExpected: 2},
+		{Name: "near_4m_json", SQL: "SELECT id,payload FROM c09_near_json ORDER BY id", RowsExpected: 65, ColumnsExpected: 2},
 	}
 	report := c09TypedJSONReport{
 		Protocol:  "C-09.1b-2 public Session.Execute versus Session.ExecuteTyped",
 		GoVersion: runtime.Version(), Warmup: c09TypedJSONWarmup, Repeats: c09TypedJSONRepeats,
-		ExecutionOrder: "warmup twice, then alternate JSON first and typed first on each formal repetition",
-		NativeBoundary: "End-to-end Go public API, including Rust execution, C bridge, response transfer and Go decode",
-		KernelBoundary: "No independent Rust stage timer is present. Rust execution cost is not isolated",
+		ExecutionOrder:      "warmup twice, then alternate JSON first and typed first on each formal repetition",
+		NativeBoundary:      "End-to-end Go public API, including Rust execution, C bridge, response transfer and Go decode",
+		KernelBoundary:      "No independent Rust stage timer is present. Rust execution cost is not isolated",
+		PercentileNote:      "p95 and p99 use 10 formal samples and are therefore close to the maximum sample. They are directional only",
+		EnvironmentWarnings: []string{"column maintenance stopped: column exceeds budget"},
 	}
 	for index, scenario := range scenarios {
 		var jsonSamples, typedSamples []c09TypedJSONMetric
@@ -353,7 +357,7 @@ func TestC09TypedJSONPerformanceGate(t *testing.T) {
 	}
 	out := os.Getenv("MORS_C09_TYPED_JSON_OUT")
 	if out == "" {
-		out = "target/c09-1b-2-typed-json-benchmark/typed-json-report.json"
+		out = "target/c09-1b-2-typed-json-evidence-reconcile/typed-json-report.json"
 	}
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {

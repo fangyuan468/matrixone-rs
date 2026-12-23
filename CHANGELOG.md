@@ -1,9 +1,10 @@
 # Changelog
 
-### 2026-12-23 — C-09.1b-2 typed 与 JSON 性能对照
+### 2026-12-23 — C-09.1b-2 typed 与 JSON 性能证据统一修复
 
-- **Validation** 在同一 Linux Docker 工具链和合成数据库中，以相同 SQL 交替测量 `Session.Execute` 与 `Session.ExecuteTyped`，覆盖 7 个场景、每场景 2 次 warmup 和 10 次正式重复。逐字段 Reply、NULL、完整结果 hash、延迟、分配、GC 与额外 frame/byte 观测已留存。
-- **Scope** 本轮是性能测量和决策，不改变默认 JSON 路径、typed 类型范围、prepared SELECT、ABI、feature bit、MySQL 协议或存储。typed 单个变长列的 4 MiB payload 限制仍未扩展。
+- **Validation** 从源码基线 `9ca634518cfe8c0c2aaa9d387eb4b8170e7e5649` 重新执行同一 test-only benchmark。7 个场景均使用 2 次 warmup、10 次正式重复、交替 JSON/typed 公共 API 调用，逐字段和完整 Reply hash 一致。p95/p99 样本量限制、3.9 MiB 单列结果、14 MiB 多帧结果和 4 MiB 单列 payload 限制已按最终 JSON 统一。
+- **Evidence** 统一报告与文档数字到 `target/c09-1b-2-typed-json-evidence-reconcile/typed-json-report.json`。测试期间出现 `column maintenance stopped: column exceeds budget`，未导致失败或 hash 差异，但性能结论限定在后台列维护停止的合成环境。
+- **Scope** 没有改变默认 JSON、typed 能力范围、prepared SELECT、ABI、feature bit、MySQL 协议或存储。当前没有独立 Rust 阶段计时，也没有宣称 typed 替代 JSON。
 
 ### 2026-12-23 — C-09.1b-1 final gate
 
