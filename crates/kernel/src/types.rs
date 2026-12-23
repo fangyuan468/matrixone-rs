@@ -567,6 +567,8 @@ pub struct Column {
     pub scale: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) metadata: Option<ResultColumnMetadata>,
+    #[serde(skip)]
+    pub(crate) vector64: bool,
 }
 impl Field {
     pub(crate) fn result_column(&self, name: String) -> Column {
@@ -584,8 +586,13 @@ impl Column {
         self.metadata.is_some()
     }
 
+    pub fn is_vector64(&self) -> bool {
+        self.vector64
+    }
+
     pub(crate) fn new(name: String, kind: &Kind) -> Self {
         Self {
+            vector64: matches!(kind, Kind::Vector64(_)),
             name,
             kind: match kind {
                 Kind::Bool => "boolean",

@@ -843,8 +843,8 @@ func TestTypedFixedWidth(t *testing.T) {
 (13,true,0,0,0,0,1,1e15,'a','{}'),
 (14,true,0,0,0,0,1,1e16,'a','{}'),
 (15,true,0,0,0,0,1,1e-6,'a','{}')`,
-		"CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2),d DOUBLE(10,2),x BLOB,v VECF32(2),ch CHAR(4),w VECF64(2))",
-		"INSERT INTO unsupported VALUES(1,1,'ab','[1,2]','a','[3,4]')",
+		"CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2),d DOUBLE(10,2),x BLOB,v VECF32(2),ch CHAR(4))",
+		"INSERT INTO unsupported VALUES(1,1,'ab','[1,2]','a')",
 	} {
 		if _, err := session.Execute(ctx, q); err != nil {
 			t.Fatal(q, err)
@@ -870,8 +870,8 @@ func TestTypedFixedWidth(t *testing.T) {
 			{"vector_metric", "SELECT L2_NORM(v) FROM unsupported", nil, true},
 			{"blob", "SELECT x FROM unsupported", nil, true},
 			{"char", "SELECT ch FROM unsupported", nil, true},
-			{"vecf32", "SELECT v FROM unsupported", nil, true},
-			{"vecf64", "SELECT w FROM unsupported", nil, true},
+			{"vector_normalized", "SELECT NORMALIZE_L2(v) FROM unsupported", nil, true},
+			{"subvector", "SELECT SUBVECTOR(v, 1, 1) FROM unsupported", nil, true},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				if mode == "prepared" {
@@ -885,8 +885,16 @@ func TestTypedFixedWidth(t *testing.T) {
 				}
 				r, err := typed(ctx, tc.q, tc.args...)
 				if tc.reject {
-					if tc.name == "vector_metric" && j.Columns[0].Kind != "vector_metric" {
-						t.Fatal(j.Columns)
+					switch tc.name {
+					case "vector_metric", "vector_normalized":
+						if j.Columns[0].Kind != tc.name {
+							t.Fatal(j.Columns)
+						}
+					case "subvector":
+						if j.Columns[0].Kind != "vector" || j.Columns[0].Dimension != 65535 ||
+							j.Rows[0][0].Type != "vector" || string(j.Rows[0][0].Value) != "[1.0]" {
+							t.Fatalf("unexpected dynamic subvector result: %+v", j)
+						}
 					}
 					e := errorFrom(err)
 					if e == nil || e.Code != 1235 || e.State != "0A000" {
@@ -944,7 +952,7 @@ func TestTypedFixedWidthInvalid(t *testing.T) {
 			schema := make([]byte, 18)
 			schema[0], schema[6] = 1, k
 			binary.LittleEndian.PutUint32(schema[7:], w)
-			if err := decodeTypedSchema(&Reply{}, &typedWireReader{b: schema}); err == nil {
+			if _, err := decodeTypedSchema(&Reply{}, &typedWireReader{b: schema}); err == nil {
 				t.Fatal(k, w)
 			}
 		}
@@ -960,24 +968,24 @@ func TestTypedFixedWidthInvalid(t *testing.T) {
 		b := make([]byte, 34)
 		b[0], b[4], b[8], b[13], b[18] = 1, 1, tc.k, 1, 8
 		out := Reply{Columns: []Column{{Kind: tc.name}}}
-		if err := decodeTypedBatch(&out, &typedWireReader{b: b}); err != nil {
+		if err := decodeTypedBatch(&out, []byte{tc.k}, &typedWireReader{b: b}); err != nil {
 			t.Fatal(err)
 		}
 		binary.LittleEndian.PutUint64(b[26:], tc.bits)
-		if err := decodeTypedBatch(&out, &typedWireReader{b: b}); err == nil {
+		if err := decodeTypedBatch(&out, []byte{tc.k}, &typedWireReader{b: b}); err == nil {
 			t.Fatal(tc)
 		}
 	}
 }
 
 func TestTypedExtendedFrames(t *testing.T) {
-	schema := func(k byte, w uint32, s byte) (Reply, error) {
+	schema := func(k byte, w uint32, s byte) (Reply, []byte, error) {
 		b := make([]byte, 18)
 		b[0], b[6], b[11] = 1, k, s
 		binary.LittleEndian.PutUint32(b[7:], w)
 		var out Reply
-		err := decodeTypedSchema(&out, &typedWireReader{b: b})
-		return out, err
+		kinds, err := decodeTypedSchema(&out, &typedWireReader{b: b})
+		return out, kinds, err
 	}
 	for _, tc := range []struct {
 		k byte
@@ -986,7 +994,7 @@ func TestTypedExtendedFrames(t *testing.T) {
 	}{
 		{4, 0, 0}, {4, 77, 0}, {4, 1, 2}, {5, 1, 0}, {5, 0, 1}, {6, 0, 7}, {7, 0, 7}, {8, 0, 7}, {11, 0, 2}, {11, 1, 0}, {11, 65536, 1},
 	} {
-		if _, err := schema(tc.k, tc.w, tc.s); err == nil {
+		if _, _, err := schema(tc.k, tc.w, tc.s); err == nil {
 			t.Fatal(tc)
 		}
 	}
@@ -995,7 +1003,7 @@ func TestTypedExtendedFrames(t *testing.T) {
 		if k == 4 {
 			width = 76
 		}
-		out, err := schema(k, width, 0)
+		out, kinds, err := schema(k, width, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1006,7 +1014,7 @@ func TestTypedExtendedFrames(t *testing.T) {
 			if k != 8 {
 				b = append(b, start, 0, 0, 0, byte(len(payload)), 0, 0, 0)
 			}
-			err := decodeTypedBatch(&out, &typedWireReader{b: append(b, payload...)})
+			err := decodeTypedBatch(&out, kinds, &typedWireReader{b: append(b, payload...)})
 			if (err == nil) != valid {
 				t.Fatalf("kind=%d payload=%q start=%d null=%d err=%v", k, payload, start, null, err)
 			}
@@ -1026,7 +1034,7 @@ func TestTypedExtendedFrames(t *testing.T) {
 			if string(out.Rows[0][0].Value) != "[0,128,255]" || out.Rows[0][0].Type != "binary" {
 				t.Fatal(out)
 			}
-			zero, err := schema(11, 0, 1)
+			zero, _, err := schema(11, 0, 1)
 			if err != nil || zero.Columns[0].Length == nil || *zero.Columns[0].Length != 0 || out.Columns[0].Length != nil {
 				t.Fatal(zero, err)
 			}
@@ -1151,6 +1159,280 @@ func TestTypedExtended(t *testing.T) {
 		r = compare("binaryExpr", "SELECT CAST(UNHEX('0080feff') AS BINARY)")
 		if r.Columns[0].Kind != "binary" || r.Columns[0].Length != nil || r.Rows[0][0].Type != "binary" || string(r.Rows[0][0].Value) != "[0,128,254,255]" {
 			t.Fatal(r)
+		}
+	}
+}
+
+func TestTypedVector(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx := context.Background()
+
+	const narrow = "[0.0,-0.0,1.0,-42.0,0.1,3.14,1e-7,9.999999e-7,1e-6,1e12,9.999999e12,1e13,1e-38,3.4028235e38,1e-45]"
+	const wide = "[0.0,-0.0,1.0,-42.0,0.1,3.14,16777217.0,1.0000000001,1e-6,9.999999999999999e-6,1e-5,1e15,9999999999999998.0,1e16,2.23e-308,1.7976931348623157e308,5e-324]"
+	const narrowJSON = "[0.0,-0.0,1.0,-42.0,0.1,3.14,1e-7,9.999999e-7,0.000001,1000000000000.0,9999999000000.0,1e+13,1e-38,3.4028235e+38,1e-45]"
+	const wideJSON = "[0.0,-0.0,1.0,-42.0,0.1,3.14,16777217.0,1.0000000001,1e-6,9.999999999999999e-6,0.00001,1000000000000000.0,9999999999999998.0,1e+16,2.23e-308,1.7976931348623157e+308,5e-324]"
+	high32 := "[" + strings.Repeat("-1.2345678e-30,", 4095) + "0.1]"
+	high64 := "[" + strings.Repeat("1.0000000001,", 511) + "16777217.0]"
+	ids := make([]string, 200)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("(%d)", i+1)
+	}
+	for _, q := range []string{
+		"CREATE TEMPORARY TABLE vt(id INT, flag BOOL, n DECIMAL(16,4), b VARBINARY(3), a VECF32(15), z VECF64(17))",
+		fmt.Sprintf("INSERT INTO vt VALUES (1, TRUE, 123.2500, 'ab', '%s', '%s'), (2, NULL, NULL, NULL, NULL, NULL)", narrow, wide),
+		"CREATE TEMPORARY TABLE vector_high(a VECF32(4096), z VECF64(512))",
+		fmt.Sprintf("INSERT INTO vector_high VALUES ('%s','%s')", high32, high64),
+		"CREATE TEMPORARY TABLE vector_ids(id INT)",
+		"INSERT INTO vector_ids VALUES " + strings.Join(ids, ","),
+		"CREATE TEMPORARY TABLE vector_frames(id INT, a VECF32(4096), z VECF64(2))",
+		"INSERT INTO vector_frames SELECT id, a, NULL FROM vector_ids CROSS JOIN vector_high",
+		"INSERT INTO vector_frames VALUES (201, NULL, '[16777217,-0.0]')",
+	} {
+		if _, err := session.Execute(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type vectorColumn struct {
+		index    int
+		name     string
+		dim      uint32
+		cellType string
+	}
+	a := vectorColumn{0, "a", 15, "vector"}
+	z := vectorColumn{1, "z", 17, "vector64"}
+	for _, prepared := range []bool{false, true} {
+		mode := "plain"
+		execute, typed := session.Execute, session.ExecuteTyped
+		filter := "1"
+		var bind []any
+		if prepared {
+			mode = "prepared"
+			execute, typed = session.ExecutePrepared, session.ExecutePreparedTyped
+			filter, bind = "?", []any{int64(1)}
+		}
+		for _, tc := range []struct {
+			name, sql  string
+			args       []any
+			rows, cols int
+			vectors    []vectorColumn
+		}{
+			{"vecf32", "SELECT a FROM vt ORDER BY id", nil, 2, 1, []vectorColumn{a}},
+			{"vecf64", "SELECT z FROM vt ORDER BY id", nil, 2, 1, []vectorColumn{{0, "z", 17, "vector64"}}},
+			{"zero_rows", "SELECT a,z FROM vt WHERE 1 = 0", nil, 0, 2, []vectorColumn{a, z}},
+			{"all_null", "SELECT a,z FROM vt WHERE id = 2", nil, 1, 2, []vectorColumn{a, z}},
+			{"mixed_width", "SELECT id,flag,n,b,a,z FROM vt WHERE id >= " + filter + " ORDER BY id", bind, 2, 6, []vectorColumn{{4, "a", 15, "vector"}, {5, "z", 17, "vector64"}}},
+			{"high_dim", "SELECT a,z FROM vector_high", nil, 1, 2, []vectorColumn{{0, "a", 4096, "vector"}, {1, "z", 512, "vector64"}}},
+			{"multiframe", "SELECT a,z FROM vector_frames WHERE id >= " + filter + " ORDER BY id", bind, 201, 2, []vectorColumn{{0, "a", 4096, "vector"}, {1, "z", 2, "vector64"}}},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				if prepared {
+					if _, err := session.Prepare(ctx, tc.sql); err != nil {
+						t.Fatal(err)
+					}
+				}
+				j, err := execute(ctx, tc.sql, tc.args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := typed(ctx, tc.sql, tc.args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertReplyParity(t, tc.name, j, r)
+				if len(r.Columns) != tc.cols || len(r.Rows) != tc.rows || r.Parameters != len(tc.args) {
+					t.Fatalf("shape columns=%d rows=%d params=%d", len(r.Columns), len(r.Rows), r.Parameters)
+				}
+				for _, v := range tc.vectors {
+					col := r.Columns[v.index]
+					if col.Name != v.name || col.Kind != "vector" || col.Dimension != v.dim ||
+						col.Length != nil || col.Scale != nil {
+						t.Fatalf("vector column %+v", col)
+					}
+					for i, row := range r.Rows {
+						want := v.cellType
+						switch tc.name {
+						case "all_null":
+							want = "null"
+						case "vecf32", "vecf64", "mixed_width":
+							if i == 1 {
+								want = "null"
+							}
+						case "multiframe":
+							if v.index == 0 && i == tc.rows-1 || v.index == 1 && i < tc.rows-1 {
+								want = "null"
+							}
+						}
+						if row[v.index].Type != want {
+							t.Fatalf("row %d col %d: cell type %s, want %s", i, v.index, row[v.index].Type, want)
+						}
+					}
+				}
+				switch tc.name {
+				case "vecf32":
+					if got := string(r.Rows[0][0].Value); got != narrowJSON {
+						t.Fatalf("VECF32 value=%s", got)
+					}
+				case "vecf64":
+					if got := string(r.Rows[0][0].Value); got != wideJSON {
+						t.Fatalf("VECF64 value=%s", got)
+					}
+				case "multiframe":
+					checkTypedVectorFrames(t, session, tc.sql, prepared, len(r.Rows))
+				}
+				t.Logf("%s/%s rows=%d columns=%d json_sha256=%s typed_sha256=%s",
+					mode, tc.name, len(r.Rows), len(r.Columns), replyContentHash(j), replyContentHash(r))
+			})
+		}
+	}
+}
+
+func checkTypedVectorFrames(t *testing.T, session *Session, sql string, prepared bool, expectedRows int) {
+	t.Helper()
+	params := []Cell{}
+	if prepared {
+		params = append(params, Cell{Type: "int", Value: json.RawMessage("1")})
+	}
+	frame, err := nativeBytes(map[string]any{
+		"op": "execute", "handle": session.handle, "sql": sql, "params": params,
+		"prepared_execution": prepared, "result_format": "typed_batch",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, reader, err := typedHeaderMinimal(frame)
+	if err != nil || typ != 1 || typedSequence(frame) != 0 {
+		t.Fatalf("expected SCHEMA 0: type=%d err=%v", typ, err)
+	}
+	var reply Reply
+	kinds, err := decodeTypedSchema(&reply, &reader)
+	if err != nil || !reflect.DeepEqual(kinds, []byte{12, 13}) {
+		t.Fatalf("SCHEMA kinds=%v err=%v", kinds, err)
+	}
+
+	sequence := []string{"SCHEMA 0"}
+	batches, statusSeen := 0, false
+	for seq := uint64(1); ; seq++ {
+		frame, err := nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+		if err != nil {
+			t.Fatal(err)
+		}
+		typ, reader, err := typedHeaderMinimal(frame)
+		if err != nil || typedSequence(frame) != seq {
+			t.Fatalf("expected frame %d: type=%d err=%v", seq, typ, err)
+		}
+		switch typ {
+		case 2:
+			if statusSeen {
+				t.Fatal("BATCH after STATUS")
+			}
+			firstRow := len(reply.Rows)
+			if err := decodeTypedBatch(&reply, kinds, &reader); err != nil {
+				t.Fatal(err)
+			}
+			batches++
+			sequence = append(sequence, fmt.Sprintf("BATCH %d (%d rows)", seq, len(reply.Rows)-firstRow))
+			hasVector64 := false
+			for _, row := range reply.Rows[firstRow:] {
+				hasVector64 = hasVector64 || row[1].Type == "vector64"
+			}
+			if (batches == 1 && (firstRow == len(reply.Rows) || hasVector64)) || (batches == 2 && !hasVector64) {
+				t.Fatalf("batch %d vector64 presence=%v", batches, hasVector64)
+			}
+		case 3:
+			if batches < 2 || statusSeen || len(reply.Rows) != expectedRows {
+				t.Fatalf("STATUS after %d batches, %d rows (seen=%v)", batches, len(reply.Rows), statusSeen)
+			}
+			statusSeen = true
+			sequence = append(sequence, fmt.Sprintf("STATUS %d", seq))
+		case 5:
+			if !statusSeen {
+				t.Fatal("END before STATUS")
+			}
+			sequence = append(sequence, fmt.Sprintf("END %d", seq))
+			requireNoContinuation(t, session)
+			t.Logf("raw frames %s, vector64 presence batch1=false batch2=true", strings.Join(sequence, " -> "))
+			return
+		default:
+			t.Fatalf("unexpected frame type %d", typ)
+		}
+	}
+}
+
+func TestTypedVectorInvalidFrames(t *testing.T) {
+	schema := func(k byte, dim, width uint32, scale byte) (Reply, []byte, error) {
+		data := make([]byte, 18)
+		data[0], data[6], data[11] = 1, k, scale
+		binary.LittleEndian.PutUint32(data[7:], width)
+		binary.LittleEndian.PutUint32(data[12:], dim)
+		_, reader, err := typedHeaderMinimal(typedFrame(1, data, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply Reply
+		kinds, err := decodeTypedSchema(&reply, &reader)
+		return reply, kinds, err
+	}
+	for _, k := range []byte{12, 13} {
+		for _, tc := range []struct {
+			dim, width uint32
+			scale      byte
+		}{{0, 0, 0}, {4097, 0, 0}, {2, 1, 0}, {2, 0, 1}} {
+			if _, _, err := schema(k, tc.dim, tc.width, tc.scale); err == nil {
+				t.Fatalf("kind %d accepted invalid schema %+v", k, tc)
+			}
+		}
+		reply, kinds, err := schema(k, 2, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		elemSize := 4
+		if k == 13 {
+			elemSize = 8
+		}
+		check := func(kind byte, dim uint32, payload []byte, payloadN uint64, wantErr string) {
+			t.Helper()
+			data := make([]byte, 26)
+			data[0], data[4], data[8], data[13] = 1, 1, kind, 1
+			binary.LittleEndian.PutUint32(data[9:], dim)
+			binary.LittleEndian.PutUint64(data[18:], payloadN)
+			_, reader, err := typedHeaderMinimal(typedFrame(2, append(data, payload...), 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := reply
+			err = decodeTypedBatch(&out, kinds, &reader)
+			if wantErr == "" {
+				if err != nil || len(out.Rows) != 1 || string(out.Rows[0][0].Value) != "[0.0,0.0]" {
+					t.Fatalf("kind %d valid batch: rows=%+v err=%v", kind, out.Rows, err)
+				}
+			} else if err == nil || err.Error() != wantErr || len(out.Rows) != 0 {
+				t.Fatalf("kind %d dim %d length %d: err=%v, want %q", kind, dim, payloadN, err, wantErr)
+			}
+		}
+		payload := make([]byte, elemSize*2)
+		size := uint64(len(payload))
+		check(k, 2, payload, size, "")
+		check(25-k, 2, payload, size, "typed batch kind mismatch")
+		check(k, 1, payload, size, "typed batch schema mismatch")
+		check(k, 2, payload[:elemSize], uint64(elemSize), "typed fixed payload mismatch")
+		check(k, 2, nil, 4*1024*1024+1, "invalid typed payload length")
+		for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			if k == 12 {
+				binary.LittleEndian.PutUint32(payload[elemSize:], math.Float32bits(float32(v)))
+			} else {
+				binary.LittleEndian.PutUint64(payload[elemSize:], math.Float64bits(v))
+			}
+			check(k, 2, payload, size, "non-finite typed vector element")
 		}
 	}
 }

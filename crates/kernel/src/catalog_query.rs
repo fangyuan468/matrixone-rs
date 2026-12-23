@@ -99,6 +99,7 @@ fn description_columns(names: &[&str]) -> Vec<Column> {
             length: None,
             scale: None,
             metadata: None,
+            vector64: false,
         })
         .collect()
 }

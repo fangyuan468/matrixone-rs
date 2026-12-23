@@ -124,7 +124,8 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 	if typedSequence(data) != 0 {
 		return out, errors.New("typed schema sequence mismatch")
 	}
-	if e = decodeTypedSchema(&out, &r); e != nil {
+	wireKinds, e := decodeTypedSchema(&out, &r)
+	if e != nil {
 		return out, e
 	}
 	expectedSequence := uint64(1)
@@ -198,7 +199,7 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 		if typ != 2 {
 			return out, fmt.Errorf("unexpected typed frame type %d", typ)
 		}
-		if e = decodeTypedBatch(&out, &r); e != nil {
+		if e = decodeTypedBatch(&out, wireKinds, &r); e != nil {
 			return out, e
 		}
 		expectedSequence++
@@ -206,80 +207,85 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 	if params, ok := request["params"].([]Cell); ok {
 		out.Parameters = len(params)
 	}
+	if out.Rows == nil {
+		// The JSON result represents zero rows as an empty array.
+		out.Rows = [][]Cell{}
+	}
 	return out, nil
 }
-func decodeTypedSchema(out *Reply, r *typedWireReader) error {
+func decodeTypedSchema(out *Reply, r *typedWireReader) ([]byte, error) {
 	count, e := r.u32()
 	if e != nil || count == 0 || count > 4096 {
-		return errors.New("invalid typed schema count")
+		return nil, errors.New("invalid typed schema count")
 	}
 	out.Columns = make([]Column, int(count))
+	wireKinds := make([]byte, int(count))
 	for i := 0; i < int(count); i++ {
 		ord, e := r.u16()
 		if e != nil {
-			return e
+			return nil, e
 		}
 		kind, e := r.u8()
 		if e != nil {
-			return e
+			return nil, e
 		}
 		width, e := r.u32()
 		if e != nil {
-			return e
+			return nil, e
 		}
 		scale, e := r.u8()
 		if e != nil {
-			return e
+			return nil, e
 		}
 		dim, e := r.u32()
 		if e != nil {
-			return e
+			return nil, e
 		}
 		ln, e := r.u16()
 		if e != nil || ln > 1024 {
-			return errors.New("invalid typed column name length")
+			return nil, errors.New("invalid typed column name length")
 		}
 		nameBytes, e := r.take(int(ln))
 		if e != nil {
-			return e
+			return nil, e
 		}
 		if int(ord) != i {
-			return errors.New("typed schema ordinal mismatch")
+			return nil, errors.New("typed schema ordinal mismatch")
 		}
 		c := Column{Name: string(nameBytes), Dimension: dim}
 		switch kind {
 		case 1, 2, 3:
 			if scale != 0 || dim != 0 {
-				return errors.New("typed fixed metadata")
+				return nil, errors.New("typed fixed metadata")
 			}
 			c.Kind, e = typedFixedKind(kind, width)
 			if e != nil {
-				return e
+				return nil, e
 			}
 		case 4, 5, 6, 7, 8, 11:
 			if dim != 0 {
-				return errors.New("unexpected typed dimension")
+				return nil, errors.New("unexpected typed dimension")
 			}
 			precision := uint32(scale)
 			switch kind {
 			case 4:
 				if width < 1 || width > 76 || precision > width {
-					return errors.New("invalid typed decimal metadata")
+					return nil, errors.New("invalid typed decimal metadata")
 				}
 				c.Kind, c.Length, c.Scale = "decimal", &width, &precision
 			case 5:
 				if width != 0 || scale != 0 {
-					return errors.New("invalid typed date metadata")
+					return nil, errors.New("invalid typed date metadata")
 				}
 				c.Kind = "date"
 			case 6, 7, 8:
 				if width != 0 || scale > 6 {
-					return errors.New("invalid typed temporal metadata")
+					return nil, errors.New("invalid typed temporal metadata")
 				}
 				c.Kind, c.Scale = [...]string{"datetime", "timestamp", "time"}[kind-6], &precision
 			case 11:
 				if width > 65535 || scale > 1 || (scale == 0 && width != 0) {
-					return errors.New("invalid typed binary metadata")
+					return nil, errors.New("invalid typed binary metadata")
 				}
 				c.Kind = "binary"
 				if scale == 1 {
@@ -293,18 +299,24 @@ func decodeTypedSchema(out *Reply, r *typedWireReader) error {
 			}
 		case 10:
 			c.Kind = "json"
+		case 12, 13:
+			if width != 0 || scale != 0 || dim < 1 || dim > 4096 {
+				return nil, errors.New("invalid typed vector metadata")
+			}
+			c.Kind = "vector"
 		default:
-			return fmt.Errorf("unsupported typed kind %d", kind)
+			return nil, fmt.Errorf("unsupported typed kind %d", kind)
 		}
 		out.Columns[i] = c
+		wireKinds[i] = kind
 	}
 	if len(r.b) != 0 {
-		return errors.New("typed schema trailing bytes")
+		return nil, errors.New("typed schema trailing bytes")
 	}
-	return nil
+	return wireKinds, nil
 }
 
-func decodeTypedBatch(out *Reply, r *typedWireReader) error {
+func decodeTypedBatch(out *Reply, wireKinds []byte, r *typedWireReader) error {
 	rawRows, e := r.u32()
 	if e != nil {
 		return e
@@ -313,7 +325,7 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 	if e != nil {
 		return e
 	}
-	if rawRows > 1048576 || rawCols > 4096 || uint64(rawRows)*uint64(rawCols) > 1048576 || int(rawCols) != len(out.Columns) {
+	if rawRows > 1048576 || rawCols > 4096 || uint64(rawRows)*uint64(rawCols) > 1048576 || int(rawCols) != len(out.Columns) || len(wireKinds) != len(out.Columns) {
 		return errors.New("invalid typed batch shape")
 	}
 	rows := int(rawRows)
@@ -334,32 +346,7 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 		if dim != uint32(out.Columns[c].Dimension) {
 			return errors.New("typed batch schema mismatch")
 		}
-		expectedKind := byte(255)
-		switch out.Columns[c].Kind {
-		case "uint8", "uint16", "uint32", "uint64":
-			expectedKind = 2
-		case "float", "float32":
-			expectedKind = 3
-		case "boolean", "int", "int8", "int16", "int24", "int32", "int64":
-			expectedKind = 1
-		case "decimal":
-			expectedKind = 4
-		case "date":
-			expectedKind = 5
-		case "datetime":
-			expectedKind = 6
-		case "timestamp":
-			expectedKind = 7
-		case "time":
-			expectedKind = 8
-		case "binary":
-			expectedKind = 11
-		case "varchar", "text":
-			expectedKind = 9
-		case "json":
-			expectedKind = 10
-		}
-		if kind != expectedKind {
+		if kind != wireKinds[c] {
 			return errors.New("typed batch kind mismatch")
 		}
 		bitmapN, e := r.u32()
@@ -381,7 +368,15 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 			return errors.New("invalid typed payload length")
 		}
 		var offsets []uint32
-		fixed := kind <= 3 || kind == 8
+		vector := kind == 12 || kind == 13
+		fixed := kind <= 3 || kind == 8 || vector
+		rowBytes := uint64(8)
+		switch kind {
+		case 12:
+			rowBytes = uint64(dim) * 4
+		case 13:
+			rowBytes = uint64(dim) * 8
+		}
 		if !fixed {
 			offsets = make([]uint32, rows+1)
 			for i := range offsets {
@@ -414,7 +409,8 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 					nonnull++
 				}
 			}
-			if uint64(nonnull*8) != payloadN {
+			// The bounded row count and u32 dimension keep this product in uint64.
+			if uint64(nonnull)*rowBytes != payloadN {
 				return errors.New("typed fixed payload mismatch")
 			}
 		}
@@ -424,13 +420,17 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 				vals[i][c] = Cell{Type: "null"}
 				continue
 			}
-			col := out.Columns[c]
-			if fixed {
-				bits := binary.LittleEndian.Uint64(payload[valueIndex*8:])
-				valueIndex++
-				vals[i][c], e = typedFixedCell(col, bits)
-			} else {
-				vals[i][c], e = typedVariableCell(col, payload[offsets[i]:offsets[i+1]])
+			switch {
+			case vector:
+				end := valueIndex + int(rowBytes)
+				vals[i][c], e = typedVectorCell(kind, payload[valueIndex:end])
+				valueIndex = end
+			case fixed:
+				bits := binary.LittleEndian.Uint64(payload[valueIndex:])
+				valueIndex += 8
+				vals[i][c], e = typedFixedCell(out.Columns[c], bits)
+			default:
+				vals[i][c], e = typedVariableCell(out.Columns[c], payload[offsets[i]:offsets[i+1]])
 			}
 			if e != nil {
 				return e
@@ -442,6 +442,33 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 	}
 	out.Rows = append(out.Rows, vals...)
 	return nil
+}
+
+func typedVectorCell(kind byte, data []byte) (Cell, error) {
+	cellType, elemSize := "vector", 4
+	if kind == 13 {
+		cellType, elemSize = "vector64", 8
+	}
+	raw := []byte{'['}
+	for i := 0; i < len(data); i += elemSize {
+		if i != 0 {
+			raw = append(raw, ',')
+		}
+		if kind == 12 {
+			v := math.Float32frombits(binary.LittleEndian.Uint32(data[i:]))
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				return Cell{}, errors.New("non-finite typed vector element")
+			}
+			raw = append(raw, formatTypedFloat32JSON(v)...)
+		} else {
+			v := math.Float64frombits(binary.LittleEndian.Uint64(data[i:]))
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return Cell{}, errors.New("non-finite typed vector element")
+			}
+			raw = append(raw, formatTypedFloatJSON(v)...)
+		}
+	}
+	return Cell{Type: cellType, Value: append(raw, ']')}, nil
 }
 
 func typedVariableCell(c Column, b []byte) (Cell, error) {
@@ -554,14 +581,26 @@ func typedFixedCell(col Column, bits uint64) (Cell, error) {
 // serde_json 1.0.154 uses zmij 1.0.23's f64 fixed exponents -5..15.
 // Keep signed zero and integral .0, and strip exponent padding but keep its sign.
 func formatTypedFloatJSON(v float64) json.RawMessage {
-	if a := math.Abs(v); a == 0 || a >= 1e-5 && a < 1e16 {
-		s := strconv.FormatFloat(v, 'f', -1, 64)
+	a := math.Abs(v)
+	return formatTypedFloat(v, 64, a == 0 || a >= 1e-5 && a < 1e16)
+}
+
+// Use f32 thresholds and shortest f32 digits. zmij 1.0.23 uses
+// fixed exponents -6..12 for f32.
+func formatTypedFloat32JSON(v float32) json.RawMessage {
+	a := float32(math.Abs(float64(v)))
+	return formatTypedFloat(float64(v), 32, a == 0 || a >= 1e-6 && a < 1e13)
+}
+
+func formatTypedFloat(v float64, bits int, fixed bool) json.RawMessage {
+	if fixed {
+		s := strconv.FormatFloat(v, 'f', -1, bits)
 		if !strings.Contains(s, ".") {
 			s += ".0"
 		}
 		return json.RawMessage(s)
 	}
-	s := strconv.FormatFloat(v, 'e', -1, 64)
+	s := strconv.FormatFloat(v, 'e', -1, bits)
 	if i := strings.IndexByte(s, 'e') + 2; s[i] == '0' {
 		s = s[:i] + s[i+1:]
 	}

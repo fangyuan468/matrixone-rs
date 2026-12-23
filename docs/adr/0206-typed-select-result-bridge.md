@@ -1,4 +1,4 @@
-# ADR 0206. C-09.1b-1 / C-09.2 / C-09.3a typed SELECT result bridge
+# ADR 0206. Typed SELECT result bridge
 
 ## Decision
 
@@ -98,3 +98,39 @@ Variable offsets start at zero, skip NULLs and end at payload size (at most
 Keep all 53 C-09.1a fixtures, default JSON, MySQL, ABI and capabilities unchanged.
 Blob, Char, display-precision floats, vector_metric, Vector, Vector64 and typed
 ERROR remain out of scope. No benchmark or performance claim.
+
+## C-09.3c fixed-dimension vectors (supersedes the vector exclusions above)
+
+Plain and prepared SELECT share this mapping. The kernel keeps the existing
+public column kind `vector` for both precisions. `Column.vector64` is initialized
+from the bound type and marked `#[serde(skip)]`. It selects the wire kind even
+for zero rows or a batch with only NULL values. Go retains the SCHEMA wire kinds
+for the duration of the request and checks each BATCH against them. An empty
+result restores an empty rows array, matching the JSON path.
+
+| Type | Kind | SCHEMA width / scale | Dimension in SCHEMA and BATCH | Non-NULL payload |
+|---|---:|---|---|---|
+| VECF32 | 12 | 0 / 0 | 1–4096 | dimension × 4 bytes, little-endian f32 |
+| VECF64 | 13 | 0 / 0 | 1–4096 | dimension × 8 bytes, little-endian f64 |
+
+Payloads are row-major within each column. NULLs use the existing bitmap and
+occupy zero payload bytes. Fixed-width columns have no offsets. Both sides
+enforce the 4 MiB per-column payload limit for fixed and variable columns and
+the 8 MiB frame limit. Only finite elements with the exact declared dimension
+and precision are accepted. Private metadata, length, scale,
+`vector_normalized`, and dynamic dimensions remain unsupported. For example,
+`SUBVECTOR` reports dimension 65535 even when the returned slice is shorter.
+
+Go restores the original `vector` or `vector64` Cell as a compact JSON array.
+The locked serde_json 1.0.154 / zmij 1.0.23 serializer was measured on signed
+zeros, adjacent bit patterns at the notation boundaries, subnormals, and
+extreme finite values. Shortest round-trip f32 digits use fixed notation for
+decimal exponents −6 through 12, and f64 uses −5 through 15. Integer fixed
+representations retain .0. Scientific notation retains the exponent sign and
+omits zero padding. MatrixOne's `ArrayToString` also uses precision-specific
+shortest digits, with its own MySQL display notation and separators.
+
+The default JSON path, MySQL protocol, ABI layout, capability bit, and all 53
+C-09.1a fixtures are unchanged. `vector_metric`, BLOB, CHAR,
+FLOAT(M,D), DOUBLE(M,D), and typed ERROR frames remain out of scope.
+No benchmark was run and no performance result is claimed.
