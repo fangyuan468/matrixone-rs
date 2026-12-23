@@ -85,6 +85,19 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 
 C-09.0 的基线必须区分 SQL 执行成本和 Go↔Rust 通道成本，覆盖当前 `Cell` 类型、列元数据、NULL、Vector、Vector64、8 MiB 分帧、fetch、慢消费、取消、断连和连接重用。没有同输入前后对照时，只记录基线和设计结论，不宣称优化收益。
 
+### C-09.3c 后四项结构性整治执行路径（计划顺序，不代表已交付）
+
+C-09.3c（`Vector`/`Vector64`）验收合入后，进入 C-10 和阶段 D 前，按以下 4 步顺序集中关闭当前单机架构的 4 项结构债。每步在独立工作树完成，设计前对照固定版 MatrixOne 与 DuckDB 对应实现，单独验收后再推进下一步。
+
+| 顺序 | 编号与目标 | 核心改造落点与成熟参考 | 完成证据与退出条件 |
+|---|---|---|---|
+| 1 | **M-01 全量 MO 兼容基线摸底（只读）** | 复用 [mo_regression.py](../scripts/mo_regression.py) 对合入 C-09.3c 后的 `main` 跑完整固定版 MO 回放，建立 A–C 合入后的全局基线账本 | 产出匹配、差异、退化、跳过分列报告；只盘点不混修，若发现相对既有基线的新增退化则单独修复后再推进后续结构改造 |
+| 2 | **C-09.4a / C-09.4b 端到端列批贯通** | **C-09.4a**：参考 MatrixOne `pkg/frontend` 直接从列存写 MySQL 行协议，在 `internal/kernel` 提供强类型列批解码视图，让 [server.go](../internal/gateway/server.go) 与 [result.go](../internal/gateway/result.go) 直接从列批编码 MySQL 文本/二进制行（未支持类型透明回退 JSON），消除 Go 侧 `[][]Cell` + `json.RawMessage` 往返。<br>**C-09.4b**：参考 DuckDB `DataChunk` 结果流（`query_result_stream.hpp`），在 [physical.rs](../crates/kernel/src/execute/physical.rs) 输出汇聚处保留列批直传 `mors-bridge` 编码 `MORSBCH1`，消除 Rust 侧列→行→列转置 | 真实 MySQL 客户端文本/二进制协议字节级一致；同输入前后对照延迟、Go 分配字节、GC 暂停与帧字节数；依据实测决定是否广告 typed capability bit |
+| 3 | **S-01 核心超大 Rust 文件按职责模块化拆分** | 不做无目的机械切行，按职责拆分最制约后续 C-08/C-10/D 迭代的前 4 个生产文件：① [physical.rs](../crates/kernel/src/execute/physical.rs)（按扫描/过滤投影/排序分页/聚合/子查询拆为 `execute/physical/`，为下一步算子并行铺路）→ ② [sql.rs](../crates/kernel/src/sql.rs) → ③ [write.rs](../crates/kernel/src/write.rs) 与 [engine.rs](../crates/kernel/src/engine.rs)。存储层大文件留到阶段 E 或实际改存储时再拆 | 每刀纯结构重构、行为零变化；`make inventory` 确认无直接模块依赖环、无新增模块级 `allow` 豁免；全量 `make check-docker` 通过 |
+| 4 | **C-08.2 算子主体多核并行化（实测瓶颈驱动）** | 对照 DuckDB `src/parallel/`（morsel-driven pipeline 与线程本地状态合并）及 MatrixOne `pkg/vm/pipeline/`，先以 1/2/4/8 worker 合成基准量出 Hash Join、分组聚合、ORDER BY 排序与关联子查询的 producer 单核占比，再按瓶颈逐个接入共享 [scheduler.rs](../crates/kernel/src/execute/scheduler.rs)、`Budget` 与 [spill.rs](../crates/kernel/src/execute/spill.rs) | 每个算子单独验证小预算溢写、并发取消、资源归还、重复行与精确结果一致；给出同输入多核加速比实测数据，未实测不宣称收益 |
+
+上述四步完成后，再结合实测慢查瓶颈推进 **10 成本优化（C-10）** 与 **阶段 D（IVFFlat / HNSW / 混合检索）**。
+
 <a id="stage-d"></a>
 ## D　向量与全文检索
 
