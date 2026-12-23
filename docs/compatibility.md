@@ -2,7 +2,9 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
-**C-09.3b 原生结果通道。** C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。BLOB、CHAR、带显示精度的浮点、向量与 vector_metric 仍拒绝。
+**C-09.3c 原生结果通道。** 显式 plain 和 prepared typed SELECT 支持 1–4096 维 VECF32/VECF64。以默认 JSON 结果验证完整 Reply 内容，覆盖浮点边界、0 行、全 NULL、参数化宽表、高维和首批全 NULL 的多帧结果。规范化向量、动态维度、vector_metric、BLOB、CHAR、带显示精度的浮点和 ERROR typed frame 仍未接入。验证限于原生结果通道，MySQL 网关协议与能力广告保持原样。见 [ADR 0206](adr/0206-typed-select-result-bridge.md)。
+
+**C-09.3b 原生结果通道。** C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。该阶段仍拒绝 BLOB、CHAR、带显示精度的浮点、向量与 vector_metric。
 
 **C-09.3a 原生结果通道。** 显式 plain 与 prepared typed SELECT 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。验证范围是与默认 JSON 的 Reply 一致性，未扩大 MySQL 协议能力。见 [ADR 0206](adr/0206-typed-select-result-bridge.md)。
 

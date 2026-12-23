@@ -521,6 +521,7 @@ impl Session {
                     length: Some(200),
                     scale: None,
                     metadata: None,
+                    vector64: false,
                 },
                 Column {
                     name: "rule".into(),
@@ -529,6 +530,7 @@ impl Session {
                     length: Some(0),
                     scale: None,
                     metadata: None,
+                    vector64: false,
                 },
             ],
             rows: rows

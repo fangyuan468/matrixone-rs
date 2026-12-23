@@ -20,6 +20,14 @@ fn header(typ: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
     out
 }
 fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Error> {
+    if !c.has_metadata()
+        && c.kind == "vector"
+        && c.length.is_none()
+        && c.scale.is_none()
+        && let Some(dim @ 1..=4096) = c.dimension
+    {
+        return Ok((if c.is_vector64() { 13 } else { 12 }, 0, 0, dim));
+    }
     if c.has_metadata() || c.dimension.is_some() {
         return Err(Error::unsupported(format!(
             "typed {} column metadata",
@@ -161,6 +169,68 @@ fn fixed_bytes(c: &Column, cell: &Cell) -> std::result::Result<[u8; 8], Error> {
     }
 }
 
+enum CellPayload<'a> {
+    Fixed([u8; 8]),
+    Variable(&'a [u8]),
+    Vector(&'a [f32]),
+    Vector64(&'a [f64]),
+}
+
+impl CellPayload<'_> {
+    fn append_to(self, data: &mut Vec<u8>) -> std::result::Result<(), Error> {
+        // Vector lengths have already been checked against the bounded schema dimension.
+        let bytes = match &self {
+            Self::Fixed(bytes) => bytes.len(),
+            Self::Variable(bytes) => bytes.len(),
+            Self::Vector(values) => std::mem::size_of_val(*values),
+            Self::Vector64(values) => std::mem::size_of_val(*values),
+        };
+        if data
+            .len()
+            .checked_add(bytes)
+            .is_none_or(|n| n > 4 * 1024 * 1024)
+        {
+            return Err(Error::new(
+                1037,
+                "HY001",
+                "typed column payload exceeds 4 MiB",
+            ));
+        }
+        match self {
+            Self::Fixed(bytes) => data.extend_from_slice(&bytes),
+            Self::Variable(bytes) => data.extend_from_slice(bytes),
+            Self::Vector(values) => data.extend(values.iter().flat_map(|v| v.to_le_bytes())),
+            Self::Vector64(values) => data.extend(values.iter().flat_map(|v| v.to_le_bytes())),
+        }
+        Ok(())
+    }
+}
+
+fn cell_payload<'a>(
+    c: &Column,
+    kind: u8,
+    dim: usize,
+    cell: &'a Cell,
+) -> std::result::Result<CellPayload<'a>, Error> {
+    match (kind, cell) {
+        (12, Cell::Vector(values))
+            if values.len() == dim && values.iter().all(|v| v.is_finite()) =>
+        {
+            Ok(CellPayload::Vector(values))
+        }
+        (13, Cell::Vector64(values))
+            if values.len() == dim && values.iter().all(|v| v.is_finite()) =>
+        {
+            Ok(CellPayload::Vector64(values))
+        }
+        (12 | 13, _) => Err(Error::unsupported(
+            "typed vector cell precision, dimension or element",
+        )),
+        _ if variable(kind) => variable_bytes(c, cell).map(CellPayload::Variable),
+        _ => fixed_bytes(c, cell).map(CellPayload::Fixed),
+    }
+}
+
 pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error> {
     let mut p = Vec::new();
     p.extend_from_slice(&(reply.columns.len() as u32).to_le_bytes());
@@ -188,16 +258,11 @@ pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
         return Err(Error::unsupported("typed row column mismatch"));
     }
     for (i, c) in reply.columns.iter().enumerate() {
-        let (kind, _, _, _) = wire_column(c)?;
+        let (kind, _, _, dim) = wire_column(c)?;
         for row in &reply.rows {
             let cell = &row[i];
-            if matches!(cell, Cell::Null) {
-                continue;
-            }
-            if variable(kind) {
-                variable_bytes(c, cell)?;
-            } else {
-                fixed_bytes(c, cell)?;
+            if !matches!(cell, Cell::Null) {
+                cell_payload(c, kind, dim, cell)?;
             }
         }
     }
@@ -211,39 +276,31 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
     p.extend_from_slice(&(cols as u32).to_le_bytes());
     for col in 0..cols {
         let column = &reply.columns[col];
-        let (kind, _, _, _) = wire_column(column)?;
+        let (kind, _, _, dim) = wire_column(column)?;
         p.push(kind);
-        p.extend_from_slice(&0u32.to_le_bytes());
+        p.extend_from_slice(&(dim as u32).to_le_bytes());
         let mut bitmap = vec![0u8; rows.div_ceil(8)];
         let mut data = Vec::new();
-        let mut offsets = Vec::with_capacity(rows + 1);
-        offsets.push(0u32);
+        let mut offsets = Vec::new();
+        if variable(kind) {
+            offsets.reserve(rows + 1);
+            offsets.push(0u32);
+        }
         for (r, row) in reply.rows.iter().enumerate() {
-            match (kind, row.get(col)) {
-                (_, Some(Cell::Null)) => bitmap[r / 8] |= 1 << (r % 8),
-                (_, Some(cell)) if variable(kind) => {
-                    let bytes = variable_bytes(column, cell)?;
-                    if bytes.len() > 4 * 1024 * 1024 - data.len() {
-                        return Err(Error::new(
-                            1037,
-                            "HY001",
-                            "typed column payload exceeds 4 MiB",
-                        ));
-                    }
-                    data.extend_from_slice(bytes);
-                }
-                (_, Some(cell)) => data.extend_from_slice(&fixed_bytes(column, cell)?),
-                (_, None) => return Err(Error::unsupported("typed row column mismatch")),
+            match row.get(col) {
+                Some(Cell::Null) => bitmap[r / 8] |= 1 << (r % 8),
+                Some(cell) => cell_payload(column, kind, dim, cell)?.append_to(&mut data)?,
+                None => return Err(Error::unsupported("typed row column mismatch")),
             }
-            offsets.push(data.len() as u32);
+            if variable(kind) {
+                offsets.push(data.len() as u32);
+            }
         }
         p.extend_from_slice(&(bitmap.len() as u32).to_le_bytes());
         p.extend_from_slice(&bitmap);
         p.extend_from_slice(&(data.len() as u64).to_le_bytes());
-        if variable(kind) {
-            for x in offsets {
-                p.extend_from_slice(&x.to_le_bytes());
-            }
+        for x in offsets {
+            p.extend_from_slice(&x.to_le_bytes());
         }
         p.extend_from_slice(&data);
     }
@@ -679,6 +736,145 @@ mod encoder_tests {
             }
         }
     }
+    #[test]
+    fn vector_columns() {
+        use mors_kernel::engine::Engine;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-bridge-typed-vectors-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for (kind, sql_type, payload, invalid_cells) in [
+            (
+                12,
+                "VECF32",
+                [1.0_f32.to_le_bytes(), (-0.0_f32).to_le_bytes()].concat(),
+                [
+                    Cell::Vector64(vec![1.0, 2.0]),
+                    Cell::Vector(vec![1.0]),
+                    Cell::Vector(vec![1.0, 2.0, 3.0]),
+                    Cell::Vector(vec![]),
+                    Cell::Vector(vec![f32::NAN, 0.0]),
+                    Cell::Vector(vec![0.0, f32::INFINITY]),
+                ],
+            ),
+            (
+                13,
+                "VECF64",
+                [1.0_f64.to_le_bytes(), (-0.0_f64).to_le_bytes()].concat(),
+                [
+                    Cell::Vector(vec![1.0, 2.0]),
+                    Cell::Vector64(vec![1.0]),
+                    Cell::Vector64(vec![1.0, 2.0, 3.0]),
+                    Cell::Vector64(vec![]),
+                    Cell::Vector64(vec![f64::NAN, 0.0]),
+                    Cell::Vector64(vec![0.0, f64::NEG_INFINITY]),
+                ],
+            ),
+        ] {
+            session
+                .execute(
+                    &format!("CREATE TEMPORARY TABLE v{kind}(id INT, v {sql_type}(2))"),
+                    &[],
+                    false,
+                )
+                .unwrap();
+            session
+                .execute(
+                    &format!("INSERT INTO v{kind} VALUES (1, '[1,-0.0]'), (2, NULL)"),
+                    &[],
+                    false,
+                )
+                .unwrap();
+            let mut r = session
+                .execute(&format!("SELECT v FROM v{kind} ORDER BY id"), &[], false)
+                .unwrap();
+            assert_eq!(r.columns[0].is_vector64(), kind == 13);
+            assert!(matches!(r.rows[1][0], Cell::Null));
+            assert!(
+                serde_json::to_value(&r.columns[0])
+                    .unwrap()
+                    .get("vector64")
+                    .is_none()
+            );
+            validate_reply(&r).unwrap();
+            let schema = encode_schema(&r).unwrap();
+            assert_eq!(schema[55], kind);
+            assert_eq!(schema[56..61], [0; 5]);
+            assert_eq!(schema[61..65], 2_u32.to_le_bytes());
+            let batch = encode_batch(&r, 1).unwrap();
+            assert_eq!(batch[57], kind);
+            assert_eq!(batch[58..62], 2_u32.to_le_bytes());
+            assert_eq!(batch[66], 2);
+            assert_eq!(batch[67..75], (payload.len() as u64).to_le_bytes());
+            assert_eq!(batch[75..], payload);
+
+            let rows = std::mem::take(&mut r.rows);
+            assert_eq!(encode_schema(&r).unwrap(), schema);
+            r.rows.push(vec![Cell::Null]);
+            assert_eq!(encode_schema(&r).unwrap(), schema);
+            r.rows = rows;
+
+            let column = r.columns[0].clone();
+            for change in [
+                (|c: &mut Column| c.dimension = None) as fn(&mut Column),
+                |c| c.dimension = Some(0),
+                |c| c.dimension = Some(4097),
+                |c| c.length = Some(1),
+                |c| c.scale = Some(1),
+                |c| c.kind = "vector_normalized".into(),
+                |c| {
+                    *c = serde_json::from_value(json!({
+                        "name": "v", "kind": "vector", "dimension": 2, "metadata": "direct"
+                    }))
+                    .unwrap();
+                    assert!(c.has_metadata());
+                },
+            ] {
+                r.columns[0] = column.clone();
+                change(&mut r.columns[0]);
+                rejected(&r);
+                let e = encode_schema(&r).unwrap_err();
+                assert_eq!((e.code, e.state), (1235, "0A000"));
+            }
+            r.columns[0] = column;
+            for cell in invalid_cells {
+                r.rows[0][0] = cell;
+                rejected(&r);
+            }
+        }
+
+        let mut r = session
+            .execute("SELECT CAST('[1,2]' AS VECF64(2))", &[], false)
+            .unwrap();
+        r.columns[0].dimension = Some(4096);
+        r.rows = vec![vec![Cell::Vector64(vec![1.0; 4096])]; 128];
+        validate_reply(&r).unwrap();
+        let batch = encode_batch(&r, 1).unwrap();
+        let payload_position = 66 + r.rows.len().div_ceil(8);
+        assert_eq!(
+            batch[payload_position..payload_position + 8],
+            (4_u64 * 1024 * 1024).to_le_bytes()
+        );
+        r.rows.push(r.rows[0].clone());
+        let e = encode_batch(&r, 1).unwrap_err();
+        assert_eq!(
+            (e.code, e.state, e.message.as_str()),
+            (1037, "HY001", "typed column payload exceeds 4 MiB")
+        );
+
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn extended_columns() {
         for (name, k, length, scale, cell) in [

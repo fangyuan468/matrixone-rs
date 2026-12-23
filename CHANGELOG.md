@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-23 — C-09.3c typed SELECT 向量
+
+- plain 与 prepared 接入定长 VECF32/VECF64（1–4096 维）。双端校验 kind、维度、有限元素和每批单列 4 MiB 上限。验证完整 Reply、浮点格式、0 行、NULL、高维、跨批精度、非法帧和 53 个共享 fixture。
+- 默认 JSON、MySQL 网关协议、ABI 主布局和能力位保持原样。规范化或动态维度向量、vector_metric、BLOB、CHAR、带显示精度的浮点和 ERROR typed frame 仍未接入。本轮无性能收益结论。
+
 ### 2026-12-23 — C-09.3b typed SELECT
 
 - plain 与 prepared 新增 Decimal、Date、DateTime、Timestamp、Time 和 Binary。双端校验精度、日历和每批单列 4 MiB 上限，Go 校验变长偏移和 UTF-8，Binary 保留原始字节。用完整 Reply 哈希、时区切换、多帧顺序、非法输入与 53 个共享 fixture 验证。默认 JSON、网关、ABI 和能力位不变，未做性能测试。
