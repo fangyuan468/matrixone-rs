@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-24 — S-01d 按职责拆分会话和事务实现
+
+- `engine.rs` 从 5,374 行减至 768 行。新增 `lifecycle`、`admission`、`metadata`、`session_execute`、`session_view`、`session_transaction` 和 `write_commit`。共享状态、析构和测试入口留在父模块。既有 47 个文件和外部调用方未改。
+- 171 个源码项逐段等价，函数依赖和测试名称不变。保持事务、锁、快照、取消和提交行为，未增加兼容能力或评估性能。
+- Linux Docker 窄测 386 通过、20 忽略。全量 Rust 2,085 通过、39 忽略，Go race 顶层 248 通过、5 跳过（可选大包、MySQL 客户端和恢复插桩）。格式、Clippy、release、vet、版本、清单和 81 个脚本测试通过。
+
 ### 2026-12-24 — S-01c 按职责拆分写入模块
 
 - [write.rs](crates/kernel/src/write.rs) 从 6,596 行缩至 51 行。[write/](crates/kernel/src/write/) 新增 `guard`、`assignment`、`input`、`prepare`、`insert`、`bulk_load`、`alter`、`stage`、`referential`、`dml` 和 `execute`。测试状态和暂存测试分别移入 `state.rs` 和 `staged_tests.rs`。外部调用方、测试名称和故障注入路径保持不变。

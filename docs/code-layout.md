@@ -53,11 +53,16 @@ S-01b 已完成。`sql.rs` 保留编译入口和重导出，共 584 行。方言
 
 [write/execute.rs](../crates/kernel/src/write/execute.rs) 共 1,642 行，保留互递归的 `execute` 和 `execute_with_columns`。`guard` 负责保护和克隆，`input` 定义输入和目标，`prepare` 提供删除排序、值数量和主键辅助，`bulk_load` 和 `alter` 分别负责批量装载和表结构变更。
 
+S-01d 已完成。[engine.rs](../crates/kernel/src/engine.rs) 保留 768 行，作为稳定入口，持有 Engine、Session、事务和写门状态、析构逻辑、测试钩子及重导出。[engine/](../crates/kernel/src/engine/) 中新增的实现按以下职责查找。
+
+- `lifecycle` 管打开、格式校验、租户初始化和会话创建，`admission` 管写入准入、停止和取消唤醒。
+- `metadata` 管关系授权、虚拟系统行和视图定义者，`session_view` 管 CTE、读取视图和临时表版本。
+- `session_execute` 管语句入口和分派，保留与 `session_prepare` 的双向调用。`session_transaction` 管隔离、快照刷新、锁升级和事务结束，`write_commit` 管持久写路由、列存发布及恢复提交。
+
 ## 当前结构集中点
 
 | 文件 | 行数 | 当前判断 |
 | --- | ---: | --- |
-| [engine.rs](../crates/kernel/src/engine.rs) | 5,374 | S-01d，沿现有 `engine/` 子模块继续拆分 |
 | [expr.rs](../crates/kernel/src/expr.rs) | 4,473 | 暂不拆，等实际表达式改造 |
 | [storage.rs](../crates/kernel/src/storage.rs) | 4,116 | 暂不拆，先保护存储 owner、格式和恢复语义 |
 
