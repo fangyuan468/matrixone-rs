@@ -1184,9 +1184,8 @@ fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
     };
     let name = function.name.to_string().to_ascii_lowercase();
     let args = crate::bind::args(function).ok()?;
-    if name == "round" && matches!(args.len(), 1 | 2) {
-        return distance_expression(args[0]);
-    }
+    // Match the sort key itself. Unwrapping ROUND would drop NULL vectors
+    // before SQL sorts them and also change NULL ordering on historical reads.
     matches!(
         name.as_str(),
         "l2_distance" | "l2_distance_sq" | "inner_product" | "cosine_distance"
@@ -1416,15 +1415,10 @@ fn plan_search(
         return Ok(None);
     };
     let mut ranges = Vec::new();
-    let remaining = if matches!(crate::bind::unparenthesized(&expression), Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case(&function_name))
-    {
-        select
-            .selection
-            .as_ref()
-            .and_then(|selection| distance_ranges(selection, &expression, &mut ranges))
-    } else {
-        select.selection.clone()
-    };
+    let remaining = select
+        .selection
+        .as_ref()
+        .and_then(|selection| distance_ranges(selection, &expression, &mut ranges));
     // A filtered query previously evaluated the distance only in SQL. Avoid
     // evaluating arbitrary or volatile expressions an extra time in planning.
     if crate::expr::contains_sleep(parameter)

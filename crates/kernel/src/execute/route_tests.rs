@@ -1611,6 +1611,11 @@ fn derived_topk_probes_only_when_executed() {
             true,
         ),
         (
+            "SELECT * FROM (SELECT id FROM vectors ORDER BY round(l2_distance(embedding,'[0,0]'),2) LIMIT 1) d",
+            3,
+            false,
+        ),
+        (
             "SELECT * FROM (SELECT id FROM vectors ORDER BY id LIMIT 1) d",
             1,
             false,

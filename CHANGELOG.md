@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-25 — D-11 IVFFlat 距离排序回退
+
+- 修复按 ROUND 包装距离或其别名排序时提前截断、漏掉 NULL 的问题，历史快照沿用普通 SQL 的排序规则。直接距离仍可按 probe_limit 取候选。
+- 新增索引解码计数对照和两簇回填、过滤分页、快照回归。固定 MO 三种客户端入口的核心查询行值一致，七份原例回放保留 24 条既有差异。见 [ADR 0153](docs/adr/0153-transactional-ivfflat.md) 与[能力矩阵](docs/compatibility.md#d11-ivfflat)。未新增自动训练、重建或并行执行。
+
 ### 2026-12-25 — C-10 ORDER BY 成本估算与计划选择
 
 - [ADR 0204](docs/adr/0204-multicore-morsel-scheduler.md#c-10-order-by-成本估算与计划选择2026-12-25) 比较维持现状、局部并行和全量并行。保留生产路径，同步架构审计与路线图中的复评条件。

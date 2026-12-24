@@ -388,6 +388,43 @@ fn null_and_mixed_precision_distance_keep_scalar_semantics_with_an_index() {
 }
 
 #[test]
+fn rounded_distance_keeps_sql_order_and_nulls_across_probes_and_snapshots() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE app");
+    sql(
+        &mut session,
+        "CREATE TABLE app.v(id INT PRIMARY KEY, embedding VECF32(1))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO app.v VALUES (1,'[1]'),(2,'[10]'),(3,NULL)",
+    );
+    let query =
+        "SELECT id, round(l2_distance(embedding,'[0]'),1) AS d FROM app.v ORDER BY d LIMIT 3";
+    let exact = sql(&mut session, query).rows;
+    assert_eq!(exact[0], [Cell::Int(3), Cell::Null]);
+    assert_eq!(exact.len(), 3);
+    sql(
+        &mut session,
+        "CREATE INDEX vec USING ivfflat ON app.v(embedding) LISTS=2",
+    );
+    sql(&mut session, "CREATE SNAPSHOT saved FOR TABLE app v");
+    for probes in [1, 2] {
+        sql(&mut session, &format!("SET probe_limit={probes}"));
+        assert_eq!(sql(&mut session, query).rows, exact);
+        let filtered = "SELECT id FROM app.v WHERE embedding IS NOT NULL
+                        ORDER BY round(l2_distance(embedding,'[0]')) LIMIT 1 OFFSET 1
+                        BY RANK WITH OPTION 'mode=post'";
+        assert_eq!(ids(sql(&mut session, filtered)), [2]);
+        assert_eq!(nearest(&mut session, "app.v", "[0]", 3), &[1, 2][..probes]);
+    }
+    sql(&mut session, "UPDATE app.v SET embedding='[5]' WHERE id=3");
+    let historical = query.replace("app.v", "app.v {snapshot='saved'}");
+    assert_eq!(sql(&mut session, &historical).rows, exact);
+}
+
+#[test]
 fn squared_distance_candidate_ranking_distinguishes_equal_f32_roots() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

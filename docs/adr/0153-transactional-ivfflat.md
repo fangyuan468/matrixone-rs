@@ -3,6 +3,14 @@
 - 日期：2026-11-19
 - 状态：Confirmed
 
+## D-11　距离外层有 ROUND 时保留精确排序（2026-12-25）
+
+固定 MO `f964de9b` 的 `pkg/sql/plan/apply_indices_vector.go::buildVectorSortContext` 读取排序表达式或别名指向的投影函数。`apply_indices_ivfflat.go::prepareIvfIndexContext` 按该函数名匹配 `pkg/vectorindex/metric/types.go::DistFuncOpTypes`，其中没有 `round`。普通升序默认 NULL 在前，见 `pkg/sql/colexec/order/order.go`。固定 MO 实机和修后 mors 的对照见[能力矩阵](../compatibility.md#d11-ivfflat)。
+
+mors 曾递归剥掉 ROUND，导致 `ORDER BY round(l2_distance(v,'[0]'),1) LIMIT 3` 先按原始距离取候选。对向量 `[1]`、`[10]`、NULL 回填两簇时，探测一簇只剩第一行。即使探测全部簇，也找不回没有索引条目的 NULL。历史读取还会误套直接距离的 NULL 后置规则。
+
+当前和历史读取共用 `ivfflat::distance_expression`，只认去括号后的直接距离函数。ROUND 包装的排序键交现有列批执行器求值、排序和分页，别名同理。仅投影做 ROUND、排序仍用直接距离时继续允许 IVF。回退可能扫描更多行，沿用原查询预算和取消机制。没有改变训练、存储格式、事务、权限、ABI 或协议。下文旧存储版本与迁移步骤仅记录历史决策，当前单一格式规则见[架构](../architecture.md)。
+
 ## 固定 MO 依据与目标
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 使用 `pkg/vectorindex/ivfflat/` 的质心、entry 与 probe 搜索机制，`pkg/sql/colexec/table_function/ivf_create.go` 和 `ivf_search.go` 负责建索引与候选读取。`pkg/vectorindex/metric/types.go` 将 `l2_distance` 和 `l2_distance_sq` 都映射到 `vector_l2_ops`，IP 的索引距离在 `distance_func.go` 中使用负内积。Matrixflow 在向量列上创建 IVFFLAT，通过 `information_schema.statistics` 与 `mo_catalog.mo_indexes` 判重，并要求 `CREATE TABLE LIKE` 保留可表示的索引定义。

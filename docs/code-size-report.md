@@ -129,7 +129,7 @@
 | [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 21 |
 | [crates/kernel/src/execute/route.rs](../crates/kernel/src/execute/route.rs) | 1062 |
 | [crates/kernel/src/execute/route/dual_scan.rs](../crates/kernel/src/execute/route/dual_scan.rs) | 298 |
-| [crates/kernel/src/execute/route_tests.rs](../crates/kernel/src/execute/route_tests.rs) | 1744 |
+| [crates/kernel/src/execute/route_tests.rs](../crates/kernel/src/execute/route_tests.rs) | 1749 |
 | [crates/kernel/src/execute/scheduler.rs](../crates/kernel/src/execute/scheduler.rs) | 1884 |
 | [crates/kernel/src/execute/set.rs](../crates/kernel/src/execute/set.rs) | 424 |
 | [crates/kernel/src/execute/spill.rs](../crates/kernel/src/execute/spill.rs) | 738 |
@@ -143,7 +143,7 @@
 | [crates/kernel/src/fulltext/json.rs](../crates/kernel/src/fulltext/json.rs) | 221 |
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 801 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 908 |
-| [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1815 |
+| [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1809 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 1185 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 174 |
 | [crates/kernel/src/keys/tests.rs](../crates/kernel/src/keys/tests.rs) | 113 |
@@ -308,7 +308,7 @@
 | [crates/kernel/tests/integration/insert_numeric_literals.rs](../crates/kernel/tests/integration/insert_numeric_literals.rs) | 158 |
 | [crates/kernel/tests/integration/insert_select.rs](../crates/kernel/tests/integration/insert_select.rs) | 573 |
 | [crates/kernel/tests/integration/integer_32.rs](../crates/kernel/tests/integration/integer_32.rs) | 136 |
-| [crates/kernel/tests/integration/ivfflat.rs](../crates/kernel/tests/integration/ivfflat.rs) | 1017 |
+| [crates/kernel/tests/integration/ivfflat.rs](../crates/kernel/tests/integration/ivfflat.rs) | 1054 |
 | [crates/kernel/tests/integration/joins.rs](../crates/kernel/tests/integration/joins.rs) | 1534 |
 | [crates/kernel/tests/integration/json_arrow.rs](../crates/kernel/tests/integration/json_arrow.rs) | 623 |
 | [crates/kernel/tests/integration/large_cleanup.rs](../crates/kernel/tests/integration/large_cleanup.rs) | 137 |
@@ -609,6 +609,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 602 个代码文件，348255 行。
+合计 602 个代码文件，348291 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
