@@ -348,13 +348,20 @@ fn measure(
     crate::sort::TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(usize::MAX));
     crate::execute::TEST_SPILL_CAP.set(None);
     crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+    #[cfg(target_os = "linux")]
+    let ordered_hash = {
+        let _timer = phases::enter("ordered_hash");
+        result_hash(&reply)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ordered_hash = result_hash(&reply);
     println!(
         "C08_METRIC label={label} requested_workers={} effective_workers={} wall_ns={} rows={} result_sha256={} workers_used={workers} max_active_permits={} active_permits={} budget_peak={} budget_used={} spill_partitions={spill_partitions} spill_bytes={spill_bytes} runtime_filters={runtime_filters} rf_pruned_rows={rf_pruned_rows} sort_spilled={} object_cache_delta={:?} cpu_wait_delta={:?} subquery_builds={} dependent_plans={} subquery_probes={} batch_exists_rows={} batch_mark_rows={}",
         std::env::var("MORS_PARALLEL_WORKERS").unwrap_or_else(|_| "unset".into()),
         CpuPool::shared().limit(),
         elapsed.as_nanos(),
         reply.rows.len(),
-        result_hash(&reply),
+        ordered_hash,
         CpuPool::shared().max_active_for_test(),
         CpuPool::shared().active_for_test(),
         parent.peak(),
@@ -434,12 +441,20 @@ fn cancel_and_rerun(
         if let Some(memory) = sort_memory {
             crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(memory));
         }
+        #[cfg(target_os = "linux")]
+        let recording = phases::Recording::start(false);
         let result = session.execute(&statement, &[], false);
+        #[cfg(target_os = "linux")]
+        let _cancelled = recording.finish();
         let finished = Instant::now();
         clear_gates();
         cancel_tx.send((result, finished)).unwrap();
         rerun_rx.recv().unwrap();
+        #[cfg(target_os = "linux")]
+        let recording = phases::Recording::start(false);
         let rerun = session.execute(&statement, &[], false);
+        #[cfg(target_os = "linux")]
+        assert!(recording.finish().contains_key("reply"));
         clear_gates();
         TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
         crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
@@ -769,7 +784,11 @@ fn c08_multilane_audit_scenarios() {
     });
     crate::sort::TEST_SORT_MEMORY.with(|cell| cell.set(64 * 1024));
     crate::execute::TEST_SPILL_CAP.set(Some(1));
+    #[cfg(target_os = "linux")]
+    let recording = phases::Recording::start(false);
     let sort_error = session.execute(sort_sql, &[], false).unwrap_err();
+    #[cfg(target_os = "linux")]
+    assert!(recording.finish().contains_key("write"));
     TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
     crate::sort::TEST_SORT_MEMORY.with(|cell| cell.set(0));
@@ -777,6 +796,7 @@ fn c08_multilane_audit_scenarios() {
     crate::execute::TEST_SPILL_CAP.set(None);
     assert_eq!(sort_error.code, 1037);
     assert_eq!(sort_failure_parent.used(), 0);
+    assert_eq!(crate::execute::spill_used_bytes(), 0);
     assert!(
         std::fs::read_dir(&sort_failure_root)
             .unwrap()
@@ -1477,6 +1497,7 @@ fn c08_release_sample() {
     let statement = match label.as_str() {
         "scan" => "SELECT COUNT(*),SUM(v) FROM cold_t WHERE k>=0",
         "join" | "join_disk" => join,
+        "sort_control" => "SELECT k,v FROM cold_t",
         "sort" | "sort_disk" => sort,
         "page" => "SELECT k,v FROM cold_t ORDER BY k,v LIMIT 20 OFFSET 30",
         "exists" => {
@@ -1514,6 +1535,7 @@ fn c08_release_sample() {
             }),
         );
     }
+    let phases = std::env::var_os("C08_PHASES").map(|_| phases::Recording::start(true));
     let reply = measure(
         &mut session,
         &label,
@@ -1522,6 +1544,29 @@ fn c08_release_sample() {
         (label == "sort_disk").then_some(256 * 1024),
     );
     clear_gates();
+    if let Some(recording) = phases {
+        let multiset = {
+            let _timer = phases::enter("hash");
+            let mut rows: Vec<_> = reply
+                .rows
+                .iter()
+                .map(|row| serde_json::to_vec(row).unwrap())
+                .collect();
+            rows.sort_unstable();
+            result_value_hash(&rows)
+        };
+        let times = recording.finish();
+        let calibration = phases::Recording::start(true);
+        for _ in 0..10000 {
+            let _empty = phases::enter("empty");
+        }
+        let empty = calibration.finish();
+        println!(
+            "C08_PHASES {}",
+            serde_json::json!({"phases":times,"multiset":multiset,
+            "empty_hook":empty["empty"],"producer_only":true})
+        );
+    }
     assert!(!reply.rows.is_empty());
     if label == "sort" || label == "sort_disk" {
         assert_eq!(reply.rows.len(), 100000);
@@ -1547,4 +1592,127 @@ fn c08_release_sample() {
         "C08_END {}",
         serde_json::json!({"empty":true,"hooks":counts.get(),"host":std::thread::available_parallelism().unwrap().get()})
     );
+}
+
+// Exclusive producer intervals: pause the parent during each synchronous callback.
+#[cfg(target_os = "linux")]
+pub(crate) mod phases {
+    use std::{
+        cell::RefCell,
+        collections::BTreeMap,
+        sync::atomic::{AtomicBool, Ordering},
+        time::Instant,
+    };
+    type Times = BTreeMap<&'static str, [u64; 3]>;
+    struct Trace {
+        active: Option<&'static str>,
+        wall: Instant,
+        cpu: u64,
+        totals: Times,
+    }
+    thread_local! { static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) }; }
+    // Only enabled in the single-test, single-query benchmark process.
+    static ISOLATED: AtomicBool = AtomicBool::new(false);
+
+    fn cpu_ns() -> u64 {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: t is live and writable and the clock only reads this thread's CPU usage.
+        assert_eq!(
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) },
+            0
+        );
+        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    }
+
+    impl Trace {
+        fn switch(&mut self, next: Option<&'static str>) -> Option<&'static str> {
+            let now = Instant::now();
+            let cpu = cpu_ns();
+            if let Some(key) = self.active {
+                let entry = self.totals.get_mut(key).unwrap();
+                entry[0] += now.duration_since(self.wall).as_nanos() as u64;
+                entry[1] += cpu - self.cpu;
+            }
+            self.wall = now;
+            self.cpu = cpu;
+            std::mem::replace(&mut self.active, next)
+        }
+    }
+
+    pub(crate) struct Recording(bool);
+    impl Recording {
+        pub(super) fn start(isolated: bool) -> Self {
+            TRACE.with_borrow_mut(|slot| {
+                assert!(slot.is_none());
+                *slot = Some(Trace {
+                    active: None,
+                    wall: Instant::now(),
+                    cpu: cpu_ns(),
+                    totals: Times::new(),
+                });
+            });
+            if isolated {
+                ISOLATED.store(true, Ordering::SeqCst);
+            }
+            Self(isolated)
+        }
+        pub(super) fn finish(self) -> Times {
+            TRACE.with_borrow_mut(|slot| {
+                let trace = slot.take().unwrap();
+                assert!(trace.active.is_none());
+                trace.totals
+            })
+        }
+    }
+    impl Drop for Recording {
+        fn drop(&mut self) {
+            if self.0 {
+                ISOLATED.store(false, Ordering::SeqCst);
+            }
+            TRACE.with_borrow_mut(|slot| *slot = None);
+        }
+    }
+    pub(crate) struct Interval(Option<&'static str>);
+    pub(crate) fn enter(key: &'static str) -> Option<Interval> {
+        TRACE.with_borrow_mut(|slot| {
+            let Some(trace) = slot else {
+                assert!(
+                    !ISOLATED.load(Ordering::SeqCst),
+                    "operator hook outside producer"
+                );
+                return None;
+            };
+            trace.totals.entry(key).or_default()[2] += 1;
+            Some(Interval(trace.switch(Some(key))))
+        })
+    }
+    impl Drop for Interval {
+        fn drop(&mut self) {
+            TRACE.with_borrow_mut(|slot| {
+                slot.as_mut().unwrap().switch(self.0);
+            });
+        }
+    }
+    #[test]
+    fn cleanup_on_unwind_and_rerun() {
+        let panic = std::panic::catch_unwind(|| {
+            let _record = Recording::start(false);
+            let _outer = enter("input");
+            let _inner = enter("reply");
+            panic!("injected failure");
+        });
+        assert!(panic.is_err());
+        assert!(enter("input").is_none());
+        let record = Recording::start(false);
+        {
+            let _timer = enter("reply");
+        }
+        let times = record.finish();
+        assert_eq!(times.len(), 1);
+        assert_eq!(times["reply"][2], 1);
+        assert!(enter("reply").is_none());
+    }
 }

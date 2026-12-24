@@ -100,6 +100,9 @@ impl SortOp {
         let mut top: Vec<TopEntry> = Vec::new();
         let patterns = crate::like::Patterns::default();
         self.input.execute(exec, &mut |chunk| {
+            #[cfg(all(test, target_os = "linux"))]
+            let _topn = crate::c08_multilane_audit_tests::phases::enter("topn");
+
             let count = chunk.selected().len();
             let width = chunk.columns().len();
             for row_idx in 0..count {
@@ -151,6 +154,9 @@ impl SortOp {
         if let Some(error) = compare_error.borrow_mut().take() {
             return Err(error);
         }
+
+        #[cfg(all(test, target_os = "linux"))]
+        let _topn = crate::c08_multilane_audit_tests::phases::enter("topn");
         if top.len() < keep {
             crate::sort::top_heap_init(&mut top, &cmp);
         }
@@ -162,6 +168,9 @@ impl SortOp {
         if let Some(error) = compare_error.borrow_mut().take() {
             return Err(error);
         }
+
+        #[cfg(all(test, target_os = "linux"))]
+        let _select = crate::c08_multilane_audit_tests::phases::enter("select");
         let start = self.offset.min(sorted.len());
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         for entry in sorted.into_iter().skip(start) {
@@ -185,6 +194,9 @@ impl SortOp {
 
         let sort_entries = |entries: &mut Vec<SortEntry>| -> Result<()> {
             let mut sort_error: Option<Error> = None;
+
+            #[cfg(all(test, target_os = "linux"))]
+            let _compare = crate::c08_multilane_audit_tests::phases::enter("compare");
             entries.sort_by(|left, right| {
                 if sort_error.is_some() {
                     return std::cmp::Ordering::Equal;
@@ -211,6 +223,9 @@ impl SortOp {
 
         let patterns = crate::like::Patterns::default();
         self.input.execute(exec, &mut |chunk| {
+            #[cfg(all(test, target_os = "linux"))]
+            let _prepare = crate::c08_multilane_audit_tests::phases::enter("prepare");
+
             let count = chunk.selected().len();
             let width = chunk.columns().len();
             for row_idx in 0..count {
@@ -239,6 +254,9 @@ impl SortOp {
 
                 if buffered_bytes >= threshold || exec.budget.available() < SORT_HEADROOM_BYTES {
                     sort_entries(&mut entries)?;
+
+                    #[cfg(all(test, target_os = "linux"))]
+                    let _write = crate::c08_multilane_audit_tests::phases::enter("write");
                     if runs.is_none() {
                         runs = Some(ExternalSortRuns::new()?);
                     }
@@ -275,6 +293,8 @@ impl SortOp {
         sort_entries(&mut entries)?;
         if let Some(mut external) = runs {
             if !entries.is_empty() {
+                #[cfg(all(test, target_os = "linux"))]
+                let _write = crate::c08_multilane_audit_tests::phases::enter("write");
                 let drained: Vec<_> = entries.drain(..).map(|e| (e.keys, e.row)).collect();
                 drop(vec_ticket);
                 external.write_run(drained)?;
@@ -295,6 +315,9 @@ impl SortOp {
             let mut seen = 0usize;
             let mut emitted = 0usize;
             let limit = self.limit.unwrap_or(usize::MAX);
+
+            #[cfg(all(test, target_os = "linux"))]
+            let _merge = crate::c08_multilane_audit_tests::phases::enter("merge");
             external.merge_into(&directions, exec.cancel, |row| {
                 if seen < self.offset {
                     seen += 1;
@@ -309,6 +332,8 @@ impl SortOp {
             return gather.flush(exec.cancel, sink);
         }
 
+        #[cfg(all(test, target_os = "linux"))]
+        let _select = crate::c08_multilane_audit_tests::phases::enter("select");
         let start = self.offset.min(entries.len());
         let end = self.limit.map_or(entries.len(), |limit| {
             start.saturating_add(limit).min(entries.len())

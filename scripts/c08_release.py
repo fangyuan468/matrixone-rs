@@ -1,4 +1,5 @@
 """Run with an isolated Linux --release kernel test binary."""
+import argparse
 import hashlib
 import json
 import os
@@ -6,7 +7,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -16,6 +16,13 @@ else:
     from c08_multilane_summarize import percentile
 
 CASES = "scan join join_disk sort sort_disk page exists in scalar".split()
+SORT_CASES = ("sort_control", "sort", "sort_disk", "page")
+PHASES = {
+    "sort_control": set(),
+    "sort": {"prepare", "compare", "select"},
+    "sort_disk": {"prepare", "compare", "write", "merge"},
+    "page": {"topn", "select"},
+}
 WORKERS = (1, 2, 4, 8)
 
 
@@ -24,9 +31,13 @@ def check(ok, context):
         raise ValueError(context)
 
 
-def sample(binary, root, db, case, w, rep):
+def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False):
     path = root / f"{case}-{w}-{rep}"
     env = dict(os.environ, C08_DB=str(db), C08_CASE=case, MORS_PARALLEL_WORKERS=str(w))
+    if phases:
+        env["C08_PHASES"] = "1"
+    else:
+        env.pop("C08_PHASES", None)
     cmd = [binary, "--ignored", "--exact",
            "c08_multilane_audit_tests::c08_release_sample", "--nocapture"]
     with path.with_suffix(".stdout").open("xb") as out, path.with_suffix(".stderr").open("xb") as err:
@@ -44,10 +55,12 @@ def sample(binary, root, db, case, w, rep):
 
     entered, opened = map(int, field("START").split())
     d = dict(case=case, requested=w, rep=rep, startup_ns=entered-start,
-             open_ns=opened, process_ns=end-start, exit=result.returncode)
+             copy_ns=copy_ns, open_ns=opened, process_ns=end-start, exit=result.returncode)
     if case != "fixture":
         d.update(json.loads(field("DATA")))
         d.update(json.loads(field("END")))
+        if phases:
+            d.update(json.loads(field("PHASES")))
         d.update(item.split("=") for item in field("RESULT").split())
         if case in ("sort", "sort_disk", "page"):
             d["page"] = field("PAGE")
@@ -66,25 +79,68 @@ def binary_hash(binary):
     return digest.hexdigest()
 
 
-def run(binary, root, smoke):
+def run(binary, root, smoke, phases):
     root.mkdir()
     digest = binary_hash(binary)
     (root / "binary.sha256").write_text(digest+"\n")
     with tempfile.TemporaryDirectory() as tmp:
         fixture = Path(tmp) / "fixture"
         sample(binary, root, fixture, "fixture", 1, 0)
+        expected = {}
         for rep in range(1 if smoke else 12):
-            for c in CASES:
+            for c in SORT_CASES if phases else CASES:
                 for w in WORKERS[rep % 4:] + WORKERS[:rep % 4]:
                     db = Path(tmp) / "sample"
+                    start = time.monotonic_ns()
                     shutil.copytree(fixture, db)
-                    d = sample(binary, root, db, c, w, rep)
+                    copy_ns = time.monotonic_ns() - start
+                    d = sample(binary, root, db, c, w, rep, copy_ns, phases)
                     shutil.rmtree(db)
                     print(c, w, rep, d["wall_ns"], flush=True)
+                    if smoke and phases:
+                        validate(d, expected, phases=True)
     check(binary_hash(binary) == digest, binary)
 
 
-def validate(d, expected):
+def validate_sort_cleanup(log):
+    for prefix, code in (("C08_CANCEL label=order_by_cancel ", "1317"),
+                         ("C08_SORT_FAILURE ", "1037")):
+        line, = [line for line in log.splitlines() if line.startswith(prefix)]
+        fields = dict(re.findall(r"(\w+)=(\w+)", line))
+        check(fields.get("error_code") == code and fields.get("budget_used") == "0"
+              and fields.get("spill_used_after") == "0" and fields.get("root_empty") == "true", line)
+
+
+def validate_phases(d, expected):
+    case = d["case"]
+    times = d["phases"]
+    check(d["producer_only"] is True and d["copy_ns"] > 0, d)
+    check(set(times) == PHASES[case] | {"input", "reply", "hash", "ordered_hash"}, d)
+    for interval in [*times.values(), d["empty_hook"]]:
+        check(len(interval) == 3 and all(type(x) is int and x >= 0 for x in interval)
+              and interval[0] > 0 and interval[2] > 0, d)
+    check(d["empty_hook"][2] == 10000, d)
+    # Top-N enters once more to drain its heap, after all input callbacks.
+    if case == "page":
+        batches = times["topn"][2] - 1
+    else:
+        batches = times["reply" if case == "sort_control" else "prepare"][2]
+    check(expected.setdefault("input_batches", batches) == batches, d)
+    sql = [v for k, v in times.items() if k not in ("hash", "ordered_hash")]
+    check(sum(v[0] for v in sql) <= d["wall_ns"]
+          and sum(v[1] for v in sql) <= (d["producer_us"] + 10) * 1000, d)
+    if case == "sort_disk":
+        check(times["write"][2] == d["partitions"] == d["hooks"][1] + 1
+              and times["merge"][2] == 1 and d["bytes"] > 0, d)
+    check(d["rows"] == ("20" if case == "page" else "100000"), d)
+    meta = (d["columns_sha256"], d["schema_sha256"])
+    check(expected.setdefault("metadata", meta) == meta, d)
+    check(re.fullmatch("[a-f0-9]{64}", d["multiset"]), d)
+    key = "page_multiset" if case == "page" else "full_multiset"
+    check(expected.setdefault(key, d["multiset"]) == d["multiset"], d)
+
+
+def validate(d, expected, phases=False):
     c, w = d["case"], d["requested"]
     check(d["label"] == c and d["host"] >= w == d["effective"], d)
     check(d["rss_kib"] > 0 and d["producer_us"] > 0 and d["user_us"] + d["sys_us"] > 0, d)
@@ -92,7 +148,7 @@ def validate(d, expected):
           and d["empty"] and d["cache"][3:] == [0, 0], d)
     check(0 <= d["startup_ns"] and 0 < d["wall_ns"] <
           d["process_ns"] - d["startup_ns"] - d["open_ns"], d)
-    scan = c in ("scan", "sort", "sort_disk", "page")
+    scan = c == "scan" or c in SORT_CASES
     # As in assert_scan_workers, an admitted lane may find the cursor exhausted.
     check(2 <= d["lanes"] <= w if scan and w > 1 else d["lanes"] == 0, d)
     check(0 < d["peak_permits"] <= w, d)
@@ -106,6 +162,11 @@ def validate(d, expected):
         check(candidate > 0 and min(d["nested"]) > 0, d)
     hashes = tuple(d[k + "_sha256"] for k in ("result", "columns", "schema"))
     check(all(re.fullmatch("[a-f0-9]{64}", x) for x in hashes), d)
+    if phases:
+        validate_phases(d, expected)
+        if c == "sort_control":
+            # SQL specifies no row order. Keep each raw digest, compare the bag.
+            return
     key = c.removesuffix("_disk")
     signature = (d["rows"], *hashes)
     check(expected.setdefault(key, signature) == signature, d)
@@ -113,18 +174,57 @@ def validate(d, expected):
         check(expected.setdefault("slice", d["page"]) == d["page"], d)
 
 
-def summarize(root):
+def summarize_calibration(root):
+    """Paired runs rotate timing on/off order, with identical single-worker output."""
     expected = {}
+    for case in SORT_CASES:
+        pairs = []
+        for rep in range(12):
+            pair = []
+            for side in ("off", "on"):
+                path = root / side / f"{case}-1-{rep}"
+                d = json.loads(path.with_suffix(".json").read_text())
+                check((d["case"], d["requested"], d["rep"]) == (case, 1, rep)
+                      and int(path.with_suffix(".exit").read_text()) == 0, path)
+                check(("phases" in d) == (side == "on"), path)
+                validate(d, expected, phases=side == "on")
+                pair.append(d)
+            check(pair[0]["result_sha256"] == pair[1]["result_sha256"], case)
+            if rep >= 2:
+                pairs.append([r["wall_ns"] / 1e6 for r in pair])
+        off, on = [percentile(list(v), .5) for v in zip(*pairs)]
+        delta = percentile([b - a for a, b in pairs], .5)
+        print(f"{case} n=10 off_ms={off:.3f} on_ms={on:.3f} paired_delta_ms={delta:.3f}")
+
+
+def phase_rows(case, w, rows):
+    for key in sorted(rows[0]["phases"]):
+        samples = [r["phases"][key] for r in rows]
+        wall, cpu, count = [percentile(list(col), .5) for col in zip(*samples)]
+        shares = [r["phases"][key][1] / (r["producer_us"] * 10) for r in rows]
+        share = "-" if key.endswith("hash") else f"{percentile(shares, .5):.3f}"
+        yield f"|{case}|{w}|{key}|{wall/1e6:.6f}|{cpu/1e6:.6f}|{share}|{count:g}|"
+    wall, cpu = [percentile([r["empty_hook"][i]/10000 for r in rows], .5) for i in (0, 1)]
+    yield f"|{case}|{w}|empty|{wall/1e6:.6f}|{cpu/1e6:.6f}|-|1|"
+
+
+def summarize(root, phases=False):
+    expected = {}
+    control_hashes = set()
+    phase_table = ["## Exclusive producer intervals (medians)", "",
+                   "Hashes and empty hook calibration are outside SQL. Empty shows one interval.", "",
+                   "|case|w|phase|wall ms|thread CPU ms|% producer CPU|calls|",
+                   "|---|---:|---|---:|---:|---:|---:|"]
     ledger = ["## Resource ledger", "",
               "Sums across 10 samples for waits and ObjectCache. Hooks, filter and nested counters per query.", "",
               "|case|w|CPU waits/ns|cache hit/miss/lock/error/cancel|build/run/candidate|filter/pruned|build/plan/probe|",
               "|---|---:|---|---|---|---|---|"]
-    lines = ["# C-08.2a Release", "",
+    lines = ["# C-08.2b Release" if phases else "# C-08.2a Release", "",
              "2 warm-ups excluded, n=10. Wall ms, CPU ms, peak bytes, RSS KiB. "
              "Ratios use medians vs 1. Ledger ranges include all measured runs.", "",
              "|case|w|wall min–max|p50/p95/p99|wall ×|user/sys p50|CPU Δ%|producer p50|RSS|Budget|parts/bytes|lanes/permits|rows|",
              "|---|" + "---:|" * 12]
-    for c in CASES:
+    for c in SORT_CASES if phases else CASES:
         for w in WORKERS:
             rows = []
             for rep in range(12):
@@ -132,9 +232,14 @@ def summarize(root):
                 d = json.loads(path.with_suffix(".json").read_text())
                 check((d["case"], d["requested"], d["rep"]) == (c, w, rep)
                       and int(path.with_suffix(".exit").read_text()) == 0, path)
-                validate(d, expected)
+                validate(d, expected, phases)
+                if phases and c == "sort_control":
+                    control_hashes.add(d["result_sha256"])
                 if rep >= 2:
                     rows.append(d)
+
+            if phases:
+                phase_table.extend(phase_rows(c, w, rows))
 
             def med(key):
                 return percentile([r[key] / 1000 for r in rows], .5)
@@ -160,14 +265,23 @@ def summarize(root):
                          f"{100*(cpu/cpu_base-1):+.1f}|{med('producer_us'):.3f}|{span('rss_kib')}|"
                          f"{span('budget_peak')}|{span('partitions')}/{span('bytes')}|"
                          f"{span('lanes')}/{span('peak_permits')}|{d['rows']}|")
+    if phases:
+        expected["control_ordered_hash_count"] = len(control_hashes)
+        lines += ["", *phase_table]
+        (root / "phase-summary.md").write_text("\n".join(phase_table)+"\n")
     lines += ["", *ledger, "", "## Rows, ordered reply, columns and schema SHA-256", "~~~json",
               json.dumps(expected, indent=2), "~~~"]
     (root / "benchmark-summary.md").write_text("\n".join(lines)+"\n")
 
 
 if __name__ == "__main__":
-    output = Path(sys.argv[1])
-    if len(sys.argv) > 2:
-        run(Path(sys.argv[2]).resolve(), output, sys.argv[3:] == ["smoke"])
-    if len(sys.argv) <= 3:
-        summarize(output)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("binary", nargs="?", type=Path)
+    parser.add_argument("mode", choices=["smoke"], nargs="?")
+    parser.add_argument("--phases", action="store_true")
+    args = parser.parse_args()
+    if args.binary:
+        run(args.binary.resolve(), args.output, args.mode == "smoke", args.phases)
+    if not args.mode:
+        summarize(args.output, args.phases)

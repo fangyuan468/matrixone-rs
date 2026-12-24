@@ -301,7 +301,13 @@ impl PhysicalPlan {
         }
         let zone = exec.eval_env.context.map(|c| c.time_zone);
         let mut finished = false;
+
+        #[cfg(all(test, target_os = "linux"))]
+        let _input = crate::c08_multilane_audit_tests::phases::enter("input");
         self.execute_bound(&exec, &mut |chunk| {
+            #[cfg(all(test, target_os = "linux"))]
+            let _reply = crate::c08_multilane_audit_tests::phases::enter("reply");
+
             if finished {
                 return Ok(());
             }
@@ -352,6 +358,8 @@ impl PhysicalPlan {
             }
             Ok(())
         })?;
+        #[cfg(all(test, target_os = "linux"))]
+        drop(_input);
         check_cancel(cancel)?;
         // Vector scans record pruning on this plan's stats. The calling thread
         // owns the test counter; worker threads must not touch it.

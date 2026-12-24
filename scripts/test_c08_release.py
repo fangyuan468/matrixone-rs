@@ -1,9 +1,9 @@
 import unittest
 
 if __package__:
-    from .c08_release import validate
+    from .c08_release import validate, validate_sort_cleanup
 else:
-    from c08_release import validate
+    from c08_release import validate, validate_sort_cleanup
 
 
 class ReleaseEvidence(unittest.TestCase):
@@ -56,3 +56,56 @@ class ReleaseEvidence(unittest.TestCase):
         for change in (dict(hooks=[0, 0, 0]), dict(nested=[1, 1, 0])):
             with self.assertRaises(ValueError):
                 validate(row | change, self.expected)
+
+    def phase_sample(self, case):
+        keys = ["input", "reply", "hash", "ordered_hash"]
+        if case != "sort_control":
+            keys += ["prepare", "compare"]
+            keys += ["write", "merge"] if case == "sort_disk" else ["select"]
+        row = self.row | dict(case=case, label=case, multiset="e"*64, copy_ns=1,
+                              producer_only=True, empty_hook=[20, 15, 10000],
+                              phases={k: [1, 1, 1] for k in keys})
+        if case == "sort_disk":
+            row.update(sorted_disk=True, hooks=[0, 3, 0], partitions=4, bytes=100)
+            row["phases"]["write"][2] = 4
+        return row
+
+    def test_control_compares_bags_and_metadata(self):
+        expected = {}
+        validate(self.phase_sample("sort"), expected, phases=True)
+        control = self.phase_sample("sort_control") | dict(result_sha256="f"*64)
+        validate(control, expected, phases=True)
+        for change in (dict(rows="99999"), dict(multiset="f"*64),
+                       dict(columns_sha256="f"*64), dict(schema_sha256="f"*64),
+                       dict(effective=4, lanes=4, peak_permits=4)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate(control | change, expected, phases=True)
+
+    def test_phase_integrity_and_spill(self):
+        row = self.phase_sample("sort_disk")
+        expected = {}
+        validate(row, expected, phases=True)
+        phases = row["phases"]
+        for change in (dict(phases={}), dict(producer_only=False),
+                       dict(phases=phases | dict(write=[1, 1, 3])),
+                       dict(phases=phases | dict(compare=[1, -1, 1])),
+                       dict(phases=phases | dict(reply=[-1, 1, 1])),
+                       dict(phases=phases | dict(merge=[10, 1, 1])),
+                       dict(bytes=0), dict(budget=1), dict(spill=1),
+                       dict(empty=False), dict(active=1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate(row | change, expected, phases=True)
+
+    def test_cancel_and_failure_cleanup(self):
+        suffix = " budget_used=0 spill_used_after=0 root_empty=true"
+        log = ("C08_CANCEL label=order_by_cancel error_code=1317" + suffix
+               + "\nC08_SORT_FAILURE error_code=1037" + suffix)
+        validate_sort_cleanup(log)
+        for field, invalid in (("budget_used=0", "budget_used=1"),
+                               ("spill_used_after=0", "spill_used_after=1"),
+                               ("root_empty=true", "root_empty=false")):
+            for index in (0, 1):
+                lines = log.splitlines()
+                lines[index] = lines[index].replace(field, invalid)
+                with self.assertRaises(ValueError):
+                    validate_sort_cleanup("\n".join(lines))

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-24 — C-08.2b 同投影排序归因
+
+- Linux aarch64、Rust 1.97.1 Release，1/2/4/8 worker 各测无排序、全量内存排序、强制外排及分页，共 160 次有效样本。前三者 10 万行多重集相同，全排序同序，分页匹配切片。取消、溢写失败和重跑窄测通过。
+- 现有输入推算 93,856 行仍在热层。输入阶段占内存排序 producer CPU 约 90%，sort_by 约 3%。[ADR 0204](docs/adr/0204-multicore-morsel-scheduler.md) 记录计时开销和归因边界。仅新增测试观测，未改变生产排序，不外推至冷块主导负载。
+
 ### 2026-12-24 — C-08.2a Release 基线
 
 - 修正 S-01 收尾状态。在 8 vCPU Linux aarch64、Rust 1.97.1 同一 Release 测试构建下，9 个场景、1/2/4/8 四档共 360 次有效测量，另 72 次预热。结果与元数据哈希一致，Budget、permit、spill 全归还。
