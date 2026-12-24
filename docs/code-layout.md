@@ -13,9 +13,9 @@
 | ABI 版本、请求、释放或取下一帧 | [internal/kernel](../internal/kernel/) | [桥接层](../crates/bridge/src/database.rs)的句柄、pending、fetch 和 token，见[接口契约](native-api.md) |
 | Go↔Rust 通道成本或结果分帧 | [internal/kernel/database.go](../internal/kernel/database.go) | 当前 JSON request/reply、8 MiB 帧、`fetch` 累积和 C buffer 所有权。C-09.0 先建立真实网关基线 |
 | 会话、权限和预处理不一致 | [engine.rs](../crates/kernel/src/engine.rs) | [SQL PREPARE](../crates/kernel/src/engine/session_prepare.rs)、[来源授权与路由](../crates/kernel/src/engine/select_source.rs) |
-| 列名、类型、参数或表达式错误 | [sql.rs](../crates/kernel/src/sql.rs)、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
+| 列名、类型、参数或表达式错误 | 薄门面 [sql.rs](../crates/kernel/src/sql.rs) 与按前端阶段拆分的 [sql/](../crates/kernel/src/sql/)（`command`、`dialect`、`snapshot`、`relation`、`normalize`、`parse`、`bind_params`、`classify`、`cte`、`executable_comment`）、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
 
-SQL 前端当前仍由 `sql.rs` 承担 7,437 行职责，包含方言、解析、规整、参数绑定、语句分类、CTE、快照和编译入口。S-01b 计划按前端阶段拆分为薄门面和 `sql/` 子模块，外部调用方保持不变。
+S-01b 已完成。`sql.rs` 保留编译入口和重导出，共 584 行。方言、解析、规整、参数绑定、语句分类、CTE 和快照等职责已移入 `sql/`，外部调用方保持不变。
 
 ## 物理计划与执行
 
@@ -55,7 +55,6 @@ SQL 前端当前仍由 `sql.rs` 承担 7,437 行职责，包含方言、解析�
 
 | 文件 | 行数 | 当前判断 |
 | --- | ---: | --- |
-| [sql.rs](../crates/kernel/src/sql.rs) | 7,437 | S-01b，按 SQL 前端阶段拆分 |
 | [write.rs](../crates/kernel/src/write.rs) | 6,596 | S-01c，赋值默认值链和执行入口存在函数级耦合，不能机械切段 |
 | [engine.rs](../crates/kernel/src/engine.rs) | 5,374 | S-01d，沿现有 `engine/` 子模块继续拆分 |
 | [expr.rs](../crates/kernel/src/expr.rs) | 4,473 | 暂不拆，等实际表达式改造 |

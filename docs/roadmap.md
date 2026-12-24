@@ -8,7 +8,7 @@
 
 **C-09.0、C-09.1a、C-09.1b-1、C-09.1b-2 和 C-09.2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，C-09.2 复用同一生命周期接入已用 JSON Prepare 注册的 typed prepared SELECT，覆盖多帧 fetch、Reply 状态恢复、取消、NULL、错误 envelope、格式隔离和无副作用 guard。C-09.1b-2 的最终性能 benchmark 只运行一次，最终报告以源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 为起点，所有性能数字统一来自同一 JSON，后续 Go 窄测没有覆盖该 JSON。7 个场景逐字段 hash 一致。p95/p99 只有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。告警实际出现在 benchmark stdout 第 5 行，数据不能外推到后台列维护持续运行环境。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 保持不变。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。C-09.3c 接入 plain 和 prepared 的 1–4096 维 VECF32/VECF64。每批单列 payload 上限 4 MiB，定长和变长列均适用。动态维度、vector_normalized、vector_metric、BLOB、CHAR、FLOAT(M,D)、DOUBLE(M,D)、其他未列出的 Cell 类型及 ERROR typed frame 仍未接入。C-09.2 与 C-09.3 没有性能收益结论。
 
-**当前主线开发地图。** A-4、C-08 调度基础、C-09.4b、M-01 和 S-01a 已合入。S-01b 正在独立工作树实施，尚未合入主线。S-01c 和 S-01d 必须在前一步验收后依次开始。C-08.2 只在 S-01 收尾后进入实测和算子改造。
+**当前主线开发地图。** A-4、C-08 调度基础、C-09.4b、M-01、S-01a 和 S-01b 已合入。S-01c 和 S-01d 必须在前一步验收后依次开始。C-08.2 只在 S-01 收尾后进入实测和算子改造。
 
 主线地基的审查结论、职责 owner 和证据边界见[基础架构审计](architecture-foundation-audit.md)。
 
@@ -97,7 +97,7 @@ C-09.3c（`Vector`/`Vector64`）验收合入后，进入 C-10 和阶段 D 前，
 |---|---|---|---|
 | 1 | **M-01 全量 MO 兼容基线摸底（已完成）** | 固定 MO 原例在 `a8e6e977` 的普通 release 上执行域直跑和异常文件隔离重跑 | 1,009 份中域直跑通过 281 份，隔离替换口径通过 283 份，两者均有 42 份未报告。3a 八份核心原例保持已登记计数，第 29 版对照有 13 条新增报差，按后续整治退出条件单独处置。 [M-01 基线报告](benchmarks/m01-mo-baseline.md) |
 | 2 | **C-09.4a / C-09.4b 均已完成** | [执行器](../crates/kernel/src/execute/physical/mod.rs)将可见列交给[桥接层](../crates/bridge/src/typed_batch/sink.rs)预编码，Go 直接构造 MySQL 行。 | 真实客户端、帧字节、中途回退及 12 组网关延迟与 Go 分配对照见 [ADR 0206](adr/0206-typed-select-result-bridge.md)。未单测 GC 暂停或 Rust 峰值内存，暂不开启 typed capability bit |
-| 3 | **S-01 核心超大 Rust 文件按职责模块化拆分** | **S-01a（[execute/physical/](../crates/kernel/src/execute/physical/)）已完成**。**S-01b（[sql.rs](../crates/kernel/src/sql.rs)）进行中**。随后按顺序拆分 [write.rs](../crates/kernel/src/write.rs) 和 [engine.rs](../crates/kernel/src/engine.rs)。`expr.rs`、`storage.rs`、`rocks.rs`、`snapshots.rs` 留到实际改造对应模块或阶段 E。 | 每刀先做函数级符号图、Tarjan SCC、外部引用和逐段等价核对，再做纯结构搬移。行为零变化、外部调用方零改动、无新增模块级 `allow`，并通过 `make check-docker`、`make inventory` 和对应窄测 |
+| 3 | **S-01 核心超大 Rust 文件按职责模块化拆分** | **S-01a（[execute/physical/](../crates/kernel/src/execute/physical/)）与 S-01b（[sql.rs](../crates/kernel/src/sql.rs) + [sql/](../crates/kernel/src/sql/)）已完成**。接下来依次拆分 S-01c（[write.rs](../crates/kernel/src/write.rs)）和 S-01d（[engine.rs](../crates/kernel/src/engine.rs)）。C-08.2 接续评估哈希连接、聚合和排序的并行化。`expr.rs`、`storage.rs`、`rocks.rs`、`snapshots.rs` 留到实际改造对应模块或阶段 E。 | 每刀先做函数级符号图、Tarjan SCC、外部引用和逐段等价核对，再做纯结构搬移。行为零变化、外部调用方零改动、无新增模块级 `allow`，并通过 `make check-docker`、`make inventory` 和对应窄测 |
 | 4 | **C-08.2 算子主体多核并行化（实测瓶颈驱动）** | 对照 DuckDB `src/parallel/`（morsel-driven pipeline 与线程本地状态合并）及 MatrixOne `pkg/vm/pipeline/`，先以 1/2/4/8 worker 合成基准量出 Hash Join、分组聚合、ORDER BY 排序与关联子查询的 producer 单核占比，再按瓶颈逐个接入共享 [scheduler.rs](../crates/kernel/src/execute/scheduler.rs)、`Budget` 与 [spill.rs](../crates/kernel/src/execute/spill.rs) | 每个算子单独验证小预算溢写、并发取消、资源归还、重复行与精确结果一致；给出同输入多核加速比实测数据，未实测不宣称收益 |
 
 上述四步完成后，再结合实测慢查瓶颈推进 **10 成本优化（C-10）** 与 **阶段 D（IVFFlat / HNSW / 混合检索）**。

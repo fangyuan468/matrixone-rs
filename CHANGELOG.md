@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-24 — S-01b 按前端阶段拆分 SQL 模块
+
+- [sql.rs](crates/kernel/src/sql.rs) 保留编译入口和重导出，[sql/](crates/kernel/src/sql/) 新增 `command.rs`、`dialect.rs`、`snapshot.rs`、`relation.rs`、`normalize.rs`、`parse.rs`、`bind_params.rs`、`classify.rs`、`cte.rs`。原有 12 个单元测试移入 `tests.rs`。`executable_comment.rs` 和外部调用方未改动，SQL 行为不变。
+- 逐段源码对照和模块无环检查通过。Docker 定向测试 `sql::` 通过 36 项，忽略 5 项。`make check-docker` 通过，Rust 工作区通过 2,085 项，忽略 39 项，Go race 通过 248 个顶层测试，跳过 5 项。
+
 ### 2026-12-24 — 主线架构地图与地基审计文档
 
 - 新增[基础架构审计](docs/architecture-foundation-audit.md)，结合当前源码、模块边界、调用链、结构集中点和清单脚本结果明确 S-01、C-08.2、C-10、阶段 D、E、F 的接续顺序。
