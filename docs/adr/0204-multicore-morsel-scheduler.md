@@ -196,3 +196,56 @@ RSS 是 Linux 容器内测试进程的 `VmHWM` 峰值，包含 fixture 建立和
 本次正式证据运行在 host `available_workers=4` 上。default 的 requested 为 `unset`、effective 为 2，配置 1 的 requested 为 1、effective 为 1，配置 2 的 requested 为 2、effective 为 2，配置 4 的 requested 为 4、effective 为 4。每组场景日志的 `cold_blocks=8`、`sort_blocks=8`，公平性 fixture 为 2 blocks。窄测、40 个正式进程和严格汇总均以真实退出码记录在 `target/c08-multilane-audit/`。
 
 Hash Join 的 build、probe、runtime filter、结果合并和 spill 仍在 producer 线程。ORDER BY 的排序比较、run 写入、run merge 和结果选择仍在 producer 线程，只有输入扫描可以命中 lane。关联 EXISTS、IN 和标量子查询仍通过 `run_nested()` 同步完成，`workers_used=0`。本轮没有实现上述三类生产路径的并行化，也没有同输入修前修后基线，因此不宣称性能收益。
+
+## C-08.2a 固定输入 Release 基线（2026-12-24）
+
+### 观测选择
+
+- DuckDB `c3bea7d6` 的 `src/parallel/task_scheduler.cpp`、`task_executor.cpp` 把任务投递、错误汇集、CancelAndDrain 分开。`pipeline_schedule.cpp` 构造阶段依赖，`pipeline_executor.cpp` 获取 source/sink 局部状态。这里分别核对扫描 lane、调用线程 CPU 和错误后的资源归还，不引入常驻调度器或任务窃取。
+- MatrixOne `f964de9b` 的 `pkg/vm/pipeline/pipeline.go`、`pkg/vm/process/process2.go` 分离运行与取消上下文，`pkg/sql/colexec/hashjoin/{join,spill}.go` 分开 probe、finalize 与溢写读取，`pkg/container/batch`、`pkg/container/vector` 负责批次与向量释放。本次沿用 Rust 的 Budget、permit、spill 和 ObjectCache 计数，不复制 Go process 或引入新指标框架。
+- `crates/kernel/src/c08_multilane_audit_tests.rs` 仅在测试中编译。Linux getrusage 的 SELF 给出全进程 user/sys，THREAD 给出调用 Session::execute 的 producer CPU（含解析、执行和结果收集）。墙钟只包围 execute。两次 CPU 采样还含计时调用开销。ru_maxrss 是到 SQL 返回时的进程高水位，含启动和开库。独立进程消除 OnceLock 和进程内缓存继承，文件系统页缓存没有清空。
+- S-01a 后按 `execute/physical/` 目录核对。`scan.rs` 按实际取块记录 lane，含协调者，单路 fallback 计 0。`hash_join.rs` 的 build 入口、`sort.rs` 的写 run 回调和 `execute/subquery.rs` 的候选读取回调校验当前线程。Hash Join 的 probe、过滤器发布、分区与结果合并沿同步调用链运行。排序比较、写 run、merge_into 与结果选择也在 producer，分页走 TopN。子查询 `execute/scheduler.rs::run_nested` 同步调用闭包。除回调和算子统计外，这些阶段归属由源码确认，没有逐阶段独立耗时。Join 带 ORDER BY，不能把整条 SQL 的 CPU 都归给哈希表。
+
+### 复现与输入
+
+基线 `31e3acc871f3aa19f34531929383b034f504f134` 加本次测试。Apple M5（10 CPU、32 GiB），独立 Colima Linux aarch64（8 vCPU、12 GiB），在线数和 nproc 均 8，cpu.max 为 `max 100000`，memory.max 为 max。四档复用同一 mors-check:local 镜像 `4a83c0d0662e`、Rust 1.97.1 和测试二进制 `b9b2395dae6fa7ec70a0570328ec0a5b090d4302c6feda89d2c71a0d5193c675`。在空构建目录、已备好锁定依赖的 Linux 容器内执行：
+
+~~~sh
+export CARGO_TARGET_DIR=/cargo-target RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+cargo test --offline --locked --release -p mors-kernel --lib --no-run
+python3 scripts/c08_release.py target/c08-2a-release-baseline/measured /cargo-target/release/deps/mors_kernel-????????????????
+~~~
+
+整数序列从 1 起按固定模数生成，无随机种子。只建一次库，关闭后台维护。冷表 100,000 行，24 次每次最多 4,000 行 seal，保留热尾。Join 两侧 24,000 和 32,000 行，含 NULL 和重复键。排序按 k、v，保留重复行，分页取偏移 30 后 20 行。关联外表 6,000 行、内表 900 行，含重复外行、NULL 和未匹配键。每次先复制关闭的合成库，再启动全新进程。固定每轮场景顺序，轮换 worker 起点。预热编号 0、1 不计入统计，2–11 的分位数按 (n−1)p 线性插值。目录中每项有 stdout、stderr、exit、JSON。独立汇总用 `python3 scripts/c08_release.py target/c08-2a-release-baseline/measured`。
+
+建库进程共 21.67 s，其中冷表写入 13.62 s、seal 259 ms。单次查询明显短于从零写库，不能用生成到返回的总时长衡量扫描。各样本的复制、进程启动和开库均在计时外。开库可预热缓存，冷块指存储布局，不代表冷页缓存。
+
+### 四档结果与决策
+
+9 个场景各档 10 个有效样本，共 360 次，另 72 次预热。下表为墙钟 p50（ms），末列是 8 档 producer CPU p50（ms）。输入构造仅做一次，40 次有效聚合扫描共 23.885 s，超过冷表写入与 seal 合计。单次扫描未超过建库成本。有效样本进程启动 2.05–7.08 ms，开库 32.59–151.98 ms。
+
+| 场景 | 1 | 2 | 4 | 8 | producer 8 |
+|---|---:|---:|---:|---:|---:|
+| 扫描聚合 |605.971|598.718|592.139|598.734|597.768|
+| Join 内存 |300.046|274.198|269.151|270.997|270.800|
+| Join spill |310.680|281.166|285.333|290.150|284.389|
+| 排序内存 |604.064|605.824|603.206|605.357|604.403|
+| 排序 spill |611.880|608.476|610.149|615.512|600.252|
+| 分页 |558.348|560.224|554.689|559.026|557.910|
+| EXISTS |55.301|56.054|56.660|54.363|54.260|
+| IN |50.462|52.031|49.786|51.661|51.565|
+| 标量 |51.931|51.683|53.599|51.835|51.736|
+
+主机始终可见 8，requested 与 effective 逐条相等。下表为各档 90 次有效查询的极值与合计。permit 列仅指扫描类场景，Join 与关联场景均为 0 条扫描 lane、峰值 1 permit。
+
+| effective | 扫描 lane | 活跃 permit 峰值范围 | Budget 最大 B | RSS 最大 KiB | 缓存命中 / 锁等待 |
+|---:|---:|---:|---:|---:|---:|
+|1|0|1|27898928|79436|3840 / 0|
+|2|2|2|27897904|79676|3840 / 12|
+|4|4|3–4|27897392|79628|3840 / 25|
+|8|7–8|3–4|27897392|79976|3840 / 26|
+
+- 8 档仅外排出现 7 条实际 lane。取块计数与同时持有许可数不同。各档 CPU 等待次数和时间、缓存 miss/错误/取消均为 0。逐样本 Budget、活跃许可、spill 余额归零，专用 spill 目录为空。独立窄测覆盖取消 1317、资源失败 1037 与重跑。
+- Join 返回 45,566 行，每次一次 build、一个运行时过滤器、剪掉 8,584 行。强制 spill 为 64 分区、1,168,432 B。排序返回 100,000 行，外排 42 次阈值写回调，加末批共 43 个 run、4,715,792 B。两组内存与磁盘结果逐组同序同哈希，分页等于完整结果切片。三类关联每次候选读取 900、构建 1、依赖计划 1、probe 6,000。四档所有场景完整结果、列定义和 schema 各自一致。
+- 同输入同构建可比较配置差异。扫描 4 档 p50 低 2.3%，8 档只低 1.2%。Join 内存 4 档低 10.3%，但没有扫描 lane，不能归因于主体并行。内存排序、外排和分页的 8/1 墙钟比分别为 1.002、1.006、1.001。各场景每次 producer CPU 至少占墙钟的 96%，进程 CPU 还含其他线程。
+- **下一步暂不改生产算子。** 外排中位数最长，但扫描聚合与内存排序也接近 600 ms，三者的投影和结果物化量不同，不能相减认定排序成本。优先给同投影、同输出规模的无排序对照加上输入、比较、写 run、归并和结果收集分段计时，再决定是否先做 ORDER BY。没有实现前后对照、跨负载竞争或长尾容量实验，不推断通用加速、公平性或 FIFO。

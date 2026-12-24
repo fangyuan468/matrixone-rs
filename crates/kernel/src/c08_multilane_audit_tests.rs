@@ -315,11 +315,15 @@ fn measure(
     TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
     let cache_before = crate::storage::column_objects::cache_metrics_for_test();
     let wait_before = CpuPool::shared().wait_stats_for_test();
+    #[cfg(target_os = "linux")]
+    let before = (usage(libc::RUSAGE_SELF), usage(libc::RUSAGE_THREAD));
     let started = Instant::now();
     let reply = session
         .execute(statement, &[], false)
         .unwrap_or_else(|error| panic!("{label}: {error:?}"));
     let elapsed = started.elapsed();
+    #[cfg(target_os = "linux")]
+    let after = (usage(libc::RUSAGE_SELF), usage(libc::RUSAGE_THREAD));
     let stats = snapshot_stats();
     let (spill_partitions, spill_bytes, runtime_filters, rf_pruned_rows) = LAST_STATS.get();
     let workers = LAST_WORKERS_USED.get();
@@ -363,6 +367,20 @@ fn measure(
         stats.subquery_probes,
         stats.batch_exists_rows,
         stats.batch_mark_rows,
+    );
+    #[cfg(target_os = "linux")]
+    println!(
+        "C08_DATA {}",
+        serde_json::json!({
+            "wall_ns":elapsed.as_nanos(),"user_us":after.0[0]-before.0[0],"sys_us":after.0[1]-before.0[1],
+            "producer_us":after.1[0]+after.1[1]-before.1[0]-before.1[1],"rss_kib":after.0[2],
+            "lanes":workers,"effective":CpuPool::shared().limit(),"peak_permits":CpuPool::shared().max_active_for_test(),
+            "active":CpuPool::shared().active_for_test(),"wait":wait_delta,"cache":cache_delta,
+            "budget_peak":parent.peak(),"budget":parent.used(),"spill":spill_used,
+            "partitions":spill_partitions,"bytes":spill_bytes,"filter":[runtime_filters,rf_pruned_rows],
+            "nested":[stats.vector_subquery_builds,stats.dependent_subquery_plans,stats.subquery_probes],
+            "sorted_disk":crate::sort::TEST_SORT_SPILLED.with(std::cell::Cell::get)
+        })
     );
     print_result(label, &reply);
     println!("C08_RESOURCE label={label} spill_used_after={spill_used}");
@@ -1365,4 +1383,168 @@ fn c08_multilane_concurrent_fairness() {
     }
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn usage(scope: libc::c_int) -> [i64; 3] {
+    let mut data = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: getrusage writes a complete rusage to this aligned slot on success.
+    let data = unsafe {
+        assert_eq!(libc::getrusage(scope, data.as_mut_ptr()), 0);
+        data.assume_init()
+    };
+    let us = |t: libc::timeval| t.tv_sec * 1_000_000 + t.tv_usec;
+    [us(data.ru_utime), us(data.ru_stime), data.ru_maxrss]
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "C-08.2a isolated release process only"]
+fn c08_release_sample() {
+    let entered = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let label = std::env::var("C08_CASE").unwrap();
+    let path = PathBuf::from(std::env::var_os("C08_DB").unwrap());
+    let setup = Instant::now();
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    println!("C08_START {entered} {}", setup.elapsed().as_nanos());
+    if label == "fixture" {
+        let ddl = Instant::now();
+        for stmt in [
+            "CREATE TABLE cold_t(id INT PRIMARY KEY,k INT,v INT)",
+            "CREATE TABLE build_t(k INT,v INT)",
+            "CREATE TABLE probe_t(k INT,v INT)",
+            "CREATE TABLE outer_t(id INT,k INT,x INT)",
+            "CREATE TABLE inner_t(k INT,v INT)",
+        ] {
+            sql(&mut session, stmt);
+        }
+        println!("ddl_ns={}", ddl.elapsed().as_nanos());
+        for (table, n) in [
+            ("cold_t", 100000),
+            ("build_t", 24000),
+            ("probe_t", 32000),
+            ("outer_t", 6000),
+            ("inner_t", 900),
+        ] {
+            let generate = Instant::now();
+            let rows = (1..=n)
+                .map(|result| {
+                    let nullable = |d: i32, m: i32| {
+                        if result % d == 0 {
+                            "NULL".to_string()
+                        } else {
+                            (result % m).to_string()
+                        }
+                    };
+                    match table {
+                        "cold_t" => format!("({result},{},{})", nullable(19, 251), result % 97),
+                        "build_t" => format!("({},{result})", nullable(37, 12000)),
+                        "probe_t" => format!("({},{result})", nullable(41, 16000)),
+                        "outer_t" => {
+                            format!("({},{},{})", result % 600, nullable(23, 400), result % 11)
+                        }
+                        _ => format!("({},{})", nullable(29, 300), result % 7),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let statements = rows
+                .chunks(1000)
+                .map(|chunk| format!("INSERT INTO {table} VALUES {}", chunk.join(",")))
+                .collect::<Vec<_>>();
+            println!(
+                "{table} rows={n} generation_ns={}",
+                generate.elapsed().as_nanos()
+            );
+            let write = Instant::now();
+            for stmt in statements {
+                sql(&mut session, &stmt);
+            }
+            println!("{table} write_ns={}", write.elapsed().as_nanos());
+        }
+        let seal = Instant::now();
+        let blocks = seal_blocks(&engine, "default.cold_t", 24, 4000);
+        assert!(blocks >= 24);
+        println!("blocks={blocks} seal_ns={}", seal.elapsed().as_nanos());
+        return;
+    }
+    let sort = "SELECT k,v FROM cold_t ORDER BY k,v";
+    let join = "SELECT p.k,b.v FROM probe_t p JOIN build_t b ON p.k=b.k ORDER BY p.k,b.v";
+    let statement = match label.as_str() {
+        "scan" => "SELECT COUNT(*),SUM(v) FROM cold_t WHERE k>=0",
+        "join" | "join_disk" => join,
+        "sort" | "sort_disk" => sort,
+        "page" => "SELECT k,v FROM cold_t ORDER BY k,v LIMIT 20 OFFSET 30",
+        "exists" => {
+            "SELECT o.id FROM outer_t o WHERE EXISTS (SELECT 1 FROM inner_t i WHERE i.k=o.k AND i.v>o.x) ORDER BY o.id"
+        }
+        "in" => {
+            "SELECT o.id FROM outer_t o WHERE o.k IN (SELECT i.k FROM inner_t i WHERE i.v>o.x) ORDER BY o.id"
+        }
+        "scalar" => {
+            "SELECT o.id,(SELECT MAX(i.v) FROM inner_t i WHERE i.k=o.k) FROM outer_t o ORDER BY o.id, o.k"
+        }
+        _ => panic!("unknown scenario"),
+    };
+    let root = temp_path("runs");
+    std::fs::create_dir(&root).unwrap();
+    crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = Some(root.clone()));
+    let producer = std::thread::current().id();
+    let counts = std::rc::Rc::new(std::cell::Cell::new([0u64; 3]));
+    for (i, kind) in [
+        GateKind::HashJoinBuild,
+        GateKind::SortRun,
+        GateKind::CandidateRead,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let counts = counts.clone();
+        install_gate(
+            kind,
+            Box::new(move || {
+                assert_eq!(producer, std::thread::current().id());
+                let mut c = counts.get();
+                c[i] += 1;
+                counts.set(c);
+            }),
+        );
+    }
+    let reply = measure(
+        &mut session,
+        &label,
+        statement,
+        (label == "join_disk").then_some(128 * 1024),
+        (label == "sort_disk").then_some(256 * 1024),
+    );
+    clear_gates();
+    assert!(!reply.rows.is_empty());
+    if label == "sort" || label == "sort_disk" {
+        assert_eq!(reply.rows.len(), 100000);
+        println!(
+            "C08_PAGE {}",
+            result_value_hash(&reply.rows[30..50].to_vec())
+        );
+    }
+    if label == "page" {
+        println!("C08_PAGE {}", result_value_hash(&reply.rows));
+    }
+    if label == "scan" {
+        assert_eq!(
+            reply.rows,
+            vec![vec![
+                Cell::Int(94737),
+                Cell::Int((1..=100000).filter(|x| x % 19 != 0).map(|x| x % 97).sum())
+            ]]
+        );
+    }
+    std::fs::remove_dir(root).unwrap();
+    println!(
+        "C08_END {}",
+        serde_json::json!({"empty":true,"hooks":counts.get(),"host":std::thread::available_parallelism().unwrap().get()})
+    );
 }

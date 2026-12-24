@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-24 — C-08.2a Release 基线
+
+- 修正 S-01 收尾状态。在 8 vCPU Linux aarch64、Rust 1.97.1 同一 Release 测试构建下，9 个场景、1/2/4/8 四档共 360 次有效测量，另 72 次预热。结果与元数据哈希一致，Budget、permit、spill 全归还。
+- 8 档扫描聚合、内存排序、外排 p50 为 598.734、605.357、615.512 ms。仅扫描命中多 lane，Join、排序和关联主体仍同步。详见 [ADR 0204](docs/adr/0204-multicore-morsel-scheduler.md)。未修改生产路径，无法归因单阶段收益。
+
 ### 2026-12-24 — S-01d 按职责拆分会话和事务实现
 
 - `engine.rs` 从 5,374 行减至 768 行。新增 `lifecycle`、`admission`、`metadata`、`session_execute`、`session_view`、`session_transaction` 和 `write_commit`。共享状态、析构和测试入口留在父模块。既有 47 个文件和外部调用方未改。
