@@ -15,7 +15,7 @@
 
 ## 物理计划与执行
 
-以下路径相对 [crates/kernel/src/](../crates/kernel/src/)。编译入口已拆入 [execute/compile/](../crates/kernel/src/execute/compile/)，执行时沿 [physical.rs](../crates/kernel/src/execute/physical.rs) 的算子树核实真正命中的路径。
+以下路径相对 [crates/kernel/src/](../crates/kernel/src/)。编译入口已拆入 [execute/compile/](../crates/kernel/src/execute/compile/)，执行时沿 [execute/physical/](../crates/kernel/src/execute/physical/) 的算子树核实真正命中的路径。目录中 `mod` 负责计划、共享上下文和算子分发，`runtime_filter`、`scan`、`pipeline`、`hash_join`、`aggregate`、`sort` 分别负责运行时过滤、扫描、流水线、哈希连接、聚合以及窗口与排序。
 
 | 职责 | 关键文件 | 排查重点 |
 |---|---|---|

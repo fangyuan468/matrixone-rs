@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-24 — S-01a 按算子职责拆分物理执行器
+
+- 将物理执行器移入 [execute/physical/](crates/kernel/src/execute/physical/)，生产代码分为 `mod.rs`、`runtime_filter.rs`、`scan.rs`、`pipeline.rs`、`hash_join.rs`、`aggregate.rs` 和 `sort.rs`，原有测试移入 `tests.rs`。仅调整模块、路径和可见性，运行时行为和对外导出保持不变，外部调用方零改动。
+- Docker 定向测试 `execute::physical` 通过 4 项，`execute::` 通过 166 项。`make check-docker` 和 `make inventory` 通过。Rust 工作区通过 2,085 项，原有 39 项忽略。未改变算子并行策略。
+
 ### 2026-12-24 — C-09.4b Rust 执行器列批直出
 
 - 受支持的 SELECT 跳过行物化，桥接层预编码并按需交付批次。超限时恢复已编码行，保留时区和行序。锁定读、要求保存的查询及不支持的列保留原路径。ABI 15.3、feature bits 31 和 Go 生产代码不变。
