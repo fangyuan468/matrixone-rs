@@ -8,7 +8,7 @@
 
 **C-09.0、C-09.1a、C-09.1b-1、C-09.1b-2 和 C-09.2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，C-09.2 复用同一生命周期接入已用 JSON Prepare 注册的 typed prepared SELECT，覆盖多帧 fetch、Reply 状态恢复、取消、NULL、错误 envelope、格式隔离和无副作用 guard。C-09.1b-2 的最终性能 benchmark 只运行一次，最终报告以源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 为起点，所有性能数字统一来自同一 JSON，后续 Go 窄测没有覆盖该 JSON。7 个场景逐字段 hash 一致。p95/p99 只有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。告警实际出现在 benchmark stdout 第 5 行，数据不能外推到后台列维护持续运行环境。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 保持不变。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。C-09.3c 接入 plain 和 prepared 的 1–4096 维 VECF32/VECF64。每批单列 payload 上限 4 MiB，定长和变长列均适用。动态维度、vector_normalized、vector_metric、BLOB、CHAR、FLOAT(M,D)、DOUBLE(M,D)、其他未列出的 Cell 类型及 ERROR typed frame 仍未接入。C-09.2 与 C-09.3 没有性能收益结论。
 
-**当前主线开发地图。** A-4、C-08 调度基础、C-09.4b、M-01、S-01a 和 S-01b 已合入。S-01c 已合入，S-01d 已完成，S-01 收尾。C-08.2a 已完成 [1/2/4/8 worker Release 基线](adr/0204-multicore-morsel-scheduler.md)。扫描与排序耗时接近，C-08.2b 已完成同投影分段计时，C-08.2c 已在相同 10 万行上分离热行与冷块输入。内存排序 compare 占 producer CPU 的比例在热行组为 3.2%–3.4%，冷块组为 26.8%–33.1%。C-08.2d 已复核 2.5 万至 40 万行、INT 与 16/64 字节文本键、0 至 171 个 run。冷块组在大输入或宽键下比较和归并占比上升，热行组仍以输入交付为主，暂缓生产 ORDER BY 并行化。
+**当前主线开发地图。** A-4、C-08 调度基础、C-09.4b、M-01、S-01a 和 S-01b 已合入。S-01c 已合入，S-01d 已完成，S-01 收尾。C-08.2a 已完成 [1/2/4/8 worker Release 基线](adr/0204-multicore-morsel-scheduler.md)。扫描与排序耗时接近，C-08.2b 已完成同投影分段计时，C-08.2c 已在相同 10 万行上分离热行与冷块输入。内存排序 compare 占 producer CPU 的比例在热行组为 3.2%–3.4%，冷块组为 26.8%–33.1%。C-08.2d 已复核 2.5 万至 40 万行、INT 与 16/64 字节文本键、0 至 171 个 run。冷块组在大输入或宽键下比较和归并占比上升，热行组仍以输入交付为主。[C-10 排序计划选择](adr/0204-multicore-morsel-scheduler.md#c-10-order-by-成本估算与计划选择2026-12-25)已完成，保留现有生产路径。
 
 主线地基的审查结论、职责 owner 和证据边界见[基础架构审计](architecture-foundation-audit.md)。
 
@@ -85,7 +85,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 |---|---|---|
 | 08 多核执行基础（已完成） | 统一 worker 上限，沿现有列批路径调度数据块，检查 Budget、spill、ObjectCache 和取消清理 | 已验证冷块扫描与 ORDER BY 输入扫描的 lane 命中、并发取消、资源归还和 cancel-and-drain。算子主体并行化不属于本项完成证据 |
 | 09 二进制批量通道（C-09.4b 已完成） | C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 显式 plain SELECT typed 链路、C-09.2 typed prepared SELECT 和同输入性能门禁 | 已验证 plain 与 prepared 的多帧 fetch、大结果完整内容、NULL、Reply 状态、fetch 中取消、连接关闭、错误 code/SQLSTATE、无副作用 guard、失败 pending 清理、格式隔离和 session 重用。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 没有变化。VECF32/VECF64 覆盖 0 行、全 NULL、参数化、高维及跨批精度一致性。动态维度、vector_normalized、vector_metric、BLOB、CHAR、FLOAT(M,D)、DOUBLE(M,D)、其他未列 Cell 类型和 ERROR typed frame 仍未接入。编码与解码均检查每批单列 4 MiB 上限。C-09.2 与 C-09.3 没有性能收益结论 |
-| 10 成本优化 | 盘点已有统计、裁剪、推下、Join 选择和运行时过滤。先修基数估算误差最大的路径，再评估索引和 Top-N 成本 | 同一数据比较估计与实际行数、访问量、内存和耗时。禁止按基准表名、列名或题号特判 |
+| 10 成本优化（ORDER BY 并行计划评估完成） | 盘点已有统计、裁剪、推下、Join 选择和运行时过滤。先修基数估算误差最大的路径，再评估索引和 Top-N 成本 | 同一数据比较估计与实际行数、访问量、内存和耗时。禁止按基准表名、列名或题号特判 |
 
 C-09.0 的基线必须区分 SQL 执行成本和 Go↔Rust 通道成本，覆盖当前 `Cell` 类型、列元数据、NULL、Vector、Vector64、8 MiB 分帧、fetch、慢消费、取消、断连和连接重用。没有同输入前后对照时，只记录基线和设计结论，不宣称优化收益。
 
@@ -100,7 +100,9 @@ C-09.3c（`Vector`/`Vector64`）验收合入后，进入 C-10 和阶段 D 前，
 | 3 | **S-01 核心超大 Rust 文件按职责模块化拆分** | **S-01a（[execute/physical/](../crates/kernel/src/execute/physical/)）、S-01b（[sql.rs](../crates/kernel/src/sql.rs) + [sql/](../crates/kernel/src/sql/)）、S-01c（[write.rs](../crates/kernel/src/write.rs) + [write/](../crates/kernel/src/write/)）和 S-01d（[engine.rs](../crates/kernel/src/engine.rs) + [engine/](../crates/kernel/src/engine/)）已完成**。S-01 已收尾。`expr.rs`、`storage.rs`、`rocks.rs`、`snapshots.rs` 留到实际改造对应模块或阶段 E。 | 每刀先做函数级符号图、Tarjan SCC、外部引用和逐段等价核对，再做纯结构搬移。行为零变化、外部调用方零改动、无新增模块级 `allow`，并通过 `make check-docker`、`make inventory` 和对应窄测 |
 | 4 | **C-08.2 算子主体多核并行化（实测瓶颈驱动）** | 对照 DuckDB `src/parallel/`（morsel-driven pipeline 与线程本地状态合并）及 MatrixOne `pkg/vm/pipeline/`，先以 1/2/4/8 worker 合成基准量出 Hash Join、分组聚合、ORDER BY 排序与关联子查询的 producer 单核占比，再按瓶颈逐个接入共享 [scheduler.rs](../crates/kernel/src/execute/scheduler.rs)、`Budget` 与 [spill.rs](../crates/kernel/src/execute/spill.rs) | 每个算子单独验证小预算溢写、并发取消、资源归还、重复行与精确结果一致；给出同输入多核加速比实测数据，未实测不宣称收益 |
 
-上述四步完成后，再结合实测慢查瓶颈推进 **10 成本优化（C-10）** 与 **阶段 D（IVFFlat / HNSW / 混合检索）**。
+**C-10 已比较三种 ORDER BY 计划。** 保留冷块并行扫描和 producer 排序。局部并行只覆盖比较，全量并行还需分摊写入和归并成本。10 万行 INT 的内存排序若理想四路均分比较，热、冷组可抵消的新增开销各约 14 ms，分别占 SQL 墙钟的 3.00% 和 20.49%（八路扫描配置）。这是模型估算，尚无并行排序实测。
+
+后续成本优化先按慢查核对估计与实际行数和访问量。若真实负载持续受冷块大排序限制，先验证局部并行，写入或归并仍主导时再评估全量。复评必须包含默认和小预算、并发竞争与取消清场。其他算子仍按各自证据决定，阶段 D 单独验收。
 
 <a id="stage-d"></a>
 ## D　向量与全文检索
