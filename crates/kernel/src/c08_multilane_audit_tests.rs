@@ -181,6 +181,17 @@ fn print_result(label: &str, reply: &Reply) {
 }
 
 fn seal_blocks(engine: &Engine, table: &str, count: usize, max_rows: usize) -> usize {
+    seal_with_threshold(engine, table, count, max_rows, 1, 1)
+}
+
+fn seal_with_threshold(
+    engine: &Engine,
+    table: &str,
+    count: usize,
+    max_rows: usize,
+    min_rows: usize,
+    min_bytes: usize,
+) -> usize {
     let db = engine.test_db();
     let snapshot = db.begin_read().unwrap();
     let view = View::Read(&snapshot, 0, None);
@@ -196,8 +207,8 @@ fn seal_blocks(engine: &Engine, table: &str, count: usize, max_rows: usize) -> u
                 0,
                 schema.id.unwrap(),
                 &schema.primary,
-                1,
-                1,
+                min_rows,
+                min_bytes,
                 column_layout::SealBudget {
                     max_rows,
                     max_bytes: 16 * 1024 * 1024,
@@ -1432,6 +1443,7 @@ fn c08_release_sample() {
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     println!("C08_START {entered} {}", setup.elapsed().as_nanos());
+    let layout = std::env::var("C08_LAYOUT").ok();
     if label == "fixture" {
         let ddl = Instant::now();
         for stmt in [
@@ -1487,7 +1499,11 @@ fn c08_release_sample() {
             println!("{table} write_ns={}", write.elapsed().as_nanos());
         }
         let seal = Instant::now();
-        let blocks = seal_blocks(&engine, "default.cold_t", 24, 4000);
+        let blocks = if layout.as_deref() == Some("cold-heavy") {
+            seal_with_threshold(&engine, "default.cold_t", 24, 4000, 4000, 16 * 1024 * 1024)
+        } else {
+            seal_blocks(&engine, "default.cold_t", 24, 4000)
+        };
         assert!(blocks >= 24);
         println!("blocks={blocks} seal_ns={}", seal.elapsed().as_nanos());
         return;
@@ -1535,6 +1551,9 @@ fn c08_release_sample() {
             }),
         );
     }
+    if layout.is_some() {
+        phases::begin_layout();
+    }
     let phases = std::env::var_os("C08_PHASES").map(|_| phases::Recording::start(true));
     let reply = measure(
         &mut session,
@@ -1544,17 +1563,43 @@ fn c08_release_sample() {
         (label == "sort_disk").then_some(256 * 1024),
     );
     clear_gates();
-    if let Some(recording) = phases {
-        let multiset = {
-            let _timer = phases::enter("hash");
-            let mut rows: Vec<_> = reply
-                .rows
-                .iter()
-                .map(|row| serde_json::to_vec(row).unwrap())
-                .collect();
-            rows.sort_unstable();
-            result_value_hash(&rows)
+    if let Some(layout) = &layout {
+        phases::report(layout);
+        let mut expected: Vec<_> = (1i64..=100000)
+            .map(|i| ((i % 19 != 0).then_some(i % 251), i % 97))
+            .collect();
+        expected.sort_unstable();
+        let mut actual: Vec<_> = reply
+            .rows
+            .iter()
+            .map(|row| match row.as_slice() {
+                [Cell::Null, Cell::Int(v)] => (None, *v),
+                [Cell::Int(k), Cell::Int(v)] => (Some(*k), *v),
+                _ => panic!("unexpected k,v"),
+            })
+            .collect();
+        if label == "sort_control" {
+            actual.sort_unstable();
+        }
+        let oracle = if label == "page" {
+            &expected[30..50]
+        } else {
+            &expected[..]
         };
+        assert!(actual == oracle, "synthetic rows differ");
+    }
+    let bag_hash = || {
+        let _timer = phases::enter("hash");
+        let mut rows: Vec<_> = reply
+            .rows
+            .iter()
+            .map(|row| serde_json::to_vec(row).unwrap())
+            .collect();
+        rows.sort_unstable();
+        result_value_hash(&rows)
+    };
+    if let Some(recording) = phases {
+        let multiset = bag_hash();
         let times = recording.finish();
         let calibration = phases::Recording::start(true);
         for _ in 0..10000 {
@@ -1566,6 +1611,8 @@ fn c08_release_sample() {
             serde_json::json!({"phases":times,"multiset":multiset,
             "empty_hook":empty["empty"],"producer_only":true})
         );
+    } else if layout.is_some() {
+        println!("C08_BAG {}", bag_hash());
     }
     assert!(!reply.rows.is_empty());
     if label == "sort" || label == "sort_disk" {
@@ -1613,6 +1660,46 @@ pub(crate) mod phases {
     thread_local! { static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) }; }
     // Only enabled in the single-test, single-query benchmark process.
     static ISOLATED: AtomicBool = AtomicBool::new(false);
+
+    // One query per process. Workers report only cold deliveries, never thread time.
+    static LAYOUT: AtomicBool = AtomicBool::new(false);
+    static COLD: std::sync::Mutex<(u64, u64, std::collections::BTreeSet<u64>)> =
+        std::sync::Mutex::new((0, 0, std::collections::BTreeSet::new()));
+    thread_local! { static HOT: std::cell::Cell<(u64,u64)> = const { std::cell::Cell::new((0,0)) }; }
+    pub(super) fn begin_layout() {
+        LAYOUT.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn delivery(id: Option<u64>, rows: u32) {
+        if !LAYOUT.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(id) = id {
+            let mut cold = COLD.lock().unwrap();
+            cold.0 += u64::from(rows);
+            cold.1 += 1;
+            cold.2.insert(id);
+        } else {
+            let (rows0, n) = HOT.get();
+            HOT.set((rows0 + u64::from(rows), n + 1));
+        }
+    }
+    pub(super) fn report(layout: &str) {
+        LAYOUT.store(false, Ordering::Relaxed);
+        let cold = COLD.lock().unwrap();
+        let (rows, n) = HOT.get();
+        println!(
+            "C08_LAYOUT {}",
+            serde_json::json!({"layout": layout,"cold_rows":cold.0,"cold_morsels":cold.1,
+            "cold_blocks":cold.2.len(),"hot_rows":rows,"hot_morsels":n})
+        );
+    }
+
+    pub(crate) fn scan_phase(key: &'static str) -> Option<Interval> {
+        if !LAYOUT.load(Ordering::Relaxed) || !TRACE.with_borrow(Option::is_some) {
+            return None;
+        }
+        enter(key)
+    }
 
     fn cpu_ns() -> u64 {
         let mut t = libc::timespec {
@@ -1685,7 +1772,27 @@ pub(crate) mod phases {
                 );
                 return None;
             };
-            trace.totals.entry(key).or_default()[2] += 1;
+            // Record every callback, time a sparse subset within each scan.
+            let key = match (trace.active, key) {
+                (Some("hot"), "prepare") => "hot_prepare",
+                (Some("hot"), "topn") => "hot_topn",
+                (Some("hot"), "reply") => "hot_reply",
+                (Some("hot"), "projection") => "hot_projection",
+                (Some("hot"), "decode") => "hot_decode",
+                (Some("cold"), "prepare") => "cold_prepare",
+                (Some("cold"), "topn") => "cold_topn",
+                (Some("cold"), "reply") => "cold_reply",
+                (Some("cold"), "projection") => "cold_projection",
+                (Some("cold"), "decode") => "cold_decode",
+                _ => key,
+            };
+            let entry = trace.totals.entry(key).or_default();
+            entry[2] += 1;
+            if key.starts_with("hot_") && entry[2] % 256 != 1
+                || key.starts_with("cold_") && entry[2] % 5 != 1
+            {
+                return None;
+            }
             Some(Interval(trace.switch(Some(key))))
         })
     }

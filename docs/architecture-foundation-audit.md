@@ -12,7 +12,7 @@
 - 查询、写入、事务、列批执行和结果桥接已经有清晰的共同入口。
 - `scripts/code_inventory.py` 在原审计时通过，报告 570 个代码文件和 346,534 行，未发现内核顶层直接模块环、越界 cgo/C 导出或新增模块级 `allow` 豁免。
 - 这个脚本的依赖环检查按 `crates/kernel/src/*.rs` 的顶层文件工作，嵌套模块和函数级调用图仍需在结构重构任务中单独核对。
-- S-01 已收尾。S-01a（04675b3a）拆分 `execute/physical/`，S-01b（ad517453）、S-01c（09210ca7）、S-01d（31e3acc8）分别拆分 SQL、写入与引擎。C-08.2a 进入实测准备，扫描 lane 命中尚不能证明性能收益。
+- S-01 已收尾。S-01a（04675b3a）拆分 `execute/physical/`，S-01b（ad517453）、S-01c（09210ca7）、S-01d（31e3acc8）分别拆分 SQL、写入与引擎。[C-08.2a 至 2c](adr/0204-multicore-morsel-scheduler.md) 已完成基线、同投影和冷热输入测量。只有冷块扫描命中多 lane，排序主体仍由 producer 执行。
 - [代码布局](code-layout.md)与 `crates/kernel/src/engine/` 下七个新增模块对应。`lifecycle.rs` 负责打开和初始化，`admission.rs` 负责准入与取消，`metadata.rs` 处理关系授权与元数据，`session_view.rs` 管读取视图和 CTE，`session_execute.rs` 分派语句，`session_transaction.rs` 管隔离、锁升级和事务结束，`write_commit.rs` 管持久写入与提交。
 
 ## 已核实的稳定边界
@@ -64,11 +64,12 @@
   S-01b sql.rs
   S-01c write.rs
   S-01d engine.rs
-
-当前接续
-  C-08.2a 1/2/4/8 worker producer 瓶颈基准
+  C-08.2a 1/2/4/8 worker producer 基准
+  C-08.2b 同投影排序归因
+本工作树完成
+  C-08.2c 热行与冷块输入归因
 后续
-  C-08.2b 按最大真实瓶颈逐算子并行化
+  按规模、键宽和外排分区数复核瓶颈，暂缓生产 ORDER BY 并行化
   C-10 成本估算和计划选择
   阶段 D IVFFlat / HNSW / 混合检索
   阶段 E 单机 MO 替代范围签收
@@ -82,7 +83,7 @@
 - 不改默认 JSON、ABI 15.3、feature bits、存储格式或持久化规则。
 - 每刀在独立工作树完成，先跑窄测，再跑 `make check-docker`、`make inventory`、清单脚本、结构等价性和依赖 DAG 检查。
 
-### C-08.2 的启动条件
+### C-08.2 算子主体并行化的启动条件
 
 C-08.2 不能因为已经有 worker lane 就直接改 Hash Join、聚合、排序或关联子查询主体。必须先在 Release 构建中用相同输入和相同语义测量 1、2、4、8 worker，量出 producer 单核占比、扫描和构建次数、Budget 峰值、spill、取消和结果哈希。只有最大真实瓶颈明确后，才选择首个算子进入实现。
 

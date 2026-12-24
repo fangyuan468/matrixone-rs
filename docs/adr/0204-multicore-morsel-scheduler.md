@@ -361,3 +361,59 @@ python3 scripts/c08_release.py --phases "$out"
 计时扰动不可忽略，尤其影响每次输入都触发的 prepare、topn 和控制组 reply。控制组直接物化 93,880 批，全排序先重新组批再物化 98 批，不能把二者 reply 数值之差解释为物化收益。CPU 和墙钟由两只时钟先后读取，频繁切换时个别区间累计 CPU 可略高于墙钟。分位数也不具可加性。配对差不用于校正单个阶段。
 
 **暂不进入 ORDER BY 生产并行化设计。** 四个 worker 配置下，输入阶段分别占内存排序 producer CPU 的 89.9%–90.1%、外排的 88.4%–88.7%。内存 sort_by 仅占 3.0%–3.2%，外排写入和归并各约 2%。仅输入扫描观察到多 lane，排序、Top-N、写 run、归并、选择与 Reply 均由 producer 执行。下一步优先对照相同数据的热行主导与充分封块两种布局，记录实际冷热行数和批次，用较低频率计时区分热行读取、投影和批次交付。当前不能把整个 input 归给某一子步骤。没有生产前后或跨负载对照，不推断通用加速、调度公平性或 FIFO。
+
+## C-08.2c 热行与冷块输入归因（2026-12-24）
+
+### 复现实验
+
+从 `f12a63f907b099e518eb1930e4a8e2177d756582` 接续。沿用 C-08.2b 的四项 SQL、生成公式、256 KiB 强制外排阈值和容器参数。DuckDB `c3bea7d6` 的 `physical_order.cpp` 区分 Sink、Finalize 和 GetDataInternal，`src/parallel/pipeline.cpp` 由 PipelineTask 驱动。MatrixOne `f964de9b` 的 `pkg/sql/colexec/{order/order,mergeorder/order,mergeorder/spill}.go` 和 `pkg/vm/pipeline/pipeline.go` 分开批次消费、归并、溢写和执行生命周期。这里只对照阶段和资源归属，保留 mors 同步回调、Budget 和 permit。
+
+~~~sh
+export CARGO_TARGET_DIR=/cargo-target RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+cargo test --offline --locked --release -p mors-kernel --lib --no-run
+out=target/c08-2c-hot-cold-input-attribution/measured
+python3 scripts/c08_release.py --phases --layouts "$out" /cargo-target/release/deps/mors_kernel-????????????????
+python3 scripts/c08_release.py --phases "$out"
+~~~
+
+每布局建库一次并停止后台维护，关闭后逐次复制到容器临时目录，独立进程开库。每档 2 次预热、10 次计入统计，轮换 worker 和布局先后。未清空文件系统页缓存。复制、启动、开库、结果校验和哈希均在 SQL 计时外。无序控制组用完整多重集，两个全排序比较有序 Reply，分页比较完整排序的 [30,50) 切片。另按整数序列独立重建 100,000 对值，NULL 在前，保留重复项，逐样本核对结果、列和 schema 哈希及资源归还。
+
+### 计时口径
+
+- `input` 是 execute_bound 扣除嵌套阶段后的剩余时间。冷段从 with_worker 外层到扫描收尾，含块游标、可见性、读块、等待与通道交付，扣除嵌套的整个 scan_hot_rows。热段含热行遍历、解码和同步交付。两段均扣除直接计时的 compare、write 等嵌套区间。阶段表将抽样子项加回父段，父段包含输入物化和下游逐批回调，不能把整段当成纯存储 I/O。
+- `decode` 覆盖 producer 的 scan_morsel，包括按列解码、检查与构建输出块。`projection` 覆盖 ProjectOp 的槽投影和释放输入块，在交给 sink 前结束。冷块 worker 也会解码，其 CPU 不在此项内。prepare、控制组 reply、分页入堆与这两项按层计数，从第一次开始每 256 次热回调或 5 次冷回调计时一次。表内 est 为样本均值乘实际调用次数，属于父段内部估计，不能与父段相加。短回调含时钟切换开销，首次解码、分配和固定抽样位置可能造成偏差。
+- compare 包围 sort_by，write 包含建立、编码和写 run，merge 含读 run、堆归并和输出组批。select 为内存排序和分页的范围选取与收集，分页单列的 topn 为最终出堆。非控制组 reply 为物化最终 Reply。以上区间按 C-08.2b 实测，子阶段暂停父阶段。
+- 墙钟使用 Instant。阶段 CPU 使用 CLOCK_THREAD_CPUTIME_ID，SQL producer 总 CPU 使用 RUSAGE_THREAD，均不包含 worker CPU。全进程 RUSAGE_SELF 的 user 与 sys 包含 worker 及其他线程，差额不能精确当作 worker CPU。单路回退的 workers_used 记 0，由协调者执行。并行时按实际取块计 lane，含协调者。effective_workers 表示池上限。
+
+### 分布和结果
+
+Linux aarch64，8 vCPU、12 GiB VM，Rust 1.97.1，镜像 `4a83c0d0662e`，二进制 SHA-256 `43c8d802ebe3d392c84c3325ca69919864b8e4169101412ba59136e8d2aa48f0`。两组各 seal 24 次，max_rows 均为 4,000。hot-heavy 的行、字节阈值均为 1，首个 256 行页面即满足条件。cold-heavy 将测试调用的两个阈值提到 4,000 行和 16 MiB。以下为每次 scan_morsel 实际交付的行数、次数和去重块 ID 数，包含 worker。无谓词，投影与下游输入批数分别核对。
+
+|布局|hot_rows|cold_rows|cold_blocks|hot_morsels|cold_morsels|输入批数|有效样本 workers_used（上限 1/2/4/8）|
+|---|---:|---:|---:|---:|---:|---:|---|
+|hot-heavy|93,856|6,144|24|93,856|24|93,880|0 / 2 / 4 / 7–8|
+|cold-heavy|4,000|96,000|24|4,000|96|4,096|0 / 2 / 4 / 8|
+
+320 次有效查询、64 次预热、96 次额外单路关闭阶段计时的校准查询全部通过。两布局强制外排均为 43 个分区、4,715,792 字节。每次 Budget、spill、active permits 归零，专用目录为空。另测取消 1317、溢写预算错误 1037、清理和重跑。
+
+下表为内存排序各项 CPU 中位数（ms）。热段和冷段含同步 prepare。decode、projection 是段内抽样估计，按热/冷列出。全进程列按每次 user+sys 取中位数。
+
+|布局|上限|热段|冷段|decode 估计|projection 估计|producer|全进程|
+|---|---:|---:|---:|---|---|---:|---:|
+|hot-heavy|1|563.88|3.57|54.71 / 0.87|28.16 / 0.01|597.78|700.50|
+|hot-heavy|8|567.18|1.60|54.27 / 0.17|28.11 / 0.01|599.66|708.60|
+|cold-heavy|1|18.02|25.45|2.44 / 2.99|1.21 / 0.03|72.27|72.45|
+|cold-heavy|8|18.07|13.06|2.52 / 0.44|1.19 / 0.04|59.99|76.66|
+
+无排序单路控制组的热段/冷段分别为 557.85/2.98 和 17.71/16.82 ms，含逐批 reply。即使冷块交付 96% 的行，剩余 4,000 次热回调仍占控制组 producer CPU 约一半。分页两组的 select 都低于 0.1%。下表为各档逐样本阶段 CPU 占 producer CPU 百分比的中位数范围。各分位数不可相加。
+
+|布局及查询|prepare 估计|compare|write|merge|select|
+|---|---:|---:|---:|---:|---:|
+|hot-heavy 内存|12.8–12.9|3.2–3.4|—|—|1.1|
+|cold-heavy 内存|16.0–19.6|26.8–33.1|—|—|7.6–9.3|
+|hot-heavy 外排|5.4|1.5–1.6|1.8–1.9|2.3–2.4|—|
+|cold-heavy 外排|11.2–14.3|10.8–13.3|9.8–12.0|19.4–24.4|—|
+
+**观测限制。** 每样本 10,000 个空区间，分组中位数约 0.20 μs/次。单路保留计数，交替开关计时，按控制/内存/外排/分页顺序，墙钟配对差中位数（ms）为热组 +11.426/+4.536/+8.594/+13.263，冷组 +0.161/+0.755/−0.332/+0.525。配对差包含运行波动，未扣除计数成本。热组单行投影的估计均值约 0.30 μs，接近空区间。固定间隔也可能命中周期性分配，尤其不能用 prepare 估值反推纯读取时间。证据目录 `target/c08-2c-hot-cold-input-attribution/` 保留阶段表、原始样本与校准。
+
+**仍暂缓生产 ORDER BY 并行化。** 内存 compare 在两种布局均约 19–20 ms，冷块组输入成本较低，compare 和外排 merge 的占比已不可忽略。占比只描述本次 10 万行、两列整数、24 块及上述缓存条件。没有跨规模、宽键、不同运行段数量下的稳定瓶颈证据，也没有并行方案的额外内存、协调与归并成本对照。下一步先验证这些变量，不从本轮推断生产性能收益。

@@ -33,7 +33,7 @@
 | [crates/kernel/src/bind/columns.rs](../crates/kernel/src/bind/columns.rs) | 341 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 47 |
 | [crates/kernel/src/branch_metadata.rs](../crates/kernel/src/branch_metadata.rs) | 76 |
-| [crates/kernel/src/c08_multilane_audit_tests.rs](../crates/kernel/src/c08_multilane_audit_tests.rs) | 1718 |
+| [crates/kernel/src/c08_multilane_audit_tests.rs](../crates/kernel/src/c08_multilane_audit_tests.rs) | 1825 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 579 |
 | [crates/kernel/src/column_buffer.rs](../crates/kernel/src/column_buffer.rs) | 850 |
 | [crates/kernel/src/comment_storage_tests.rs](../crates/kernel/src/comment_storage_tests.rs) | 264 |
@@ -121,9 +121,9 @@
 | [crates/kernel/src/execute/physical/aggregate.rs](../crates/kernel/src/execute/physical/aggregate.rs) | 1247 |
 | [crates/kernel/src/execute/physical/hash_join.rs](../crates/kernel/src/execute/physical/hash_join.rs) | 1546 |
 | [crates/kernel/src/execute/physical/mod.rs](../crates/kernel/src/execute/physical/mod.rs) | 661 |
-| [crates/kernel/src/execute/physical/pipeline.rs](../crates/kernel/src/execute/physical/pipeline.rs) | 601 |
+| [crates/kernel/src/execute/physical/pipeline.rs](../crates/kernel/src/execute/physical/pipeline.rs) | 606 |
 | [crates/kernel/src/execute/physical/runtime_filter.rs](../crates/kernel/src/execute/physical/runtime_filter.rs) | 166 |
-| [crates/kernel/src/execute/physical/scan.rs](../crates/kernel/src/execute/physical/scan.rs) | 828 |
+| [crates/kernel/src/execute/physical/scan.rs](../crates/kernel/src/execute/physical/scan.rs) | 837 |
 | [crates/kernel/src/execute/physical/sort.rs](../crates/kernel/src/execute/physical/sort.rs) | 351 |
 | [crates/kernel/src/execute/physical/tests.rs](../crates/kernel/src/execute/physical/tests.rs) | 356 |
 | [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 21 |
@@ -199,7 +199,7 @@
 | [crates/kernel/src/storage/column_engine/layout_tests.rs](../crates/kernel/src/storage/column_engine/layout_tests.rs) | 3348 |
 | [crates/kernel/src/storage/column_engine/mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) | 1296 |
 | [crates/kernel/src/storage/column_engine/object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 1395 |
-| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 3698 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 3700 |
 | [crates/kernel/src/storage/column_engine/read_authoritative_tests.rs](../crates/kernel/src/storage/column_engine/read_authoritative_tests.rs) | 3220 |
 | [crates/kernel/src/storage/column_engine/read_rocks_scan_tests.rs](../crates/kernel/src/storage/column_engine/read_rocks_scan_tests.rs) | 856 |
 | [crates/kernel/src/storage/column_engine/read_tests.rs](../crates/kernel/src/storage/column_engine/read_tests.rs) | 1751 |
@@ -559,7 +559,7 @@
 | [scripts/TesterCleanupCheck.java](../scripts/TesterCleanupCheck.java) | 40 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 694 |
-| [scripts/c08_release.py](../scripts/c08_release.py) | 287 |
+| [scripts/c08_release.py](../scripts/c08_release.py) | 441 |
 | [scripts/code_inventory.py](../scripts/code_inventory.py) | 728 |
 | [scripts/mo_compare.py](../scripts/mo_compare.py) | 419 |
 | [scripts/mo_regression.py](../scripts/mo_regression.py) | 496 |
@@ -569,7 +569,7 @@
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 38 |
 | [scripts/stage_bridge_archive.py](../scripts/stage_bridge_archive.py) | 40 |
 | [scripts/test_c08_multilane_summarize.py](../scripts/test_c08_multilane_summarize.py) | 244 |
-| [scripts/test_c08_release.py](../scripts/test_c08_release.py) | 111 |
+| [scripts/test_c08_release.py](../scripts/test_c08_release.py) | 145 |
 | [scripts/test_code_inventory.py](../scripts/test_code_inventory.py) | 321 |
 | [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 71 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 658 |
@@ -609,6 +609,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 602 个代码文件，347712 行。
+合计 602 个代码文件，348023 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

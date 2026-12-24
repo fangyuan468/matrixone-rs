@@ -268,6 +268,13 @@ impl ScanOp {
         io: Option<&crate::rocks::ScanIo<'_>>,
     ) -> Result<Option<DataChunk>> {
         check_cancel(ctx.cancel)?;
+        #[cfg(all(test, target_os = "linux"))]
+        crate::c08_multilane_audit_tests::phases::delivery(
+            morsel.cold_block_id(),
+            morsel.physical_len(),
+        );
+        #[cfg(all(test, target_os = "linux"))]
+        let _decode = crate::c08_multilane_audit_tests::phases::scan_phase("decode");
         let mut early = source.decode_with_io(morsel, &self.early, None, ctx.cancel, io)?;
         ctx.charge_candidates(early.chunk().selected().len())?;
         if !self.filter_chunk(early.chunk_mut(), rf_checks, ctx)? {
@@ -585,6 +592,8 @@ impl ScanOp {
                         }
                     };
 
+                #[cfg(all(test, target_os = "linux"))]
+                let _cold = crate::c08_multilane_audit_tests::phases::scan_phase("cold");
                 let scan_res = exec.coordinator.borrow_mut().with_worker(
                     |input: ColdScanInput, peer| {
                         let reader = source.cold_reader(scan_ctx.budget)?;

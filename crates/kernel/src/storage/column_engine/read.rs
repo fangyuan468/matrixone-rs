@@ -701,6 +701,8 @@ impl<'a> ScanSource<'a> {
         } = self;
         let (tenant, table) = (*tenant, *table);
         use super::column_layout as layout;
+        #[cfg(all(test, target_os = "linux"))]
+        let _hot = crate::c08_multilane_audit_tests::phases::scan_phase("hot");
         layout::visit_hot_rows_with_io(view, tenant, table, budget, cancel, io, |row, bytes| {
             let decoded = row.iter().try_fold(0usize, |sum, cell| {
                 sum.checked_add(cell_decoded_bytes(cell)?)

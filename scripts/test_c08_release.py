@@ -1,9 +1,9 @@
 import unittest
 
 if __package__:
-    from .c08_release import validate, validate_sort_cleanup
+    from .c08_release import layout_intervals, validate, validate_sort_cleanup
 else:
-    from c08_release import validate, validate_sort_cleanup
+    from c08_release import layout_intervals, validate, validate_sort_cleanup
 
 
 class ReleaseEvidence(unittest.TestCase):
@@ -95,6 +95,40 @@ class ReleaseEvidence(unittest.TestCase):
                        dict(empty=False), dict(active=1)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 validate(row | change, expected, phases=True)
+
+    def layout_sample(self, hot, cold, batches):
+        row = self.phase_sample("sort")
+        times = row["phases"]
+        del times["prepare"]
+        for tier, n in (("hot", hot), ("cold", batches)):
+            times[tier] = [100, 50, 1]
+            for key in ("projection", "decode", "prepare"):
+                times[tier+"_"+key] = [2, 1, n]
+        return row | dict(layout="hot-heavy" if hot == 93856 else "cold-heavy",
+                          hot_rows=hot, cold_rows=cold, cold_blocks=24,
+                          hot_morsels=hot, cold_morsels=batches, workers_used=8,
+                          effective_workers=8, wall_ns=300, process_ns=400)
+
+    def test_layout_evidence(self):
+        expected = {}
+        hot = self.layout_sample(93856, 6144, 24)
+        cold = self.layout_sample(4000, 96000, 96)
+        validate(hot, expected, phases=True)
+        validate(cold, expected, phases=True)
+        intervals = layout_intervals(cold)
+        self.assertEqual(intervals["cold"], [106, 53, 1])
+        self.assertEqual(intervals["prepare est"][2], 4096)
+        self.assertEqual(intervals["cold_prepare est"], [9.6, 4.8, 96])
+        for key, bad in dict(layout="hot-heavy", hot_rows=3999, cold_rows=96001,
+                             hot_morsels=4001, cold_morsels=95, cold_blocks=23,
+                             workers_used=4, effective_workers=4, page="f"*64,
+                             multiset="f"*64, result_sha256="f"*64).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate(cold | {key: bad}, expected, phases=True)
+        for key in ("hot", "cold", "hot_decode", "cold_projection", "cold_prepare"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate(cold | dict(phases=cold["phases"] | {key: [1, 1, 97]}),
+                         expected, phases=True)
 
     def test_cancel_and_failure_cleanup(self):
         suffix = " budget_used=0 spill_used_after=0 root_empty=true"

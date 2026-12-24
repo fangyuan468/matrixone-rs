@@ -23,6 +23,7 @@ PHASES = {
     "sort_disk": {"prepare", "compare", "write", "merge"},
     "page": {"topn", "select"},
 }
+LAYOUTS = ("hot-heavy", "cold-heavy")
 WORKERS = (1, 2, 4, 8)
 
 
@@ -31,9 +32,12 @@ def check(ok, context):
         raise ValueError(context)
 
 
-def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False):
+def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False, layout=None):
     path = root / f"{case}-{w}-{rep}"
     env = dict(os.environ, C08_DB=str(db), C08_CASE=case, MORS_PARALLEL_WORKERS=str(w))
+    env.pop("C08_LAYOUT", None)
+    if layout:
+        env["C08_LAYOUT"] = layout
     if phases:
         env["C08_PHASES"] = "1"
     else:
@@ -59,6 +63,11 @@ def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False):
     if case != "fixture":
         d.update(json.loads(field("DATA")))
         d.update(json.loads(field("END")))
+        if layout:
+            d.update(json.loads(field("LAYOUT")))
+            check(d["layout"] == layout, path)
+            if not phases:
+                d["multiset"] = field("BAG")
         if phases:
             d.update(json.loads(field("PHASES")))
         d.update(item.split("=") for item in field("RESULT").split())
@@ -66,6 +75,8 @@ def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False):
             d["page"] = field("PAGE")
         metric = dict(re.findall(r"(\w+)=(\w+)", field("METRIC")))
         check(metric["requested_workers"] == str(w) and metric["wall_ns"] == str(d["wall_ns"]), path)
+        if layout:
+            d.update(workers_used=int(metric["workers_used"]), effective_workers=int(metric["effective_workers"]))
     path.with_suffix(".json").write_text(json.dumps(d)+"\n")
     return d
 
@@ -102,6 +113,36 @@ def run(binary, root, smoke, phases):
     check(binary_hash(binary) == digest, binary)
 
 
+def run_layouts(binary, root, smoke):
+    digest = binary_hash(binary)
+    expected = {}
+    root.mkdir(exist_ok=True)
+    (root / "binary.sha256").write_text(digest+"\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        for layout in LAYOUTS:
+            dest = root / layout
+            dest.mkdir()
+            (dest / "off").mkdir()
+            sample(binary, dest, Path(tmp) / layout, "fixture", 1, 0, layout=layout)
+        for rep in range(1 if smoke else 12):
+            for case in SORT_CASES:
+                for w in WORKERS[rep % 4:] + WORKERS[:rep % 4]:
+                    for layout in LAYOUTS[::1 if rep % 2 else -1]:
+                        dest = root / layout
+                        sides = [True] if w != 1 else [rep % 2 == 0, rep % 2 != 0]
+                        for on in sides:
+                            db = Path(tmp) / "sample"
+                            start = time.monotonic_ns()
+                            shutil.copytree(Path(tmp) / layout, db)
+                            elapsed = time.monotonic_ns() - start
+                            d = sample(binary, dest if on else dest / "off", db, case, w, rep,
+                                       elapsed, on, layout)
+                            shutil.rmtree(db)
+                            validate(d, expected, phases=on)
+                            print(layout, case, w, rep, on, d["wall_ns"], flush=True)
+    check(binary_hash(binary) == digest, binary)
+
+
 def validate_sort_cleanup(log):
     for prefix, code in (("C08_CANCEL label=order_by_cancel ", "1317"),
                          ("C08_SORT_FAILURE ", "1037")):
@@ -111,27 +152,67 @@ def validate_sort_cleanup(log):
               and fields.get("spill_used_after") == "0" and fields.get("root_empty") == "true", line)
 
 
+def validate_layout(d):
+    check(d["layout"] in LAYOUTS, d)
+    hot, cold, batches = (93856, 6144, 24) if d["layout"] == LAYOUTS[0] else (4000, 96000, 96)
+    check(d["hot_rows"] == d["hot_morsels"] == hot and d["cold_rows"] == cold
+          and d["cold_morsels"] == batches and d["cold_blocks"] == 24, d)
+    check(d["copy_ns"] > 0, d)
+    check(d["workers_used"] == d["lanes"] and d["effective_workers"] == d["effective"], d)
+
+
+def layout_keys(d):
+    case, times = d["case"], d["phases"]
+    keys = {"cold", "hot", "input", "hash", "ordered_hash"} | PHASES[case]
+    if case != "sort_control":
+        keys.add("reply")
+    keys.discard("prepare")
+    callback = {"page": "topn", "sort_control": "reply"}.get(case, "prepare")
+    for tier in ("hot", "cold"):
+        n = d[tier+"_morsels"]
+        check(tier in times and times[tier][2] == 1, d)
+        for name in ("decode", "projection", callback):
+            key = tier+"_"+name
+            keys.add(key)
+            check(key in times, d)
+            count = times[key][2]
+            if key == "cold_decode" and d["requested"] > 1:
+                check(1 <= count <= n, d)
+            else:
+                check(count == n, d)
+    return keys
+
+
 def validate_phases(d, expected):
     case = d["case"]
     times = d["phases"]
     check(d["producer_only"] is True and d["copy_ns"] > 0, d)
-    check(set(times) == PHASES[case] | {"input", "reply", "hash", "ordered_hash"}, d)
+    keys = layout_keys(d) if "layout" in d else PHASES[case] | {"input", "reply", "hash", "ordered_hash"}
+    check(set(times) == keys, d)
     for interval in [*times.values(), d["empty_hook"]]:
         check(len(interval) == 3 and all(type(x) is int and x >= 0 for x in interval)
               and interval[0] > 0 and interval[2] > 0, d)
     check(d["empty_hook"][2] == 10000, d)
     # Top-N enters once more to drain its heap, after all input callbacks.
-    if case == "page":
-        batches = times["topn"][2] - 1
+    if "layout" in d:
+        if case == "page":
+            check(times["topn"][2] == 1, d)
     else:
-        batches = times["reply" if case == "sort_control" else "prepare"][2]
-    check(expected.setdefault("input_batches", batches) == batches, d)
+        if case == "page":
+            batches = times["topn"][2] - 1
+        else:
+            batches = times["reply" if case == "sort_control" else "prepare"][2]
+        check(expected.setdefault("input_batches", batches) == batches, d)
     sql = [v for k, v in times.items() if k not in ("hash", "ordered_hash")]
     check(sum(v[0] for v in sql) <= d["wall_ns"]
           and sum(v[1] for v in sql) <= (d["producer_us"] + 10) * 1000, d)
     if case == "sort_disk":
         check(times["write"][2] == d["partitions"] == d["hooks"][1] + 1
               and times["merge"][2] == 1 and d["bytes"] > 0, d)
+
+
+def validate_output(d, expected):
+    case = d["case"]
     check(d["rows"] == ("20" if case == "page" else "100000"), d)
     meta = (d["columns_sha256"], d["schema_sha256"])
     check(expected.setdefault("metadata", meta) == meta, d)
@@ -162,8 +243,12 @@ def validate(d, expected, phases=False):
         check(candidate > 0 and min(d["nested"]) > 0, d)
     hashes = tuple(d[k + "_sha256"] for k in ("result", "columns", "schema"))
     check(all(re.fullmatch("[a-f0-9]{64}", x) for x in hashes), d)
+    if "layout" in d:
+        validate_layout(d)
     if phases:
         validate_phases(d, expected)
+    if phases or "layout" in d:
+        validate_output(d, expected)
         if c == "sort_control":
             # SQL specifies no row order. Keep each raw digest, compare the bag.
             return
@@ -171,6 +256,7 @@ def validate(d, expected, phases=False):
     signature = (d["rows"], *hashes)
     check(expected.setdefault(key, signature) == signature, d)
     if c in ("sort", "sort_disk", "page"):
+        check(re.fullmatch("[a-f0-9]{64}", d["page"]), d)
         check(expected.setdefault("slice", d["page"]) == d["page"], d)
 
 
@@ -197,7 +283,57 @@ def summarize_calibration(root):
         print(f"{case} n=10 off_ms={off:.3f} on_ms={on:.3f} paired_delta_ms={delta:.3f}")
 
 
+def layout_intervals(d):
+    # Reconstruct inclusive scan intervals excluding exactly timed sort/merge.
+    # Only estimate callback totals. Unsampled work stays in its scan parent.
+    times = d["phases"]
+    result = {k: v for k, v in times.items() if not k.startswith(("hot_", "cold_"))}
+    for tier, stride in (("hot", 256), ("cold", 5)):
+        total = list(times[tier])
+        for key, (wall, cpu, count) in times.items():
+            if not key.startswith(tier+"_"):
+                continue
+            total[0] += wall
+            total[1] += cpu
+            scale = count / ((count+stride-1)//stride)
+            result[key+" est"] = [wall*scale, cpu*scale, count]
+        result[tier] = total
+    if "hot_prepare est" in result:
+        result["prepare est"] = [a+b for a, b in zip(result["hot_prepare est"], result["cold_prepare est"])]
+    return result
+
+
+def summarize_layouts(root):
+    expected = {}
+    check(re.fullmatch("[a-f0-9]{64}", (root / "binary.sha256").read_text().strip()), root)
+    calibration = []
+    for layout in LAYOUTS:
+        dest = root / layout
+        summarize(dest, True, expected, layout)
+        for case in SORT_CASES:
+            pairs = []
+            for rep in range(12):
+                path = dest / "off" / f"{case}-1-{rep}"
+                off = json.loads(path.with_suffix(".json").read_text())
+                check((off["case"], off["rep"], off["requested"], off["layout"]) ==
+                      (case, rep, 1, layout) and "phases" not in off
+                      and int(path.with_suffix(".exit").read_text()) == 0, path)
+                validate(off, expected)
+                on = json.loads((dest / path.name).with_suffix(".json").read_text())
+                if rep >= 2:
+                    pairs.append((off["wall_ns"]/1e6, on["wall_ns"]/1e6))
+            a, b = (percentile(list(col), .5) for col in zip(*pairs))
+            delta = percentile([y-x for x, y in pairs], .5)
+            calibration.append(f"{layout} {case} n=10 off_ms={a:.3f} on_ms={b:.3f} paired_delta_ms={delta:.3f}")
+    (root / "calibration-summary.log").write_text("\n".join(calibration)+"\n")
+    for name in ("benchmark-summary.md", "phase-summary.md"):
+        (root / name).write_text("\n".join(f"# {layout}\n\n"+(root/layout/name).read_text()
+                                           for layout in LAYOUTS))
+
+
 def phase_rows(case, w, rows):
+    if "layout" in rows[0]:
+        rows = [r | {"phases": layout_intervals(r)} for r in rows]
     for key in sorted(rows[0]["phases"]):
         samples = [r["phases"][key] for r in rows]
         wall, cpu, count = [percentile(list(col), .5) for col in zip(*samples)]
@@ -208,8 +344,11 @@ def phase_rows(case, w, rows):
     yield f"|{case}|{w}|empty|{wall/1e6:.6f}|{cpu/1e6:.6f}|-|1|"
 
 
-def summarize(root, phases=False):
-    expected = {}
+def summarize(root, phases=False, expected=None, layout=None):
+    if expected is None:
+        if phases and any((root / name).exists() for name in LAYOUTS):
+            return summarize_layouts(root)
+        expected = {}
     control_hashes = set()
     phase_table = ["## Exclusive producer intervals (medians)", "",
                    "Hashes and empty hook calibration are outside SQL. Empty shows one interval.", "",
@@ -224,6 +363,11 @@ def summarize(root, phases=False):
              "Ratios use medians vs 1. Ledger ranges include all measured runs.", "",
              "|case|w|wall min–max|p50/p95/p99|wall ×|user/sys p50|CPU Δ%|producer p50|RSS|Budget|parts/bytes|lanes/permits|rows|",
              "|---|" + "---:|" * 12]
+    if layout:
+        lines[0] = "# C-08.2c Release"
+        lines[-2] = lines[-2].replace("user/sys p50", "user/sys/total p50")
+        phase_table[0] = ("## Producer medians. Hot/cold include sampled children (est), "
+                          "exclude direct sort intervals. Calls count all callbacks.")
     for c in SORT_CASES if phases else CASES:
         for w in WORKERS:
             rows = []
@@ -232,6 +376,7 @@ def summarize(root, phases=False):
                 d = json.loads(path.with_suffix(".json").read_text())
                 check((d["case"], d["requested"], d["rep"]) == (c, w, rep)
                       and int(path.with_suffix(".exit").read_text()) == 0, path)
+                check(d.get("layout") == layout, path)
                 validate(d, expected, phases)
                 if phases and c == "sort_control":
                     control_hashes.add(d["result_sha256"])
@@ -260,12 +405,16 @@ def summarize(root, phases=False):
             cpu = percentile([(r["user_us"]+r["sys_us"])/1000 for r in rows], .5)
             if w == 1:
                 base, cpu_base = p, cpu
+            total_cpu = f"/{cpu:.3f}" if layout else ""
             lines.append(f"|{c}|{w}|{min(times):.3f}–{max(times):.3f}|{p:.3f}/{q:.3f}/{z:.3f}|"
-                         f"{p/base:.3f}|{med('user_us'):.3f}/{med('sys_us'):.3f}|"
+                         f"{p/base:.3f}|{med('user_us'):.3f}/{med('sys_us'):.3f}{total_cpu}|"
                          f"{100*(cpu/cpu_base-1):+.1f}|{med('producer_us'):.3f}|{span('rss_kib')}|"
                          f"{span('budget_peak')}|{span('partitions')}/{span('bytes')}|"
                          f"{span('lanes')}/{span('peak_permits')}|{d['rows']}|")
     if phases:
+        if layout:
+            lines.extend(["", " ".join(f"{k}={d[k]}" for k in
+                          ("hot_rows", "cold_rows", "hot_morsels", "cold_morsels", "cold_blocks"))])
         expected["control_ordered_hash_count"] = len(control_hashes)
         lines += ["", *phase_table]
         (root / "phase-summary.md").write_text("\n".join(phase_table)+"\n")
@@ -279,9 +428,14 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("binary", nargs="?", type=Path)
     parser.add_argument("mode", choices=["smoke"], nargs="?")
+    parser.add_argument("--layouts", action="store_true")
     parser.add_argument("--phases", action="store_true")
     args = parser.parse_args()
-    if args.binary:
+    if args.layouts and not args.phases:
+        parser.error("--layouts requires --phases")
+    if args.binary and args.layouts:
+        run_layouts(args.binary.resolve(), args.output, args.mode == "smoke")
+    elif args.binary:
         run(args.binary.resolve(), args.output, args.mode == "smoke", args.phases)
     if not args.mode:
         summarize(args.output, args.phases)

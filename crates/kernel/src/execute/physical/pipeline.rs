@@ -311,8 +311,13 @@ impl ProjectOp {
                 if chunk.selected().len() == 0 {
                     return Ok(());
                 }
+                #[cfg(all(test, target_os = "linux"))]
+                let _projection =
+                    crate::c08_multilane_audit_tests::phases::scan_phase("projection");
                 let projected = chunk.project_selected_from(None, &sources)?;
                 drop(chunk);
+                #[cfg(all(test, target_os = "linux"))]
+                drop(_projection);
                 sink(projected)
             });
         }
