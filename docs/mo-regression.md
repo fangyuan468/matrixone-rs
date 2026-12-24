@@ -18,6 +18,24 @@
 
 两轮输入和 tester 摘要一致，逐文件 `success.txt`、`error.txt` 分别字节一致，无新增匹配或回归。首差为 mode 第 15 行，12 处需要单个基表，另 12 处不支持嵌套或多个 BY RANK。保留全部差异，不把忽略项、合成用例或新增回归测试计入匹配。工作树证据在 `target/mo-regression/d11-{before,after}-*` 和 `target/d11/audit.log`。
 
+### D-11 证据复验
+
+本轮使用上面两份冻结产物，核对 SHA-256 后在新空库重跑，未重建 SQL 基线。七份原例各跑两次，退出码和计数见上表。两个 mode 报告中的 24 个失败行号与错误块均保留。其余单项证据见 `target/d11/` 下同名 `.log` 和 `.exit`。
+
+| 检查 | 退出码 | 核对内容 |
+|---|---|---|
+| route、integration 的 before / after | 各 101 / 0 | 将相同回归测试放到 `164b8414` 和 `b31ed46f` 上运行。修前首行误取 id 2，另一例仅返回 id 1。修后分别返回 id 3 和序列 3、1、2 |
+| focused、related-lib、related | 0 | 两组修前修后对照，库测试 6 项通过、1 个子进程夹具忽略，集成测试 24 项通过 |
+| wire-before / wire-after、bind-after | 1 / 0、0 | 三种入口各 19 组，修前初始阶段 10 处和重启后 1 处结果差异，修后无差异。占位符另跑一次 |
+| fixed | 0 | 固定 MO 三种入口对照核心查询，id 列 flags 差异仍在 |
+| retry-before、retry、concurrent | 0 | 修前用 force 作精确参照。首写提交时重启后 ROUND 顺序为 3、4、2、1，首写回滚时为 3、1、4、2 |
+| disconnect、cancel | 0 | 每种断连方式都核对两次快照刷新和锁释放。重启后 ROUND 顺序为 3、1、2，直接距离为 1、2 |
+| audit-tests、check-docker | 0 | 4 组审计测试纳入 96 项脚本测试。Rust 合计 2,087 通过、0 失败、40 忽略。Go race 和 vet 通过 |
+
+原始失败现场保留在本次工作树的 `target/original/`。旧版 concurrent 和 cancel 的错误退出 2 已独立复现。Rust 修前对照曾因临时脚本变量被覆盖而中断，之后又出现未检出预期失败的结果。强制重编修前、修后内核后才取得表中结果，审计会核对两项具体失败值。
+
+复查完整证据执行 `python3 scripts/d11_evidence.py --root target/d11`。重跑客户端时在新目录放入上述 `mors-before` 和 `mors-after`，用 `go build -o <新目录>/probe scripts/d11_probe.go` 构建驱动，再执行 `python3 scripts/d11_evidence.py --root <新目录> --run-probes`。每项用独立临时库，init 与 restart 共用该库。保存命令输出到 `probes.log`，退出码写入 `probes.exit`。客户端重跑仅生成探针证据，完整审计还需 Rust、固定 MO、原例回放和开发门禁等记录。缺失退出码、错误类型不符、panic、漏掉重试或重启均不能通过。反例检查见[审计测试](../scripts/test_d11_evidence.py)。
+
 ## 2026-11-23 官方整份租户、账户、数据库、表与集群恢复
 
 Confirmed（本地 v5 有界结果，独立核验待执行）：冻结 `bin/mors` 及 `target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors` 的 SHA-256 均为 `23e132b5c7945f4bc5606f7266d3a1d74626f4036f1b2ac79210885c03dccfbc`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`、官方比较器、READ COMMITTED、UTC 和 6000 ms socket timeout，以同一候选串行执行：

@@ -4,7 +4,7 @@
 
 <a id="d11-ivfflat"></a>
 
-**D-11 IVFFlat（2026-12-25，部分验证）。** [ADR 0153](adr/0153-transactional-ivfflat.md) 记录精确回退与固定 MO 函数匹配依据。以下以 `164b8414` 为修前基线，依据 `crates/kernel/src/ivfflat.rs` 与[集成测试](../crates/kernel/tests/integration/ivfflat.rs)。
+**D-11 IVFFlat（2026-12-25，部分验证）。** [ADR 0153](adr/0153-transactional-ivfflat.md) 记录精确回退与固定 MO 函数匹配依据。以 `164b8414` 为修前基线，复验 `b31ed46f`。依据 `crates/kernel/src/ivfflat.rs` 与[集成测试](../crates/kernel/tests/integration/ivfflat.rs)。
 
 | 场景 | 已实现或本轮修正 | 缺失或待核实 |
 |---|---|---|
@@ -12,8 +12,8 @@
 | 增删改与漂移 | 按现有质心维护条目和定位，包含跨簇更新与 NULL 转换 | 缺少漂移触发的重训和在线重建发布，未量化长期召回 |
 | 过滤与探测 | pre 小键集（≤100）按定位读取，大集合按簇过滤。post 有界取候选后复验，force 精确执行。会话 probe_limit 默认 5 | 有限探测与后过滤可能不足 K，未实现完整 auto 策略 |
 | 精确回退 | 修正 ROUND 包装排序及别名，当前读和历史读保留 SQL 的 NULL 顺序。直接距离仍可命中索引 | 未扩展其他函数的索引匹配，未测回退开销 |
-| 并发、回滚与恢复 | 写事务自读、旧读快照、提交和回滚、重启及故障注入已有覆盖。REPEATABLE READ 下两事务写不同主键，第二个写者超时（1205/HY000）并回滚，等首个提交后重试成功 | 未支持该场景并行写入，重建交错和断电恢复待核实 |
-| 取消 | 单测覆盖预置取消的扫描。对直接距离和 ROUND 排序，执行带 SLEEP 投影的查询时断连，未提交更新回滚。另一个写者的旧快照报 1235/0A000，重开事务成功，重启回读一致 | 训练内循环取消延迟和重建中断待核实 |
+| 并发、回滚与恢复 | 写事务自读、旧读快照、提交和回滚、重启及故障注入已有覆盖。REPEATABLE READ 下两事务写不同主键，第二个写者超时（1205/HY000）并回滚，等首个提交或回滚后重试成功。直接距离和 ROUND 查询均在重启后核对 | 未支持该场景并行写入，重建交错和断电恢复待核实 |
+| 取消 | 单测覆盖预置取消的扫描。直接距离与 ROUND 排序分别验证 TCP 正常断开与连接重置。未提交更新回滚，旧快照写入报 1235/0A000，重开事务后在 2 秒内写成功，再回滚并重启核对 | 训练内循环取消延迟和重建中断待核实 |
 
 在独立空库运行以下 SQL，把 probe_limit 改为 2 再查询一次。
 
@@ -26,7 +26,7 @@ SELECT id, round(l2_distance(v,'[0]'),1) AS d FROM vt ORDER BY d LIMIT 3;
 ```
 
 - 固定 MO `f964de9b`（Linux ARM64，二进制 SHA-256 前缀 `88643898`）与修后 mors 均返回 `(3,NULL),(1,1),(2,10)`，与无索引参照一致。修前 mors 分别只返回 id `[1]`、`[1,2]`。直接按 L2 排序仍分别返回 `[1]`、`[1,2]`。两端的 id 列 flags 分别为 0、32896，修前已有此差异。
-- mors 的普通查询、SQL PREPARE 和二进制预处理各执行 19 组，另用向量占位符复验。行值和所测列元数据在三个入口一致，维度错均在执行期报 20101/HY000。固定 MO 仅对照上述核心查询。解码计数见 `derived_topk_probes_only_when_executed`，真实客户端记录见工作树 `target/d11/{fixed,wire-before,wire-after,bind-after,retry,disconnect}.log`。
+- mors 的普通查询、SQL PREPARE 和二进制预处理各执行 19 组，另用向量占位符复验。行值和所测列元数据在三个入口一致，维度错均在执行期报 20101/HY000。固定 MO 仅对照上述核心查询。解码计数见 `derived_topk_probes_only_when_executed`，真实客户端记录见工作树 `target/d11/{fixed,wire-before,wire-after,bind-after,retry-before,retry,disconnect,concurrent,cancel}.log` 和同名 `.exit`。旧版 concurrent 和 cancel 的退出 2 已复现，不能作为通过证据。
 - [七份原例回放](mo-regression.md#2026-12-25-d-11-ivfflat-排序回退)前后均为 206 匹配、24 失败、2 忽略、0 异常。未重算全库兼容率。
 
 **C-09.4b Rust 列批直出。** 已对照普通 SELECT、二进制预处理、SQL EXECUTE、JOIN、分组、窗口、排序、UNION、派生表、generate_series、空结果、混合类型和 4096 维向量的帧字节。单表、视图和派生表 FOR UPDATE 保留行路径，FOR SHARE 仍报 1235/0A000。请求保存结果时验证回读。第 2 行和跨帧第 72 行通过投影绑定 4.5 MiB 文本，+08:00 下的 JSON 与默认路径逐字节一致，写入限制不变。未扩大下列类型范围，typed ERROR 帧未接入，feature_bits 保持 31。M-01 数字不变。

@@ -11,6 +11,14 @@ mors 曾递归剥掉 ROUND，导致 `ORDER BY round(l2_distance(v,'[0]'),1) LIMI
 
 当前和历史读取共用 `ivfflat::distance_expression`，只认去括号后的直接距离函数。ROUND 包装的排序键交现有列批执行器求值、排序和分页，别名同理。仅投影做 ROUND、排序仍用直接距离时继续允许 IVF。回退可能扫描更多行，沿用原查询预算和取消机制。没有改变训练、存储格式、事务、权限、ABI 或协议。下文旧存储版本与迁移步骤仅记录历史决策，当前单一格式规则见[架构](../architecture.md)。
 
+### D-11 并发和取消证据复核
+
+旧版两个辅助探针把所有写入都当作必须立即成功。旧日志 `concurrent-after.log` 和 `cancel.log` 均在重启前 panic，退出 2。旧审计只核对回放和部分客户端输出，遗漏了这两项。修正限于[验收探针](../../scripts/d11_probe.go)和[证据审计](../../scripts/d11_evidence.py)，保持 `b31ed46f` 的生产行为。
+
+- [事务实现](../../crates/kernel/src/engine/session_transaction.rs)的 `supports_staged_dml` 排除了这里的向量表写入。第一个写事务持有写许可时，第二个写者即使插入不同主键仍会超时。只接受此次 INSERT 的 `1205/HY000` 和锁等待消息。回滚第二个事务，分别让首个写者提交（retry）或回滚（concurrent），重新开始第二个事务并提交同一 INSERT。
+- 断连前先让另一会话在 REPEATABLE READ 下建立读快照。持写许可的连接在带 SLEEP 的查询中正常断开（disconnect）或重置 TCP 连接（cancel）。该写事务结束后，另一会话首次原生写入发现写入代次已改变。[错误构造](../../crates/kernel/src/types.rs)和实测均为 `1235/0A000`，消息为 `native write requires a current REPEATABLE READ snapshot`。只在该 UPDATE 检查此错误，回滚并重开事务，要求从断连到重试写成功不超过 2 秒。回滚重试写，再查直接距离与 ROUND 顺序，重启同一临时库再次核对。
+- 扫描预置取消、查询断连和重启回读分别验收。断连测试没有测量训练内循环的取消延迟，也没有验证在线重建。详见[本次复验记录](../mo-regression.md#2026-12-25-d-11-ivfflat-排序回退)。
+
 ## 固定 MO 依据与目标
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 使用 `pkg/vectorindex/ivfflat/` 的质心、entry 与 probe 搜索机制，`pkg/sql/colexec/table_function/ivf_create.go` 和 `ivf_search.go` 负责建索引与候选读取。`pkg/vectorindex/metric/types.go` 将 `l2_distance` 和 `l2_distance_sq` 都映射到 `vector_l2_ops`，IP 的索引距离在 `distance_func.go` 中使用负内积。Matrixflow 在向量列上创建 IVFFLAT，通过 `information_schema.statistics` 与 `mo_catalog.mo_indexes` 判重，并要求 `CREATE TABLE LIKE` 保留可表示的索引定义。
