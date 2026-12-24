@@ -11,7 +11,7 @@
 | ABI 版本、请求、释放或取下一帧 | [internal/kernel](../internal/kernel/) | [桥接层](../crates/bridge/src/database.rs)的句柄、pending、fetch 和 token，见[接口契约](native-api.md) |
 | Go↔Rust 通道成本或结果分帧 | [internal/kernel/database.go](../internal/kernel/database.go) | 当前 JSON request/reply、8 MiB 帧、`fetch` 累积和 C buffer 所有权。C-09.0 先建立真实网关基线 |
 | 会话、权限和预处理不一致 | [engine.rs](../crates/kernel/src/engine.rs) | [SQL PREPARE](../crates/kernel/src/engine/session_prepare.rs)、[来源授权与路由](../crates/kernel/src/engine/select_source.rs) |
-| 列名、类型、参数或表达式错误 | [sql.rs](../crates/kernel/src/sql.rs)、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
+| 列名、类型、参数或表达式错误 | 薄门面 [sql.rs](../crates/kernel/src/sql.rs) 与按前端阶段拆分的 [sql/](../crates/kernel/src/sql/)（`command`、`dialect`、`snapshot`、`relation`、`normalize`、`parse`、`bind_params`、`classify`、`cte`、`executable_comment`）、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
 
 ## 物理计划与执行
 

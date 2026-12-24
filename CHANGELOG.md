@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-24 — S-01b 按前端阶段拆分 SQL 模块
+
+- [sql.rs](crates/kernel/src/sql.rs) 保留编译入口和重导出，[sql/](crates/kernel/src/sql/) 新增 `command.rs`、`dialect.rs`、`snapshot.rs`、`relation.rs`、`normalize.rs`、`parse.rs`、`bind_params.rs`、`classify.rs`、`cte.rs`。原有 12 个单元测试移入 `tests.rs`。`executable_comment.rs` 和外部调用方未改动，SQL 行为不变。
+- 逐段源码对照和模块无环检查通过。Docker 定向测试 `sql::` 通过 36 项，忽略 5 项。`make check-docker` 通过，Rust 工作区通过 2,085 项，忽略 39 项，Go race 通过 248 个顶层测试，跳过 5 项。
+
 ### 2026-12-24 — S-01a 按算子职责拆分物理执行器
 
 - 将物理执行器移入 [execute/physical/](crates/kernel/src/execute/physical/)，生产代码分为 `mod.rs`、`runtime_filter.rs`、`scan.rs`、`pipeline.rs`、`hash_join.rs`、`aggregate.rs` 和 `sort.rs`，原有测试移入 `tests.rs`。仅调整模块、路径和可见性，运行时行为和对外导出保持不变，外部调用方零改动。

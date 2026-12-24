@@ -171,8 +171,18 @@
 | [crates/kernel/src/snapshots/restore_scopes.rs](../crates/kernel/src/snapshots/restore_scopes.rs) | 749 |
 | [crates/kernel/src/snapshots/v2.rs](../crates/kernel/src/snapshots/v2.rs) | 1637 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 724 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 7437 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 584 |
+| [crates/kernel/src/sql/bind_params.rs](../crates/kernel/src/sql/bind_params.rs) | 356 |
+| [crates/kernel/src/sql/classify.rs](../crates/kernel/src/sql/classify.rs) | 1386 |
+| [crates/kernel/src/sql/command.rs](../crates/kernel/src/sql/command.rs) | 212 |
+| [crates/kernel/src/sql/cte.rs](../crates/kernel/src/sql/cte.rs) | 832 |
+| [crates/kernel/src/sql/dialect.rs](../crates/kernel/src/sql/dialect.rs) | 1087 |
 | [crates/kernel/src/sql/executable_comment.rs](../crates/kernel/src/sql/executable_comment.rs) | 204 |
+| [crates/kernel/src/sql/normalize.rs](../crates/kernel/src/sql/normalize.rs) | 1360 |
+| [crates/kernel/src/sql/parse.rs](../crates/kernel/src/sql/parse.rs) | 365 |
+| [crates/kernel/src/sql/relation.rs](../crates/kernel/src/sql/relation.rs) | 494 |
+| [crates/kernel/src/sql/snapshot.rs](../crates/kernel/src/sql/snapshot.rs) | 556 |
+| [crates/kernel/src/sql/tests.rs](../crates/kernel/src/sql/tests.rs) | 340 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4116 |
 | [crates/kernel/src/storage/column_engine/bulk_load.rs](../crates/kernel/src/storage/column_engine/bulk_load.rs) | 3359 |
 | [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 5030 |
@@ -577,6 +587,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 570 个代码文件，346534 行。
+合计 580 个代码文件，346669 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
