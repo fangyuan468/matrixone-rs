@@ -219,7 +219,20 @@
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 222 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 1266 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6596 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 51 |
+| [crates/kernel/src/write/alter.rs](../crates/kernel/src/write/alter.rs) | 1004 |
+| [crates/kernel/src/write/assignment.rs](../crates/kernel/src/write/assignment.rs) | 388 |
+| [crates/kernel/src/write/bulk_load.rs](../crates/kernel/src/write/bulk_load.rs) | 495 |
+| [crates/kernel/src/write/dml.rs](../crates/kernel/src/write/dml.rs) | 500 |
+| [crates/kernel/src/write/execute.rs](../crates/kernel/src/write/execute.rs) | 1642 |
+| [crates/kernel/src/write/guard.rs](../crates/kernel/src/write/guard.rs) | 257 |
+| [crates/kernel/src/write/input.rs](../crates/kernel/src/write/input.rs) | 94 |
+| [crates/kernel/src/write/insert.rs](../crates/kernel/src/write/insert.rs) | 835 |
+| [crates/kernel/src/write/prepare.rs](../crates/kernel/src/write/prepare.rs) | 105 |
+| [crates/kernel/src/write/referential.rs](../crates/kernel/src/write/referential.rs) | 521 |
+| [crates/kernel/src/write/stage.rs](../crates/kernel/src/write/stage.rs) | 520 |
+| [crates/kernel/src/write/staged_tests.rs](../crates/kernel/src/write/staged_tests.rs) | 382 |
+| [crates/kernel/src/write/state.rs](../crates/kernel/src/write/state.rs) | 7 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2391 |
 | [crates/kernel/tests/integration.rs](../crates/kernel/tests/integration.rs) | 360 |
 | [crates/kernel/tests/integration/account_all.rs](../crates/kernel/tests/integration/account_all.rs) | 234 |
@@ -587,6 +600,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 580 个代码文件，346669 行。
+合计 593 个代码文件，346874 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

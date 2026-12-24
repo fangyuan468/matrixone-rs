@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-24 — S-01c 按职责拆分写入模块
+
+- [write.rs](crates/kernel/src/write.rs) 从 6,596 行缩至 51 行。[write/](crates/kernel/src/write/) 新增 `guard`、`assignment`、`input`、`prepare`、`insert`、`bulk_load`、`alter`、`stage`、`referential`、`dml` 和 `execute`。测试状态和暂存测试分别移入 `state.rs` 和 `staged_tests.rs`。外部调用方、测试名称和故障注入路径保持不变。
+- 逐段对照和模块无环检查通过。互递归入口保留在 `execute`。仅调整结构，事务边界、错误语义、索引和外键行为不变，无新增兼容或性能声明。
+- Docker 写入窄测通过 15 项，忽略 11 项。`make check-docker` 通过，Rust 全量通过 2,085 项，忽略 39 项，Go race 通过 248 项，跳过 5 项。Python 脚本测试在容器内通过 81 项。
+
 ### 2026-12-24 — S-01b 按前端阶段拆分 SQL 模块
 
 - [sql.rs](crates/kernel/src/sql.rs) 保留编译入口和重导出，[sql/](crates/kernel/src/sql/) 新增 `command.rs`、`dialect.rs`、`snapshot.rs`、`relation.rs`、`normalize.rs`、`parse.rs`、`bind_params.rs`、`classify.rs`、`cte.rs`。原有 12 个单元测试移入 `tests.rs`。`executable_comment.rs` 和外部调用方未改动，SQL 行为不变。

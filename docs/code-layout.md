@@ -42,7 +42,7 @@ S-01b 已完成。`sql.rs` 保留编译入口和重导出，共 584 行。方言
 | 提交与可见性 | [sql_writes.rs](../crates/kernel/src/rocks/sql_writes.rs)、[visibility.rs](../crates/kernel/src/rocks/visibility.rs) | 事务发布、读者等待、结果未知与恢复 |
 | 目录、身份和列存 | [storage.rs](../crates/kernel/src/storage.rs)、[object_ids.rs](../crates/kernel/src/object_ids.rs)、[column_space.rs](../crates/kernel/src/rocks/column_space.rs) | 当前格式、ID 分配、持久化边界 |
 | 冷热读取 | [column_engine](../crates/kernel/src/storage/column_engine/)、[object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 版本选择、列裁剪、MOBJ 校验及对象缓存 |
-| 写集与索引 | [write.rs](../crates/kernel/src/write.rs)、[indexes.rs](../crates/kernel/src/indexes.rs)、[temporary.rs](../crates/kernel/src/engine/temporary.rs) | 约束、增删改、临时表、自读与回滚。`write.rs` 仍为 6,596 行，S-01c 必须先按函数级依赖划分 |
+| 写集与索引 | [write.rs](../crates/kernel/src/write.rs)、[write/](../crates/kernel/src/write/)、[indexes.rs](../crates/kernel/src/indexes.rs)、[temporary.rs](../crates/kernel/src/engine/temporary.rs) | S-01c 已完成。51 行的 `write.rs` 保留重导出和测试入口。`write/` 中由 `assignment` 管赋值和默认值，`insert` 管绑定和重复键，`stage` 管列暂存，`referential` 管外键级联，`dml` 管目标写入 |
 | 向量和全文 | [schema.rs](../crates/kernel/src/schema.rs)、[vector_metrics.rs](../crates/kernel/src/vector_metrics.rs)、[ivfflat.rs](../crates/kernel/src/ivfflat.rs)、[fulltext.rs](../crates/kernel/src/fulltext.rs) | 分开验证 DDL、索引维护、实际命中与过滤后结果 |
 
 ## 哪里补测试
@@ -51,11 +51,12 @@ S-01b 已完成。`sql.rs` 保留编译入口和重导出，共 584 行。方言
 - 客户端三入口看 [query_source_test.go](../internal/gateway/query_source_test.go)。句柄与恢复看 [internal/kernel](../internal/kernel/)。只测内部求值无法证明协议结果正确。
 - 只在 [mors-kernel](../crates/kernel/) 和 [mors-bridge](../crates/bridge/) 内按职责组织 Rust 实现。共同维护一份状态或资源的代码放在一起，保持依赖无环。文件行数仅作审查提示。门禁、工具链和测试环境见[开发门禁](development-gates.md)。
 
+[write/execute.rs](../crates/kernel/src/write/execute.rs) 共 1,642 行，保留互递归的 `execute` 和 `execute_with_columns`。`guard` 负责保护和克隆，`input` 定义输入和目标，`prepare` 提供删除排序、值数量和主键辅助，`bulk_load` 和 `alter` 分别负责批量装载和表结构变更。
+
 ## 当前结构集中点
 
 | 文件 | 行数 | 当前判断 |
 | --- | ---: | --- |
-| [write.rs](../crates/kernel/src/write.rs) | 6,596 | S-01c，赋值默认值链和执行入口存在函数级耦合，不能机械切段 |
 | [engine.rs](../crates/kernel/src/engine.rs) | 5,374 | S-01d，沿现有 `engine/` 子模块继续拆分 |
 | [expr.rs](../crates/kernel/src/expr.rs) | 4,473 | 暂不拆，等实际表达式改造 |
 | [storage.rs](../crates/kernel/src/storage.rs) | 4,116 | 暂不拆，先保护存储 owner、格式和恢复语义 |
