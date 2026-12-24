@@ -1,9 +1,9 @@
 import unittest
 
 if __package__:
-    from .c08_release import layout_intervals, validate, validate_sort_cleanup
+    from .c08_release import layout_intervals, validate, validate_sensitive, validate_sort_cleanup
 else:
-    from c08_release import layout_intervals, validate, validate_sort_cleanup
+    from c08_release import layout_intervals, validate, validate_sensitive, validate_sort_cleanup
 
 
 class ReleaseEvidence(unittest.TestCase):
@@ -143,3 +143,37 @@ class ReleaseEvidence(unittest.TestCase):
                 lines[index] = lines[index].replace(field, invalid)
                 with self.assertRaises(ValueError):
                     validate_sort_cleanup("\n".join(lines))
+
+    def test_sensitivity_requires_matched_shape_and_batch_counts(self):
+        row = self.layout_sample(4000, 96000, 96) | dict(
+            size=100000, width=16, threshold=134217728, rep=3, budget_peak=20,
+            input_batches=4096, output_batches=1)
+        expected = {}
+        args = (expected, (100000, 16, 134217728), "cold-heavy", "sort", 8, 3, True)
+        validate_sensitive(row, *args)
+        for key, bad in dict(size=25000, width=64, threshold=0, rep=4, hot_rows=3000,
+                             cold_blocks=23, input_batches=96, output_batches=2,
+                             budget_peak=0, columns_sha256="1"*64, multiset="2"*64,
+                             page="3"*64, result_sha256="4"*64).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_sensitive(row | {key: bad}, *args)
+
+    def test_run_levels_must_separate_even_with_valid_spill_metrics(self):
+        row = self.layout_sample(4000, 96000, 96) | dict(
+            size=100000, width=0, rep=0, budget_peak=20, case="sort_disk",
+            label="sort_disk", sorted_disk=True, input_batches=4096, output_batches=1)
+        del row["phases"]["select"]
+        expected = {}
+
+        def external(threshold, runs):
+            times = row["phases"] | dict(compare=[1, 1, runs], write=[1, 1, runs], merge=[1, 1, 1])
+            sample = row | dict(threshold=threshold, hooks=[0, runs-1, 0],
+                                partitions=runs, bytes=100, phases=times)
+            validate_sensitive(sample, expected, (100000, 0, threshold),
+                               "cold-heavy", "sort_disk", 8, 0, True)
+
+        external(3200000, 4)
+        external(262144, 43)
+        for threshold, runs in ((262144, 4), (3200000, 44)):
+            with self.assertRaises(ValueError):
+                external(threshold, runs)

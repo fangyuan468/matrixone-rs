@@ -32,9 +32,14 @@ def check(ok, context):
         raise ValueError(context)
 
 
-def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False, layout=None):
+def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False, layout=None, config=None):
     path = root / f"{case}-{w}-{rep}"
     env = dict(os.environ, C08_DB=str(db), C08_CASE=case, MORS_PARALLEL_WORKERS=str(w))
+    for key, value in zip(("C08_SIZE", "C08_WIDTH", "C08_THRESHOLD"), config or (None,)*3):
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = str(value)
     env.pop("C08_LAYOUT", None)
     if layout:
         env["C08_LAYOUT"] = layout
@@ -60,6 +65,9 @@ def sample(binary, root, db, case, w, rep, copy_ns=0, phases=False, layout=None)
     entered, opened = map(int, field("START").split())
     d = dict(case=case, requested=w, rep=rep, startup_ns=entered-start,
              copy_ns=copy_ns, open_ns=opened, process_ns=end-start, exit=result.returncode)
+    if config:
+        check(tuple(map(int, field("CONFIG").split())) == config, path)
+        d.update(size=config[0], width=config[1], threshold=config[2])
     if case != "fixture":
         d.update(json.loads(field("DATA")))
         d.update(json.loads(field("END")))
@@ -143,6 +151,143 @@ def run_layouts(binary, root, smoke):
     check(binary_hash(binary) == digest, binary)
 
 
+# Vary one input dimension at a time around the C-08.2c fixture.
+SHAPES = ((100000, 0), (25000, 0), (400000, 0), (100000, 16), (100000, 64))
+
+
+def trials(size, width):
+    workers = WORKERS if (size, width) == SHAPES[0] else (1, 8)
+    yield "control", "sort_control", 0, workers
+    yield "memory", "sort", 128 * 1024**2, workers
+    yield "few", "sort_disk", size * 32, workers
+    yield "many", "sort_disk", 256 * 1024, workers
+    yield "page", "page", 0, workers
+
+
+def validate_sensitive(d, expected, config, layout, case, w, rep, on):
+    check((d["size"], d["width"], d["threshold"]) == config, d)
+    check((d["layout"], d["case"], d["requested"], d["rep"]) == (layout, case, w, rep), d)
+    check(("phases" in d) == on and d["budget_peak"] > 0, d)
+    check(d["input_batches"] == d["hot_morsels"] + d["cold_morsels"], d)
+    check(d["output_batches"] > 0, d)
+    if case == "sort_control":
+        check(d["output_batches"] == d["input_batches"], d)
+    elif on:
+        check(d["output_batches"] == d["phases"]["reply"][2], d)
+    counts = tuple(d[k] for k in ("hot_rows", "cold_rows", "cold_blocks", "cold_morsels"))
+    check(expected.setdefault(layout, counts) == counts, d)
+    validate(d, expected, phases=on)
+    if case == "sort_disk":
+        if on:
+            check(d["phases"]["compare"][2] == d["partitions"], d)
+        key = f"runs-{layout}-{w}"
+        few, many = expected.get(key, (0, float("inf")))
+        if config[2] == 256 * 1024:
+            many = min(many, d["partitions"])
+        else:
+            few = max(few, d["partitions"])
+        check(few < many, d)
+        expected[key] = few, many
+
+
+def run_sensitive(binary, root, smoke):
+    digest = binary_hash(binary)
+    root.mkdir()
+    (root / "binary.sha256").write_text(digest+"\n")
+    for size, width in SHAPES:
+        expected = {}
+        base = root / f"{size}-{width}"
+        with tempfile.TemporaryDirectory() as tmp:
+            for layout in LAYOUTS:
+                dest = base / layout
+                dest.mkdir(parents=True)
+                sample(binary, dest, Path(tmp)/layout, "fixture", 1, 0,
+                       layout=layout, config=(size, width, 0))
+            for rep in range(1 if smoke else 12):
+                for name, case, threshold, workers in trials(size, width):
+                    config = size, width, threshold
+                    offset = rep % len(workers)
+                    for w in workers[offset:] + workers[:offset]:
+                        for layout in LAYOUTS[::1 if rep % 2 else -1]:
+                            for on in ([rep % 2 == 0, rep % 2 != 0] if w == 1 else [True]):
+                                dest = base / layout / name / ("on" if on else "off")
+                                dest.mkdir(parents=True, exist_ok=True)
+                                db = Path(tmp) / "sample"
+                                start = time.monotonic_ns()
+                                shutil.copytree(Path(tmp)/layout, db)
+                                elapsed = time.monotonic_ns() - start
+                                d = sample(binary, dest, db, case, w, rep, elapsed, on, layout, config)
+                                shutil.rmtree(db)
+                                validate_sensitive(d, expected, config, layout, case, w, rep, on)
+                                print(size, width, layout, name, w, rep, on, d["wall_ns"], flush=True)
+    check(binary_hash(binary) == digest, binary)
+
+
+def summarize_sensitive(root):
+    digest = (root / "binary.sha256").read_text().strip()
+    check(re.fullmatch("[a-f0-9]{64}", digest), root)
+    bench = ["# C-08.2d Release", "", f"SHA-256 {digest}", "",
+             "2 warm-ups excluded, n=10. Times in ms, medians unless marked. "
+             "Page cache uncontrolled. CPU self includes all threads.", "",
+             "|size/key/layout/trial|w|hot/cold rows|blocks|hot/cold morsels|in/out batches|used/effective|"
+             "copy/start/open|wall p50/p95|producer/self|Budget peak B|runs/bytes|spill/active after|",
+             "|---|" + "---:|" * 12]
+    phases = ["# Producer medians", "",
+              "Hot/cold include est children sampled every 256/5 calls from call one. "
+              "Do not add estimates to parents. Calls include unsampled callbacks. "
+              "Hashes and empty interval outside SQL.", "",
+              "|shape|w|phase|wall ms|thread CPU ms|% producer CPU|calls|",
+              "|---|---:|---|---:|---:|---:|---:|"]
+    calibration = []
+    for size, width in SHAPES:
+        expected = {}
+        for layout in LAYOUTS:
+            for name, case, threshold, workers in trials(size, width):
+                tag = f"{size}-{width}/{layout}/{name}"
+                for w in workers:
+                    rows, deltas, untimed = [], [], []
+                    for rep in range(12):
+                        for on in ([False, True] if w == 1 else [True]):
+                            path = root / tag / ("on" if on else "off") / f"{case}-{w}-{rep}"
+                            d = json.loads(path.with_suffix(".json").read_text())
+                            check(int(path.with_suffix(".exit").read_text()) == 0, path)
+                            validate_sensitive(d, expected, (size, width, threshold),
+                                               layout, case, w, rep, on)
+                            if not on:
+                                off = d
+                            elif rep >= 2:
+                                rows.append(d)
+                                if w == 1:
+                                    untimed.append(off["wall_ns"]/1e6)
+                                    deltas.append((d["wall_ns"] - off["wall_ns"])/1e6)
+
+                    def span(key):
+                        values = [r[key] for r in rows]
+                        lo, hi = min(values), max(values)
+                        return str(lo) if lo == hi else f"{lo}–{hi}"
+
+                    def median(key, scale=1e6, fraction=.5):
+                        return percentile([r[key]/scale for r in rows], fraction)
+
+                    if deltas:
+                        calibration.append(f"{tag} w=1 n=10 off_ms={percentile(untimed,.5):.3f} "
+                                           f"on_ms={median('wall_ns'):.3f} paired_delta_ms={percentile(deltas,.5):.3f} "
+                                           f"empty_ns={percentile([r['empty_hook'][0]/10000 for r in rows],.5):.1f}")
+                    phases.extend(phase_rows(tag, w, rows))
+                    cpu = percentile([(r["user_us"]+r["sys_us"])/1000 for r in rows], .5)
+                    bench.append(f"|{tag}|{w}|{span('hot_rows')}/{span('cold_rows')}|{span('cold_blocks')}|"
+                                 f"{span('hot_morsels')}/{span('cold_morsels')}|"
+                                 f"{span('input_batches')}/{span('output_batches')}|"
+                                 f"{span('workers_used')}/{span('effective_workers')}|"
+                                 f"{median('copy_ns'):.3f}/{median('startup_ns'):.3f}/{median('open_ns'):.3f}|"
+                                 f"{median('wall_ns'):.3f}/{median('wall_ns',fraction=.95):.3f}|"
+                                 f"{median('producer_us',1000):.3f}/{cpu:.3f}|{span('budget_peak')}|"
+                                 f"{span('partitions')}/{span('bytes')}|{span('spill')}/{span('active')}|")
+    for name, lines in (("benchmark-summary.md", bench), ("phase-summary.md", phases),
+                        ("calibration-summary.log", calibration)):
+        (root.parent / name).write_text("\n".join(lines)+"\n")
+
+
 def validate_sort_cleanup(log):
     for prefix, code in (("C08_CANCEL label=order_by_cancel ", "1317"),
                          ("C08_SORT_FAILURE ", "1037")):
@@ -154,9 +299,13 @@ def validate_sort_cleanup(log):
 
 def validate_layout(d):
     check(d["layout"] in LAYOUTS, d)
-    hot, cold, batches = (93856, 6144, 24) if d["layout"] == LAYOUTS[0] else (4000, 96000, 96)
-    check(d["hot_rows"] == d["hot_morsels"] == hot and d["cold_rows"] == cold
-          and d["cold_morsels"] == batches and d["cold_blocks"] == 24, d)
+    hot, cold = d["hot_rows"], d["cold_rows"]
+    check(hot + cold == d.get("size", 100000) and hot == d["hot_morsels"] > 0, d)
+    check((hot > cold) == (d["layout"] == LAYOUTS[0]) and hot != cold, d)
+    check(0 < d["cold_blocks"] <= d["cold_morsels"] <= cold, d)
+    if "size" not in d:
+        counts = (93856, 6144, 24) if d["layout"] == LAYOUTS[0] else (4000, 96000, 96)
+        check((hot, cold, d["cold_morsels"]) == counts and d["cold_blocks"] == 24, d)
     check(d["copy_ns"] > 0, d)
     check(d["workers_used"] == d["lanes"] and d["effective_workers"] == d["effective"], d)
 
@@ -213,7 +362,7 @@ def validate_phases(d, expected):
 
 def validate_output(d, expected):
     case = d["case"]
-    check(d["rows"] == ("20" if case == "page" else "100000"), d)
+    check(d["rows"] == ("20" if case == "page" else str(d.get("size", 100000))), d)
     meta = (d["columns_sha256"], d["schema_sha256"])
     check(expected.setdefault("metadata", meta) == meta, d)
     check(re.fullmatch("[a-f0-9]{64}", d["multiset"]), d)
@@ -430,7 +579,16 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=["smoke"], nargs="?")
     parser.add_argument("--layouts", action="store_true")
     parser.add_argument("--phases", action="store_true")
+    parser.add_argument("--sensitivity", action="store_true")
     args = parser.parse_args()
+    if args.sensitivity:
+        if not args.phases or args.layouts:
+            parser.error("--sensitivity requires --phases and excludes --layouts")
+        if args.binary:
+            run_sensitive(args.binary.resolve(), args.output, args.mode == "smoke")
+        if not args.mode:
+            summarize_sensitive(args.output)
+        parser.exit()
     if args.layouts and not args.phases:
         parser.error("--layouts requires --phases")
     if args.binary and args.layouts:

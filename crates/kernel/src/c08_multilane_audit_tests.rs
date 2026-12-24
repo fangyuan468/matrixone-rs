@@ -1444,10 +1444,23 @@ fn c08_release_sample() {
     let mut session = engine.session();
     println!("C08_START {entered} {}", setup.elapsed().as_nanos());
     let layout = std::env::var("C08_LAYOUT").ok();
+    let option = |key, default| std::env::var(key).map_or(default, |s| s.parse::<usize>().unwrap());
+    let size = option("C08_SIZE", 100000);
+    let width = option("C08_WIDTH", 0);
+    let threshold = option(
+        "C08_THRESHOLD",
+        if label == "sort_disk" { 256 * 1024 } else { 0 },
+    );
+    println!("C08_CONFIG {size} {width} {threshold}");
     if label == "fixture" {
+        let key_type = match width {
+            0 => "INT".to_owned(),
+            16 | 64 => format!("VARCHAR({width})"),
+            _ => panic!("unsupported width"),
+        };
         let ddl = Instant::now();
         for stmt in [
-            "CREATE TABLE cold_t(id INT PRIMARY KEY,k INT,v INT)",
+            &format!("CREATE TABLE cold_t(id INT PRIMARY KEY,k {key_type},v INT)"),
             "CREATE TABLE build_t(k INT,v INT)",
             "CREATE TABLE probe_t(k INT,v INT)",
             "CREATE TABLE outer_t(id INT,k INT,x INT)",
@@ -1457,12 +1470,15 @@ fn c08_release_sample() {
         }
         println!("ddl_ns={}", ddl.elapsed().as_nanos());
         for (table, n) in [
-            ("cold_t", 100000),
+            ("cold_t", i32::try_from(size).unwrap()),
             ("build_t", 24000),
             ("probe_t", 32000),
             ("outer_t", 6000),
             ("inner_t", 900),
         ] {
+            if std::env::var_os("C08_SIZE").is_some() && table != "cold_t" {
+                continue;
+            }
             let generate = Instant::now();
             let rows = (1..=n)
                 .map(|result| {
@@ -1474,6 +1490,9 @@ fn c08_release_sample() {
                         }
                     };
                     match table {
+                        "cold_t" if width > 0 && result % 19 != 0 => {
+                            format!("({result},'{:0width$}',{})", result % 251, result % 97)
+                        }
                         "cold_t" => format!("({result},{},{})", nullable(19, 251), result % 97),
                         "build_t" => format!("({},{result})", nullable(37, 12000)),
                         "probe_t" => format!("({},{result})", nullable(41, 16000)),
@@ -1499,12 +1518,25 @@ fn c08_release_sample() {
             println!("{table} write_ns={}", write.elapsed().as_nanos());
         }
         let seal = Instant::now();
-        let blocks = if layout.as_deref() == Some("cold-heavy") {
-            seal_with_threshold(&engine, "default.cold_t", 24, 4000, 4000, 16 * 1024 * 1024)
-        } else {
-            seal_blocks(&engine, "default.cold_t", 24, 4000)
+        let (count, limit) = match size {
+            25000 => (12, 2000),
+            100000 => (24, 4000),
+            400000 => (96, 4000),
+            _ => panic!("unsupported size"),
         };
-        assert!(blocks >= 24);
+        let blocks = if layout.as_deref() == Some("cold-heavy") {
+            seal_with_threshold(
+                &engine,
+                "default.cold_t",
+                count,
+                limit,
+                limit,
+                16 * 1024 * 1024,
+            )
+        } else {
+            seal_blocks(&engine, "default.cold_t", count, limit)
+        };
+        assert!(blocks >= count);
         println!("blocks={blocks} seal_ns={}", seal.elapsed().as_nanos());
         return;
     }
@@ -1560,12 +1592,12 @@ fn c08_release_sample() {
         &label,
         statement,
         (label == "join_disk").then_some(128 * 1024),
-        (label == "sort_disk").then_some(256 * 1024),
+        (threshold > 0).then_some(threshold),
     );
     clear_gates();
     if let Some(layout) = &layout {
         phases::report(layout);
-        let mut expected: Vec<_> = (1i64..=100000)
+        let mut expected: Vec<_> = (1i64..=i64::try_from(size).unwrap())
             .map(|i| ((i % 19 != 0).then_some(i % 251), i % 97))
             .collect();
         expected.sort_unstable();
@@ -1574,7 +1606,11 @@ fn c08_release_sample() {
             .iter()
             .map(|row| match row.as_slice() {
                 [Cell::Null, Cell::Int(v)] => (None, *v),
-                [Cell::Int(k), Cell::Int(v)] => (Some(*k), *v),
+                [Cell::Int(k), Cell::Int(v)] if width == 0 => (Some(*k), *v),
+                [Cell::Text(k), Cell::Int(v)] if width > 0 => {
+                    assert!(k.len() == width && k.bytes().all(|b| b.is_ascii_digit()));
+                    (Some(k.parse::<i64>().unwrap()), *v)
+                }
                 _ => panic!("unexpected k,v"),
             })
             .collect();
@@ -1616,7 +1652,7 @@ fn c08_release_sample() {
     }
     assert!(!reply.rows.is_empty());
     if label == "sort" || label == "sort_disk" {
-        assert_eq!(reply.rows.len(), 100000);
+        assert_eq!(reply.rows.len(), size);
         println!(
             "C08_PAGE {}",
             result_value_hash(&reply.rows[30..50].to_vec())
@@ -1666,6 +1702,7 @@ pub(crate) mod phases {
     static COLD: std::sync::Mutex<(u64, u64, std::collections::BTreeSet<u64>)> =
         std::sync::Mutex::new((0, 0, std::collections::BTreeSet::new()));
     thread_local! { static HOT: std::cell::Cell<(u64,u64)> = const { std::cell::Cell::new((0,0)) }; }
+    thread_local! { static OUTPUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
     pub(super) fn begin_layout() {
         LAYOUT.store(true, Ordering::Relaxed);
     }
@@ -1690,7 +1727,7 @@ pub(crate) mod phases {
         println!(
             "C08_LAYOUT {}",
             serde_json::json!({"layout": layout,"cold_rows":cold.0,"cold_morsels":cold.1,
-            "cold_blocks":cold.2.len(),"hot_rows":rows,"hot_morsels":n})
+            "cold_blocks":cold.2.len(),"input_batches":n+cold.1,"output_batches":OUTPUT.get(),"hot_rows":rows,"hot_morsels":n})
         );
     }
 
@@ -1764,6 +1801,9 @@ pub(crate) mod phases {
     }
     pub(crate) struct Interval(Option<&'static str>);
     pub(crate) fn enter(key: &'static str) -> Option<Interval> {
+        if key == "reply" && LAYOUT.load(Ordering::Relaxed) {
+            OUTPUT.set(OUTPUT.get() + 1);
+        }
         TRACE.with_borrow_mut(|slot| {
             let Some(trace) = slot else {
                 assert!(
