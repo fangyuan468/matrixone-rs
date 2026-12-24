@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-24 — 主线架构地图与地基审计文档
+
+- 新增[基础架构审计](docs/architecture-foundation-audit.md)，结合当前源码、模块边界、调用链、结构集中点和清单脚本结果明确 S-01、C-08.2、C-10、阶段 D、E、F 的接续顺序。
+- 更新系统架构、代码导览、开发路线和门禁手册，明确顶层依赖无环不等于嵌套模块和函数级调用图无环，并固化大文件拆分的 Tarjan SCC、逐段等价性和全量 Docker 门禁要求。
+- 本轮只更新文档，未改变生产代码、ABI 15.3、feature bits 31 或存储格式 91。`python3 scripts/code_inventory.py` 在主线退出码为 0，结果为 570 个代码文件和 346,534 行。未在本轮重复运行 `make check-docker`。
+
 ### 2026-12-24 — S-01a 按算子职责拆分物理执行器
 
 - 将物理执行器移入 [execute/physical/](crates/kernel/src/execute/physical/)，生产代码分为 `mod.rs`、`runtime_filter.rs`、`scan.rs`、`pipeline.rs`、`hash_join.rs`、`aggregate.rs` 和 `sort.rs`，原有测试移入 `tests.rs`。仅调整模块、路径和可见性，运行时行为和对外导出保持不变，外部调用方零改动。

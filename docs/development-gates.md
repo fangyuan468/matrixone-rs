@@ -58,6 +58,7 @@ df -h .
 | 网关、认证、权限、ABI | 真实 MySQL 客户端测允许和拒绝；ABI 改动核对 C 头、Rust 导出、Go 检查，测生命周期、并发和版本混用 | `make check` 的匹配产物、Go `-race` 和客户路径；变更契约附 ADR |
 | 存储、索引、快照、恢复 | 对应格式、故障注入、回滚、重开与进程强杀；承诺旧读者行为时准备真实旧版本二进制 | `make check`；影响 RESTORE 或共享提交/发布阶段时加下方 16 路专项；记录实际执行及跳过项 |
 | 仅改文档 | 核对链接、命令帮助、目标展开及引用的代码事实 | 如实列出已跑项与尚未执行的集成项；文档检查只证明手册本身 |
+| 大文件结构拆分 | 先做函数级符号图、Tarjan SCC、外部引用和基线逐段等价性核对，再保持门面和外部调用方不变 | 结构等价日志、依赖 DAG、`git diff --check`、定向窄测、`make check-docker`、`make inventory` 和脚本单测 |
 
 集成基线在[根 Makefile](../Makefile)：
 
@@ -76,6 +77,12 @@ make check-docker
 该目标使用 `deploy/Dockerfile.check` 的锁定工具链，按宿主机绝对路径挂载当前源码和 Git 元数据（链接工作树的 `.git` 文件指向仓库外的目录），并把 `CARGO_TARGET_DIR`、`CARGO_HOME`、`GOCACHE`、`GOMODCACHE` 放在可复用的 Docker 命名卷上。测试临时文件在容器 `/tmp`。容器内的 Rust 链接使用 `lld`（`RUSTFLAGS=-C link-arg=-fuse-ld=lld`），避免在 8GiB 虚拟机里用 GNU ld 同时链接 bridge 测试和合并后的内核集成测试时被杀掉。宿主机若设置了 `http_proxy` / `https_proxy`，构建镜像和容器内拉依赖会沿用它，并把 `127.0.0.1` 改写为 `host.docker.internal`。`NO_PROXY` 仍包含 `localhost`、`127.0.0.1` 和 `::1`，本地对象存储测试不会再被代理带走。原生 Linux 和 `.github/workflows/ci.yml` 仍直接执行 `make check`，不改链接器。
 
 **核对测试的依据。** 计数以父测试和独立用例为准。用 libtest 的 --list --ignored 区分子进程夹具、手工正确性测试和性能采样。故障注入入口依赖父进程准备的临时目录，应运行父测试。不可把全部 ignored 直接当作可单独运行的测试集。SQL 兼容用例要在固定 MO 上先确认返回值、错误码、SQLSTATE 和失败后的事务状态，再在 Rust 上运行同一驱动。示例见[事务 DDL 对照](../compatibility/results/2026-12-12-moi-vector-transaction/test-quality.md)。
+
+### S-01 结构拆分的额外门禁
+
+`scripts/code_inventory.py` 的顶层依赖检查不能证明嵌套模块和函数级调用图无环。每个 S-01 子任务必须在独立证据目录保存基线 SHA、原始输入、项级搬移清单、跨模块引用清单、Tarjan SCC 结果、依赖 DAG 和逐段等价性结果。发现互递归时，应把相互依赖的项放在同一子模块，或保留明确的薄门面边，不得凭文件名或行号假设职责已经独立。
+
+结构重构的验证顺序固定为定向窄测、格式和 Clippy、结构等价与 DAG、`make check-docker`、`make inventory`、代码清单脚本单测。任何一次编译、测试或脚本失败都要在最终回执中列出真实退出码，后续重跑不能覆盖首次失败证据。
 
 涉及 RESTORE 时另运行：
 

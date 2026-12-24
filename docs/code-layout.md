@@ -2,6 +2,8 @@
 
 按问题找入口。完整文件列表和物理行数由 [make inventory](code-size-report.md) 维护。设计边界看[系统架构](architecture.md)，开发顺序看[路线图](roadmap.md)。查询执行路径按[统一查询执行入口](adr/0200-single-query-executor.md)核对。
 
+主线结构风险和后续拆分顺序见[基础架构审计](architecture-foundation-audit.md)。当前清单能证明顶层模块无直接依赖环，拆分大文件前仍须补做函数级调用图、Tarjan SCC、外部引用和逐段等价性核对。
+
 ## 从客户端追到查询结果
 
 | 发生了什么 | 先读哪里 | 继续追什么 |
@@ -12,6 +14,8 @@
 | Go↔Rust 通道成本或结果分帧 | [internal/kernel/database.go](../internal/kernel/database.go) | 当前 JSON request/reply、8 MiB 帧、`fetch` 累积和 C buffer 所有权。C-09.0 先建立真实网关基线 |
 | 会话、权限和预处理不一致 | [engine.rs](../crates/kernel/src/engine.rs) | [SQL PREPARE](../crates/kernel/src/engine/session_prepare.rs)、[来源授权与路由](../crates/kernel/src/engine/select_source.rs) |
 | 列名、类型、参数或表达式错误 | [sql.rs](../crates/kernel/src/sql.rs)、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
+
+SQL 前端当前仍由 `sql.rs` 承担 7,437 行职责，包含方言、解析、规整、参数绑定、语句分类、CTE、快照和编译入口。S-01b 计划按前端阶段拆分为薄门面和 `sql/` 子模块，外部调用方保持不变。
 
 ## 物理计划与执行
 
@@ -38,7 +42,7 @@
 | 提交与可见性 | [sql_writes.rs](../crates/kernel/src/rocks/sql_writes.rs)、[visibility.rs](../crates/kernel/src/rocks/visibility.rs) | 事务发布、读者等待、结果未知与恢复 |
 | 目录、身份和列存 | [storage.rs](../crates/kernel/src/storage.rs)、[object_ids.rs](../crates/kernel/src/object_ids.rs)、[column_space.rs](../crates/kernel/src/rocks/column_space.rs) | 当前格式、ID 分配、持久化边界 |
 | 冷热读取 | [column_engine](../crates/kernel/src/storage/column_engine/)、[object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 版本选择、列裁剪、MOBJ 校验及对象缓存 |
-| 写集与索引 | [write.rs](../crates/kernel/src/write.rs)、[indexes.rs](../crates/kernel/src/indexes.rs)、[temporary.rs](../crates/kernel/src/engine/temporary.rs) | 约束、增删改、临时表、自读与回滚 |
+| 写集与索引 | [write.rs](../crates/kernel/src/write.rs)、[indexes.rs](../crates/kernel/src/indexes.rs)、[temporary.rs](../crates/kernel/src/engine/temporary.rs) | 约束、增删改、临时表、自读与回滚。`write.rs` 仍为 6,596 行，S-01c 必须先按函数级依赖划分 |
 | 向量和全文 | [schema.rs](../crates/kernel/src/schema.rs)、[vector_metrics.rs](../crates/kernel/src/vector_metrics.rs)、[ivfflat.rs](../crates/kernel/src/ivfflat.rs)、[fulltext.rs](../crates/kernel/src/fulltext.rs) | 分开验证 DDL、索引维护、实际命中与过滤后结果 |
 
 ## 哪里补测试
@@ -46,3 +50,15 @@
 - 查询路径计数和计划回归看 [execute/compile/tests.rs](../crates/kernel/src/execute/compile/tests.rs)。行为回归进入 [integration](../crates/kernel/tests/integration/) 的对应领域，由[统一入口](../crates/kernel/tests/integration.rs)加载。
 - 客户端三入口看 [query_source_test.go](../internal/gateway/query_source_test.go)。句柄与恢复看 [internal/kernel](../internal/kernel/)。只测内部求值无法证明协议结果正确。
 - 只在 [mors-kernel](../crates/kernel/) 和 [mors-bridge](../crates/bridge/) 内按职责组织 Rust 实现。共同维护一份状态或资源的代码放在一起，保持依赖无环。文件行数仅作审查提示。门禁、工具链和测试环境见[开发门禁](development-gates.md)。
+
+## 当前结构集中点
+
+| 文件 | 行数 | 当前判断 |
+| --- | ---: | --- |
+| [sql.rs](../crates/kernel/src/sql.rs) | 7,437 | S-01b，按 SQL 前端阶段拆分 |
+| [write.rs](../crates/kernel/src/write.rs) | 6,596 | S-01c，赋值默认值链和执行入口存在函数级耦合，不能机械切段 |
+| [engine.rs](../crates/kernel/src/engine.rs) | 5,374 | S-01d，沿现有 `engine/` 子模块继续拆分 |
+| [expr.rs](../crates/kernel/src/expr.rs) | 4,473 | 暂不拆，等实际表达式改造 |
+| [storage.rs](../crates/kernel/src/storage.rs) | 4,116 | 暂不拆，先保护存储 owner、格式和恢复语义 |
+
+代码行数来自当前主线的 [代码清单](code-size-report.md)。这些数值用于发现职责集中，不能单独作为质量门槛。
