@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-25 — D-12 HNSW 契约审计
+
+- [ADR 0208](docs/adr/0208-hnsw-contract-audit.md) 记录固定 MO 源码、上游原例和 mors 三入口对照。Docker IVFFlat 窄测通过。固定 MO 未实跑，图发布、删除可见性及原生内存和取消仍待验证。未接入 HNSW。
+
 ### 2026-12-25 — C-08.2f Hash Join 热路径设计审计
 
 - [无排序同结果基线](docs/benchmarks/c08-2f-hash-join.md) 显示热层输入交付占主要 CPU。4 路下 build 和 probe 合计约 6.4%，未发现足以覆盖调度与波动的收益窗口，保留现有生产实现。请求 8 路实际仅 4 路。
