@@ -130,7 +130,7 @@ pub(super) struct Owner {
 pub(super) struct Transaction {
     owner: Arc<Owner>,
     id: u64,
-    budget: Arc<TxnBudget>,
+    pub(super) budget: Arc<TxnBudget>,
     charges: Mutex<Vec<Charge>>,
 }
 
@@ -1350,6 +1350,105 @@ mod tests {
         session
             .execute(sql, &[], false)
             .unwrap_or_else(|error| panic!("{sql}: {} ({})", error.message, error.code));
+    }
+
+    #[test]
+    fn ivfflat_shares_instance_workspace_with_waiting_writer() {
+        use crate::engine::Transaction as SqlTransaction;
+        use BudgetKind::{Locks, Workspace};
+        for count in [3, 256] {
+            let path = std::env::temp_dir().join(format!("ivf-instance-{}", std::process::id()));
+            let mut engine =
+                Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+            let create = "CREATE INDEX vi USING ivfflat ON t(v) LISTS=2";
+            let peak = {
+                let mut s = engine.session();
+                exec(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,v VECF32(1))");
+                exec(&mut s, "CREATE TABLE other(id INT PRIMARY KEY)");
+                let rows = (1..=count)
+                    .map(|i| format!("({i},'[{i}]')"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                exec(&mut s, &format!("INSERT INTO t VALUES {rows},(0,NULL)"));
+                exec(&mut s, "BEGIN");
+                let Some(SqlTransaction::Staged(tx)) = &s.transaction else {
+                    unreachable!()
+                };
+                let budget = tx.writes.budget();
+                exec(&mut s, create);
+                exec(&mut s, "ROLLBACK");
+                budget.workspace_peak()
+            };
+            let instance = Arc::new(InstanceBudget::with_limit(peak));
+            let inner = Arc::get_mut(&mut engine).unwrap();
+            inner.instance_budget = instance.clone();
+            inner.logical_locks = Arc::new(Owner::new(instance.clone()));
+            // The three-row IVF peak is smaller than INSERT's own workspace.
+            // Compare the waiting writer to its isolated result under the same cap.
+            let insert = "INSERT INTO other VALUES(1)";
+            let write = move |mut peer: crate::engine::Session| {
+                let result = peer
+                    .execute(insert, &[], false)
+                    .err()
+                    .map(|e| (e.code, e.state, e.fatal));
+                exec(&mut peer, "ROLLBACK");
+                result
+            };
+            let mut solo = engine.session();
+            exec(&mut solo, "BEGIN");
+            exec(&mut solo, "SAVEPOINT pending");
+            let isolated = write(solo);
+            assert_eq!(
+                isolated,
+                if count == 3 {
+                    Some((1037, "HY001", false))
+                } else {
+                    None
+                }
+            );
+            let mut ddl = engine.session();
+            exec(&mut ddl, "BEGIN");
+            let Some(SqlTransaction::Staged(tx)) = &ddl.transaction else {
+                unreachable!()
+            };
+            let budget = tx.writes.budget();
+            ddl.promote_staged_exclusive().unwrap();
+            let mut peer = engine.session();
+            exec(&mut peer, "BEGIN");
+            exec(&mut peer, "SAVEPOINT pending");
+            let held = instance.used(Workspace);
+            assert!(held > 0 && held < peak);
+            let waiter = std::thread::spawn(move || write(peer));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while engine
+                .logical_locks
+                .state
+                .lock()
+                .unwrap()
+                .waiters
+                .is_empty()
+            {
+                assert!(Instant::now() < deadline, "writer did not queue");
+                std::thread::yield_now();
+            }
+            let e = ddl.execute(create, &[], false).unwrap_err();
+            assert_eq!((e.code, e.state, e.fatal), (1037, "HY001", false));
+            assert_eq!(budget.used_kind(Workspace), 0);
+            assert_eq!(instance.used(Workspace), held);
+            assert!(!waiter.is_finished());
+            eprintln!(
+                "instance limit={peak} peer={held} ddl_peak={}",
+                budget.workspace_peak()
+            );
+            exec(&mut ddl, "ROLLBACK");
+            assert_eq!(waiter.join().unwrap(), isolated);
+            assert_eq!(instance.used(Workspace), 0);
+            assert_eq!(instance.used(Locks), 0);
+            exec(&mut ddl, create);
+            assert_eq!(instance.used(Workspace), 0);
+            drop((ddl, engine));
+            std::fs::remove_dir_all(path).unwrap();
+        }
     }
 
     #[test]

@@ -460,7 +460,52 @@ fn ivfflat_interrupted_backfill_releases_writer_and_workspace() {
             assert_eq!((err.code, err.state), (1317, "70100"));
             writer.cancel.store(false, Ordering::Release);
             assert!(writer.transaction.is_none());
-            assert_eq!(engine.instance_budget.used(BudgetKind::Workspace), 0);
+            assert_ivf_empty(&engine);
+            assert_eq!(sql(&mut writer, "SHOW INDEX FROM t").rows, catalog);
+        }
+        for phase in ["init", "assign", "nearest", "copy", "entry"] {
+            let budget = ivf_begin(&mut writer);
+            let create = if phase == "copy" {
+                "CREATE INDEX vi USING ivfflat ON t(v) LISTS=130"
+            } else {
+                create
+            };
+            crate::ivfflat::interrupt_after_first(phase);
+            let err = writer.execute(create, &[], false).unwrap_err();
+            crate::ivfflat::finish_interrupt(phase);
+            assert_eq!((err.code, err.state), (1317, "70100"));
+            writer.cancel.store(false, Ordering::Release);
+            assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+            assert!(budget.workspace_peak() > 0);
+            sql(&mut writer, "ROLLBACK");
+            assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+            eprintln!(
+                "cancel {phase} peak={} used=0 locks=0",
+                budget.workspace_peak()
+            );
+            if phase == "assign" {
+                let b = ivf_begin(&mut writer);
+                let room = budget.workspace_peak() - 1;
+                let hold = b
+                    .reserve(
+                        BudgetKind::Workspace,
+                        crate::rocks::sql_writes::LIMIT - room,
+                    )
+                    .unwrap();
+                let e = writer.execute(create, &[], false).unwrap_err();
+                assert_eq!((e.code, e.state, e.fatal), (1037, "HY001", false));
+                assert_eq!(e.message, "SQL transaction workspace limit exceeded");
+                drop(hold);
+                assert_eq!(b.used_kind(BudgetKind::Workspace), 0);
+                sql(&mut writer, "ROLLBACK");
+                assert_eq!(b.used_kind(BudgetKind::Locks), 0);
+                eprintln!(
+                    "training headroom={room} peak={} refund=0",
+                    b.workspace_peak() - (crate::rocks::sql_writes::LIMIT - room)
+                );
+            }
+            assert!(writer.transaction.is_none());
+            assert_ivf_empty(&engine);
             assert_eq!(engine.instance_budget.used(BudgetKind::Locks), 0);
             assert_eq!(sql(&mut writer, "SHOW INDEX FROM t").rows, catalog);
             let mut peer = engine.session();
@@ -480,4 +525,157 @@ fn ivfflat_interrupted_backfill_releases_writer_and_workspace() {
     sql(&mut writer, create);
     drop((writer, engine));
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn ivf_begin(writer: &mut Session) -> Arc<crate::rocks::sql_writes::TxnBudget> {
+    sql(writer, "BEGIN");
+    let Some(Transaction::Staged(staged)) = &writer.transaction else {
+        panic!("expected staged transaction")
+    };
+    staged.writes.budget()
+}
+
+fn assert_ivf_empty(engine: &Engine) {
+    use crate::kv::{ReadableTableMetadata, TableDefinition};
+    use crate::rocks::sql_writes::BudgetKind::*;
+    let read = engine.db.begin_read().unwrap();
+    for name in ["ivfflat_centroids_v1", "ivfflat_entries_v2"] {
+        assert_eq!(
+            read.open_table(TableDefinition::<&str, &[u8]>::new(name))
+                .unwrap()
+                .len()
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        read.open_table(TableDefinition::<&str, u64>::new("ivfflat_locations_v2"))
+            .unwrap()
+            .len()
+            .unwrap(),
+        0
+    );
+    assert_eq!(engine.instance_budget.used(Workspace), 0);
+    assert_eq!(engine.instance_budget.used(Locks), 0);
+}
+
+#[test]
+fn ivfflat_workspace_limits_refund_and_preserve_rows() {
+    use crate::rocks::sql_writes::{BudgetKind::*, LIMIT};
+    let path = std::env::temp_dir().join(format!("ivf-budget-{}", std::process::id()));
+    let mut peaks = Vec::new();
+    for width in [32, 64] {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut s = engine.session();
+        sql(
+            &mut s,
+            &format!("CREATE TABLE t(id INT PRIMARY KEY,v VECF{width}(1))"),
+        );
+        let rows = (0..256)
+            .map(|i| format!("({i},'[{}]')", 100 * (i % 4)))
+            .collect::<Vec<_>>()
+            .join(",");
+        sql(&mut s, &format!("INSERT INTO t VALUES {rows}"));
+        let catalog = sql(&mut s, "SHOW INDEX FROM t").rows;
+        let create = "CREATE INDEX vi USING ivfflat ON t(v) LISTS=4";
+        let b = ivf_begin(&mut s);
+        sql(&mut s, create);
+        let peak = b.workspace_peak();
+        assert!(peak > 256 * 128);
+        peaks.push(peak);
+        assert_eq!(b.used_kind(Workspace), 0);
+        sql(&mut s, "ROLLBACK");
+        assert_ivf_empty(&engine);
+        for room in [8192, peak - 1] {
+            let b = ivf_begin(&mut s);
+            let held = b.reserve(Workspace, LIMIT - room).unwrap();
+            let e = s.execute(create, &[], false).unwrap_err();
+            assert_eq!((e.code, e.state, e.fatal), (1037, "HY001", false));
+            assert_eq!(e.message, "SQL transaction workspace limit exceeded");
+            drop(held);
+            assert_eq!(b.used_kind(Workspace), 0);
+            assert_eq!(engine.instance_budget.used(Workspace), 0);
+            assert_eq!(sql(&mut s, "SHOW INDEX FROM t").rows, catalog);
+            assert_eq!(
+                sql(&mut s, "SELECT count(*) FROM t").rows,
+                [[Cell::Int(256)]]
+            );
+            sql(&mut s, "INSERT INTO t VALUES(256,NULL)");
+            sql(&mut s, "ROLLBACK");
+            assert_eq!(b.used_kind(Locks), 0);
+            assert_ivf_empty(&engine);
+            eprintln!(
+                "f{width} peak={peak} room={room} rejected={} used=0 instance=0 locks=0",
+                e.message
+            );
+        }
+        drop((s, engine));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        assert_ivf_empty(&engine);
+        let mut s = engine.session();
+        assert_eq!(sql(&mut s, "SHOW INDEX FROM t").rows, catalog);
+        assert_eq!(
+            sql(&mut s, "SELECT count(*) FROM t").rows,
+            [[Cell::Int(256)]]
+        );
+        drop((s, engine));
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+    assert_eq!(peaks[1] - peaks[0], 256 * (8 - 4));
+}
+
+#[test]
+fn ivfflat_checkpoint_refunds_workspace() {
+    use crate::rocks::sql_writes::BudgetKind::*;
+    let Ok(stage) = std::env::var("MORS_TEST_OWNERSHIP_FAIL") else {
+        let path = std::env::temp_dir().join(format!("ivf-checkpoint-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut s = engine.session();
+        sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,v VECF32(1))");
+        sql(&mut s, "INSERT INTO t VALUES (1,'[1]'),(2,'[2]'),(3,'[3]')");
+        drop((s, engine));
+        for stage in [
+            "index_table_created",
+            "index_backfill_entries_written",
+            "index_backfill_catalog_written",
+        ] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::cancellation_tests::ivfflat_checkpoint_refunds_workspace",
+                    "--nocapture",
+                ])
+                .env("MORS_TEST_IVFFLAT_PATH", &path)
+                .env("MORS_TEST_OWNERSHIP_FAIL", stage)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{stage} {status}");
+        }
+        std::fs::remove_dir_all(path).unwrap();
+        return;
+    };
+    let path = std::path::PathBuf::from(std::env::var_os("MORS_TEST_IVFFLAT_PATH").unwrap());
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut s = engine.session();
+    let catalog = sql(&mut s, "SHOW INDEX FROM t").rows;
+    let b = ivf_begin(&mut s);
+    let e = s
+        .execute("CREATE INDEX vi USING ivfflat ON t(v) LISTS=2", &[], false)
+        .unwrap_err();
+    assert!(e.fatal && e.message.contains(&stage), "{e:?}");
+    assert_eq!(b.used_kind(Workspace), 0);
+    assert_eq!(b.used_kind(Locks), 0);
+    assert_ivf_empty(&engine);
+    eprintln!(
+        "{stage} peak={} used=0 instance=0 locks=0",
+        b.workspace_peak()
+    );
+    drop((s, engine));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    assert_ivf_empty(&engine);
+    assert_eq!(
+        sql(&mut engine.session(), "SHOW INDEX FROM t").rows,
+        catalog
+    );
+    drop(engine);
 }

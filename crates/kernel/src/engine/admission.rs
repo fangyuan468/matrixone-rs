@@ -179,6 +179,7 @@ impl Engine {
 
     pub(super) fn open_write_transaction(
         &self,
+        logical: &row_locks::Transaction,
         shared: bool,
         cancel: &AtomicBool,
         deadline: Instant,
@@ -187,7 +188,14 @@ impl Engine {
             .db
             .begin_sql_write(shared, deadline, cancel, &self.stopped)
         {
-            Ok(Some(tx)) => Ok(tx),
+            Ok(Some(tx)) => {
+                let charge = logical
+                    .budget
+                    .reserve(crate::rocks::sql_writes::BudgetKind::Workspace, 0)
+                    .map_err(storage)?;
+                tx.attach_workspace_charge(charge);
+                Ok(tx)
+            }
             Ok(None) => Err(Error::new(
                 1205,
                 "HY000",
@@ -211,9 +219,9 @@ impl Engine {
             engine: self.clone(),
             shared,
             may_publish: false,
-            _logical: logical,
+            logical,
         };
-        let tx = self.open_write_transaction(shared, cancel, deadline)?;
+        let tx = self.open_write_transaction(&permit.logical, shared, cancel, deadline)?;
         permit.may_publish = true;
         #[cfg(test)]
         TEST_LAST_WRITE_SHARED.with(|value| value.set(Some(shared)));

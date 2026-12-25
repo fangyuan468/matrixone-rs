@@ -1,6 +1,7 @@
 //! Transactional IVFFLAT metadata, entries, construction and candidate search.
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, ReadableTableMetadata, Table, TableDefinition, WriteTransaction};
+use crate::rocks::sql_writes::Charge;
 use crate::storage::View;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
@@ -341,11 +342,6 @@ impl Centroids {
         }
         Ok(())
     }
-
-    fn encode(&self) -> Result<Vec<u8>> {
-        self.validate()?;
-        serde_json::to_vec(self).map_err(storage)
-    }
 }
 
 fn load_centroids(tx: &WriteTransaction, table: &str, index: &Index) -> Result<Option<Centroids>> {
@@ -446,9 +442,10 @@ struct IndexChanges {
     index: Index,
     clear_entries: bool,
     remove_centroids: bool,
-    centroids: Option<Centroids>,
+    centroids: Option<Vec<u8>>,
     remove: BTreeSet<String>,
     insert: BTreeMap<String, Vec<u8>>,
+    _backfill: Option<Charge>,
 }
 
 impl IndexChanges {
@@ -461,6 +458,7 @@ impl IndexChanges {
             centroids: None,
             remove: BTreeSet::new(),
             insert: BTreeMap::new(),
+            _backfill: None,
         }
     }
 }
@@ -503,7 +501,7 @@ pub(crate) fn apply(tx: &WriteTransaction, changes: Option<&Changes>) -> Result<
             centroids
                 .insert(
                     centroid_key(&change.table, &change.index)?.as_str(),
-                    value.encode()?.as_slice(),
+                    value.as_slice(),
                 )
                 .map_err(storage)?;
         }
@@ -620,6 +618,9 @@ pub(crate) fn prepare_backfill(
     {
         return Err(storage("unexpected existing IVFFLAT entries"));
     }
+    let mut writes = tx.workspace_charge().map_err(storage)?;
+    let mut inputs = writes.reserve(0).map_err(storage)?;
+    let mut sampling = writes.reserve(0).map_err(storage)?;
     let mut rows = Vec::new();
     let mut samples = Vec::new();
     let mut bytes = 0usize;
@@ -636,28 +637,72 @@ pub(crate) fn prepare_backfill(
                     "IVFFLAT backfill exceeds local-alpha budget",
                 ));
             }
+            inputs
+                .grow(key.capacity() + values.capacity() * size_of::<f64>())
+                .map_err(storage)?;
             if samples.len() < sample_limit {
+                let needed = samples.len() + 1;
+                sampling
+                    .reserve_vec(&mut samples, needed)
+                    .map_err(storage)?;
+                sampling
+                    .grow(size_of_val(values.as_slice()))
+                    .map_err(storage)?;
                 samples.push(values.clone());
             }
+            let needed = rows.len() + 1;
+            inputs.reserve_vec(&mut rows, needed).map_err(storage)?;
             rows.push((key, values));
         }
         Ok(true)
     })?;
     let metric = Metric::new(&index.op_type)?;
+    writes
+        .grow(size_of::<IndexChanges>() + table_key.len())
+        .map_err(storage)?;
     let mut change = IndexChanges::new(&table_key, index);
     change.clear_entries = true;
-    if samples.len() >= index.lists as usize {
-        let (wide, values) = train(&samples, index.lists as usize, metric, wide, cancel)?;
-        change.centroids = Some(Centroids { wide, values });
-    }
+    let mut centers = writes.reserve(0).map_err(storage)?;
+    let centroids = if samples.len() >= index.lists as usize {
+        let (wide, values) = train(
+            &samples,
+            index.lists as usize,
+            metric,
+            wide,
+            cancel,
+            &mut centers,
+        )?;
+        Some(Centroids { wide, values })
+    } else {
+        None
+    };
+    drop((samples, sampling));
     for (key, values) in rows {
         check_cancel(cancel)?;
-        let centroid = nearest(change.centroids.as_ref(), &values, metric, cancel)?;
-        change.insert.insert(
-            entry_key(&table_key, index, &key)?,
-            encode_entry(centroid, &values, wide),
-        );
+        let centroid = nearest(centroids.as_ref(), &values, metric, cancel)?;
+        let location = entry_key(&table_key, index, &key)?;
+        // The map key is also the location key. Allow 128 bytes per tree
+        // entry as in SqlWrites, plus the list key ("/" + 16 hex digits)
+        // and the u64 location that apply writes alongside the encoded entry.
+        let encoded = 8 + values.len() * if wide { 8 } else { 4 };
+        writes
+            .grow(128 + location.capacity() + location.len() + 17 + size_of::<u64>() + encoded)
+            .map_err(storage)?;
+        change
+            .insert
+            .insert(location, encode_entry(centroid, &values, wide));
+        let freed = key.capacity() + values.capacity() * size_of::<f64>();
+        drop((key, values));
+        inputs.release(freed);
+        #[cfg(test)]
+        record_work("entry", cancel);
     }
+    drop(inputs);
+    if let Some(value) = centroids {
+        value.validate()?;
+        change.centroids = Some(writes.encode_json(&value, 128)?);
+    }
+    change._backfill = Some(writes);
     check_cancel(cancel)?;
     Ok(Changes {
         indexes: vec![change],
@@ -803,6 +848,7 @@ fn train(
     metric: Metric,
     wide: bool,
     cancel: &AtomicBool,
+    centers: &mut Charge,
 ) -> Result<(bool, Vec<Vec<f64>>)> {
     if samples.is_empty() {
         return Ok((wide, Vec::new()));
@@ -817,6 +863,12 @@ fn train(
             ),
         ));
     }
+    // The schema fixes d <= 4096 and backfill caps n and k at 100000.
+    // Both source widths train on f64. The copy path needs no scratch.
+    let dimensions = samples[0].len();
+    centers
+        .grow(lists * (size_of::<Vec<f64>>() + dimensions * size_of::<f64>()))
+        .map_err(storage)?;
     if samples.len() == lists {
         let mut copies = Vec::with_capacity(lists);
         for (position, sample) in samples.iter().enumerate() {
@@ -831,6 +883,9 @@ fn train(
     let mut random = GoPcg::new();
     let mut centroids = Vec::with_capacity(lists);
     centroids.push(samples[random.int_n(samples.len())].clone());
+    let distances_charge = centers
+        .reserve(samples.len() * size_of::<f64>())
+        .map_err(storage)?;
     let mut distances = vec![f64::MAX; samples.len()];
     for position in 1..lists {
         check_cancel(cancel)?;
@@ -857,6 +912,15 @@ fn train(
         }
         centroids.push(samples[selected].clone());
     }
+    drop((distances, distances_charge));
+    // Only one iteration's counts and both sum matrices are live at once.
+    let per_list = size_of::<usize>()
+        + size_of::<Vec<f32>>()
+        + size_of::<Vec<f64>>()
+        + dimensions * (size_of::<f32>() + size_of::<f64>());
+    let _iteration = centers
+        .reserve(samples.len() * size_of::<usize>() + lists * per_list)
+        .map_err(storage)?;
     let mut assignments = vec![usize::MAX; samples.len()];
     for _ in 0..20 {
         check_cancel(cancel)?;
@@ -1746,7 +1810,10 @@ pub(crate) fn interrupt_after_first(phase: &'static str) {
 
 #[cfg(test)]
 pub(crate) fn finish_interrupt(phase: &'static str) {
-    assert_eq!(CANCEL_WORK.replace(("", 0)), (phase, 64));
+    assert_eq!(
+        CANCEL_WORK.replace(("", 0)),
+        (phase, if phase == "entry" { 1 } else { 64 })
+    );
 }
 
 #[cfg(test)]
@@ -1763,6 +1830,11 @@ fn record_work(phase: &'static str, cancel: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn workspace() -> Charge {
+        crate::rocks::sql_writes::SqlWrites::default()
+            .charge(0)
+            .unwrap()
+    }
 
     #[test]
     fn candidate_decode_work_is_limited_to_selected_lists() {
@@ -1858,6 +1930,38 @@ mod tests {
     }
 
     #[test]
+    fn training_reserves_both_sum_widths_and_releases_scratch() {
+        use crate::rocks::sql_writes::{BudgetKind::Workspace, InstanceBudget, TxnBudget};
+        let samples = vec![vec![1.; 8]; 16];
+        let centers = 4 * (size_of::<Vec<f64>>() + 8 * size_of::<f64>());
+        let scratch = (16 + 4) * size_of::<usize>()
+            + 4 * (size_of::<Vec<f64>>() + size_of::<Vec<f32>>() + 8 * (4 + 8));
+        for limit in [centers + scratch - 1, centers + scratch] {
+            let instance = std::sync::Arc::new(InstanceBudget::default());
+            let budget = TxnBudget::new(instance.clone(), limit);
+            let mut charge = budget.reserve(Workspace, 0).unwrap();
+            let result = train(
+                &samples,
+                4,
+                Metric::L2,
+                false,
+                &AtomicBool::new(false),
+                &mut charge,
+            );
+            if limit < centers + scratch {
+                let e = result.unwrap_err();
+                assert_eq!((e.code, e.state, e.fatal), (1037, "HY001", false));
+            } else {
+                assert_eq!(result.unwrap().1.len(), 4);
+                assert_eq!(charge.workspace_usage(), (centers, limit));
+            }
+            drop(charge);
+            assert_eq!(budget.used_kind(Workspace), 0);
+            assert_eq!(instance.used(Workspace), 0);
+        }
+    }
+
+    #[test]
     fn nonempty_training_separates_dense_clusters() {
         let samples = vec![
             vec![0.0, 0.0],
@@ -1865,8 +1969,15 @@ mod tests {
             vec![10.0, 10.0],
             vec![10.1, 10.0],
         ];
-        let (_, centroids) =
-            train(&samples, 2, Metric::L2, false, &AtomicBool::new(false)).unwrap();
+        let (_, centroids) = train(
+            &samples,
+            2,
+            Metric::L2,
+            false,
+            &AtomicBool::new(false),
+            &mut workspace(),
+        )
+        .unwrap();
         assert_eq!(centroids.len(), 2);
         assert!(centroids.iter().any(|c| c[0] < 1.0));
         assert!(centroids.iter().any(|c| c[0] > 9.0));
@@ -1886,7 +1997,15 @@ mod tests {
                 nearest(Some(&centers), &[129.], Metric::L2, &cancel).unwrap_err()
             } else {
                 let lists = if phase == "copy" { samples.len() } else { 129 };
-                train(&samples, lists, Metric::L2, false, &cancel).unwrap_err()
+                train(
+                    &samples,
+                    lists,
+                    Metric::L2,
+                    false,
+                    &cancel,
+                    &mut workspace(),
+                )
+                .unwrap_err()
             };
             assert_eq!(
                 (error.code, error.state, error.message.as_str()),
@@ -1901,7 +2020,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let samples: Vec<_> = (0..256).map(|i| vec![100. * (i % 4) as f64]).collect();
         for wide in [false, true] {
-            let (_, values) = train(&samples, 4, Metric::L2, wide, &cancel).unwrap();
+            let (_, values) =
+                train(&samples, 4, Metric::L2, wide, &cancel, &mut workspace()).unwrap();
             assert_eq!(values, [vec![300.], vec![0.], vec![100.], vec![200.]]);
             let centers = Centroids { wide, values };
             for (i, sample) in samples.iter().enumerate() {
@@ -1912,9 +2032,16 @@ mod tests {
                 );
             }
             assert_eq!(
-                train(&samples, samples.len(), Metric::L2, wide, &cancel)
-                    .unwrap()
-                    .1,
+                train(
+                    &samples,
+                    samples.len(),
+                    Metric::L2,
+                    wide,
+                    &cancel,
+                    &mut workspace()
+                )
+                .unwrap()
+                .1,
                 samples
             );
         }

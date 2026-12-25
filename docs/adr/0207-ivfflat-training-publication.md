@@ -162,3 +162,30 @@ Linux arm64 Docker，Rust 1.97.1、Go 1.25.7，release 关闭 LTO、16 个 codeg
 VECF32 和 VECF64 各验证单样本、4 行复制和 256 行四簇，普通查询、SQL PREPARE 后 EXECUTE 和二进制预处理的距离查询结果及字段一致。100001 行或超过 16 MiB 仍报 1037/HY001。未改变 MO 匹配统计。
 
 本地证据在 `target/d11b-ivfflat-cancel/`。用 Python 3.11+ 运行 `python3 target/d11b-ivfflat-cancel/verify.py` 复核。before、after 下的 bench.jsonl 保存全部样本和哈希，cancel*.timing、*.pc、*.jsonl、*.kv 和 *.physical 保存时刻、采样、协议记录与物理导出。两份反汇编和 native-*.out 可核对地址与内核响应。
+
+## D-11c　显式回填的事务工作区
+
+沿用服务事务的 Workspace。写许可从逻辑锁持有者取得同一 TxnBudget，原生事务接收零字节 Charge，暂存事务提升后由同预算的回放 reservation 接替。锁仍单独计费。参考 DuckDB 的 [ReserveMemory 与 FreeReservedMemory](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/standard_buffer_manager.cpp)，这里没有驱逐或溢写，超限沿用 1037/HY001。建索引和 clone_column_data 共用 prepare_backfill，普通 DML 和 reshape 不训练。原生写入不经过 SqlWrites 的 overlay，不能把暂存 INSERT 的 selected_charge 当作 DDL 计费。
+
+### 计费和释放边界
+
+- MAX_SCAN 仍按行键长度和原宽向量累计 16 MiB，最多 100000 个非 NULL 向量。事务 32 MiB 和实例 128 MiB 是同时存活的工作区上限，与这两个输入条件分别生效。工作区可能先耗尽。
+- rows 与 samples 的外层按 reserve_vec 计新旧容量重叠，内层计键容量和两份 f64 数组。固定维度 d，样本数 n，簇数 k。质心计 k 个 Vec 及 8kd 字节。等量复制不收迭代费。初始化的 8n 字节 distances 在 assignments 前释放。分配与计数为 n+k 个 usize，双累加矩阵为 2k 个 Vec 和 12kd 字节，只收同时存活的一轮。
+- 训练后释放样本，逐行编码后释放行键和展开向量。写集计 IndexChanges 槽、表名、定位键容量、列表键长度、u64 定位值和 8 字节簇号加 4d 或 8d 字节编码。映射每项沿用 SqlWrites 的 128 字节估值。质心 JSON 和 INSERT 行共用按容量增长的编码器，编码完成后释放浮点质心。Changes 持有其余预约至 apply 结束，失败或取消也由 Drop 归还。暂存行和回放的独立预约仍按原生命周期处理。
+- 未精算树节点、分配器取整、索引元数据克隆、扫描解码和格式化瞬时副本、目录序列化、原生事务及 RocksDB 内部缓存。普通 DML 与 reshape 复用质心，临时映射仍未完整计费。没有新增持久化、自动重训、在线重建、并行写入或 HNSW。
+
+### 验证
+
+以 35aad72b 为基线。Linux arm64，Rust 1.97.1、Go 1.25.7，release 关闭 LTO，16 个 codegen units。工作区从独立内核测试读取，客户端计时使用无观测代码的服务。服务端 REPEATABLE READ，数据种子 11。工作树下的 `target/d11c-ivfflat-budget/` 保留 SQL、环境、各命令输出、退出码及物理导出。
+
+- 256 行四簇只剩 8192 字节时，基线继续成功且增量峰值为零，修后两种列宽均报非致命 1037/HY001。按实测峰值少一字节重试也失败，原会话可查询及写入。检查回滚、重启、目录和三表。相同键的 F64 比 F32 多 1024 字节。130 行 129 簇在分配阶段峰值 39485 字节，留 39484 字节失败。
+- 初始化、分配、等量复制、最近质心扫描和写完第一条内存 entry 后取消均报 1317/70100。apply 前、条目写完及目录写完注入故障，按既有致命错误语义结束。检查原事务和实例工作区及锁释放，再重开核对。显式事务成功后仍持锁至提交或回滚。
+- 并发测试使用 READ COMMITTED。以不受竞争的建索引峰值作为实例上限。等待 INSERT 的会话保留 63 字节保存点，建索引报 1037，释放后单独重试成功。1394 字节下 INSERT 单跑也失败，75981 字节下 INSERT 单跑和等待结束后均成功。未绕过独占写许可。
+
+### 正确性和开销
+
+客户端对照用 release 二进制 `e4ce1a30` 和 `92a04927`。两种宽度均覆盖空表建索引后写入、NULL、单样本、四行直接复制、256 行四簇和采样边界。普通查询、SQL PREPARE 后 EXECUTE、二进制预处理的距离查询核对行与字段。41 对 SQL 记录和独立 RocksDB 导出一致。独立建库比较只去掉目录创建时间，同库重开比较完整字节。
+
+12000 行、64 维 F32、LISTS=1024，修前后质心、entries、locations 与查询结果哈希一致。修前回填的工作区峰值增量为零，修后为 15244639 字节，返回后实际使用归零。各预热 3 次再取 10 次，耗时中位数从 4161.83 ms 变为 4212.19 ms（+1.21%），服务进程 CPU 时间中位数从 4.290 s 变为 4.335 s（+1.05%）。新增容量检查和原子记账，整条 CREATE 的 CPU 差值还包括训练、编码、提交和运行噪声，不能单独归因于计费。原始样本见 `cleanbase/bench.jsonl` 和 `after/bench.jsonl`。首轮 before 与编译重叠，只用来核对正确性。
+
+**错误先后有变化。** 4100 行 1024 维 F32 在扫描完成前，两份展开数组就可能耗尽事务工作区。原脚本 `limits1` 检查旧消息失败（退出 1），实际仍为 1037/HY001，消息由 `IVFFLAT backfill exceeds local-alpha budget` 变为 `SQL transaction workspace limit exceeded`。未修改原断言。独立复验同一数据，失败后原会话读写正常，回滚重开有 4100 行，目录和三表无半成品。另用 12000 个 800 字符主键、单维 F32，修前后都触发原 16 MiB 扫描错误。10 万行单维 F32 建索引后回滚成功，加一行仍触发原行数限制。并发替换、旧 RR 读取与重启记录见 `extra/`。

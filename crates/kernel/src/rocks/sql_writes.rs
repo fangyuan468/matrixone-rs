@@ -140,6 +140,50 @@ impl TxnBudget {
     }
 }
 impl Charge {
+    pub(crate) fn encode_json(
+        &mut self,
+        value: &impl serde::Serialize,
+        initial: usize,
+    ) -> crate::types::Result<Vec<u8>> {
+        use crate::types::storage;
+        struct Output<'a> {
+            bytes: Vec<u8>,
+            capacity: &'a mut Charge,
+            failure: Option<std::io::Error>,
+        }
+        impl std::io::Write for Output<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let needed = self.bytes.len().saturating_add(buf.len());
+                if let Err(error) = self.capacity.reserve_vec(&mut self.bytes, needed) {
+                    self.failure = Some(error);
+                    return Err(std::io::Error::other("JSON output allocation failed"));
+                }
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut output = Output {
+            bytes: Vec::new(),
+            capacity: self,
+            failure: None,
+        };
+        output
+            .capacity
+            .reserve_vec(&mut output.bytes, initial)
+            .map_err(storage)?;
+        let result = serde_json::to_writer(&mut output, value);
+        if let Some(error) = output.failure {
+            return Err(storage(error));
+        }
+        result.map_err(storage)?;
+        Ok(output.bytes)
+    }
+
     pub(crate) fn reserve(&self, bytes: usize) -> io::Result<Self> {
         self.budget.reserve(self.kind, bytes)
     }

@@ -613,45 +613,10 @@ pub(super) fn hash_set_workspace<T>(rows: usize) -> usize {
 }
 
 pub(super) fn encode_insert_row(row: &Row, charge: &mut Charge) -> Result<Vec<u8>> {
-    struct Output<'a> {
-        bytes: Vec<u8>,
-        capacity: &'a mut Charge,
-        failure: Option<std::io::Error>,
-    }
-    impl std::io::Write for Output<'_> {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            let needed = self.bytes.len().saturating_add(buf.len());
-            if let Err(error) = self.capacity.reserve_vec(&mut self.bytes, needed) {
-                self.failure = Some(error);
-                return Err(std::io::Error::other("INSERT row output allocation failed"));
-            }
-            self.bytes.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut output = Output {
-        bytes: Vec::new(),
-        capacity: charge,
-        failure: None,
-    };
     // Most rows need only their unescaped payload and type tags. The writer
     // reserves any additional capacity before emitting escaped or binary data.
     let initial = row.len() * 32 + row.iter().map(row_cell_payload).sum::<usize>();
-    output
-        .capacity
-        .reserve_vec(&mut output.bytes, initial)
-        .map_err(storage)?;
-    let result = serde_json::to_writer(&mut output, row);
-    if let Some(error) = output.failure {
-        return Err(storage(error));
-    }
-    result.map_err(storage)?;
-    Ok(output.bytes)
+    charge.encode_json(row, initial)
 }
 
 // A composite key uses a 9-byte type/length header, a binary encoding

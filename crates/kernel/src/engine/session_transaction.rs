@@ -561,7 +561,7 @@ impl Session {
         };
         // Keep the permit declared before the transaction so failure drops the
         // native transaction before admitting another writer.
-        let (permit, tx) = if self.permit.is_some() {
+        let (permit, tx) = if let Some(held) = &self.permit {
             // A preceding locking read already owns this transaction's permit.
             let deadline = self
                 .statement_deadline
@@ -569,7 +569,7 @@ impl Session {
             (
                 None,
                 self.engine
-                    .open_write_transaction(false, &self.cancel, deadline)?,
+                    .open_write_transaction(&held.logical, false, &self.cancel, deadline)?,
             )
         } else {
             let (tx, permit) = if let Some(logical) = &self.logical {

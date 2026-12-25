@@ -915,7 +915,7 @@ impl Database {
             new_column_tables: RefCell::new(BTreeMap::new()),
             column_snapshot,
             statement_snapshot: None,
-            replay_charge: RefCell::new(None),
+            workspace_charge: RefCell::new(None),
             #[cfg(test)]
             history_test_clock: None,
             #[cfg(test)]
@@ -1171,7 +1171,7 @@ pub(crate) struct WriteTransaction {
     sql_savepoints: RefCell<Vec<SqlSavepoint>>,
     new_column_tables: RefCell<BTreeMap<(u64, u64), PrivateTableState>>,
     column_snapshot: ReadTransaction,
-    replay_charge: RefCell<Option<sql_writes::Charge>>,
+    workspace_charge: RefCell<Option<sql_writes::Charge>>,
     lease: WriterLease,
 }
 
@@ -2707,8 +2707,18 @@ impl WriteTransaction {
         Ok(true)
     }
 
-    pub(crate) fn attach_replay_charge(&self, charge: sql_writes::Charge) {
-        *self.replay_charge.borrow_mut() = Some(charge);
+    // Admission installs a zero-byte handle. Promotion replaces it with the
+    // replay reservation from the same transaction budget.
+    pub(crate) fn workspace_charge(&self) -> Result<sql_writes::Charge> {
+        self.workspace_charge
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing SQL workspace budget"))?
+            .reserve(0)
+    }
+
+    pub(crate) fn attach_workspace_charge(&self, charge: sql_writes::Charge) {
+        *self.workspace_charge.borrow_mut() = Some(charge);
     }
 
     // Hold the same gate for publication preparation and the durable commit.

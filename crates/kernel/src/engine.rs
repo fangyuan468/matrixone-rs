@@ -191,7 +191,7 @@ struct Permit {
     engine: Arc<Engine>,
     shared: bool,
     may_publish: bool,
-    _logical: Arc<row_locks::Transaction>,
+    logical: Arc<row_locks::Transaction>,
 }
 
 impl Drop for Permit {
@@ -530,7 +530,7 @@ impl StagedWriteTxn {
                 }
             }
         }
-        tx.attach_replay_charge(replay_charge);
+        tx.attach_workspace_charge(replay_charge);
         Ok(())
     }
 }
