@@ -42,10 +42,13 @@ class ReleaseEvidence(unittest.TestCase):
                 validate(row | change, self.expected)
 
     def test_join_input_lanes_cannot_prove_build(self):
-        row = self.row | dict(case="join", label="join", lanes=0,
+        row = self.row | dict(case="join", label="join", lanes=8, join_tasks=7, scan_lanes=0,
                               hooks=[1, 0, 0], filter=[1, 2])
         validate(row, self.expected)
-        for change in (dict(lanes=8), dict(hooks=[0, 0, 0]), dict(filter=[0, 0])):
+        for change in (dict(lanes=0), dict(join_tasks=0, scan_lanes=8), dict(join_tasks=6),
+                       dict(scan_lanes=2), dict(effective=4, lanes=4, join_tasks=3),
+                       dict(result_sha256="bad"), dict(active=1), dict(spill=1),
+                       dict(hooks=[0, 0, 0]), dict(filter=[0, 0])):
             with self.assertRaises(ValueError):
                 validate(row | change, self.expected)
 

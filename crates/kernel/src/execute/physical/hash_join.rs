@@ -109,12 +109,24 @@ fn encode_join_partition_record(keys: &[u8], payload: &[u8], out: &mut Vec<u8>) 
 }
 
 impl HashJoinOp {
+    fn finish_memory(
+        table: &mut CompactHashTable<'_>,
+        exec: &ExecContext<'_, '_, '_>,
+    ) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("finish_build");
+        let mut coord = exec.coordinator.try_borrow_mut().ok();
+        table.finish_build(exec.cancel, coord.as_mut().map(|c| &mut ***c))
+    }
+
     fn publish_targets(
         targets: &[Option<RuntimeTarget>],
         builders: Vec<RuntimeFilterBuilder>,
         rf_table: &RuntimeFilterTable,
         stats: &ExecutionStats,
     ) {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("runtime_filter");
         #[cfg(test)]
         if crate::exec_guard::runtime_filter_disabled() {
             return;
@@ -140,6 +152,8 @@ impl HashJoinOp {
         builders: &mut [RuntimeFilterBuilder],
         cancel: &AtomicBool,
     ) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("runtime_filter");
         let n = self.layout.key_count().min(8);
         for row in 0..chunk.selected().len() {
             check_cancel(cancel)?;
@@ -292,6 +306,8 @@ impl HashJoinOp {
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<usize> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("spill");
         let count = probe_chunk.selected().len();
         let cols = self.probe_schema.fields.len();
         let mut spilled = 0usize;
@@ -383,6 +399,8 @@ impl HashJoinOp {
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("probe");
         if self.join_type.is_semi_or_anti() && self.residual.is_none() {
             let mut key_buf = Vec::new();
             let want = self.join_type == JoinType::Semi;
@@ -620,7 +638,7 @@ impl HashJoinOp {
         if probe_spiller.is_none()
             && let Some(mut table) = table
         {
-            table.finish()?;
+            Self::finish_memory(&mut table, exec)?;
             let mut build_matched = if self.join_type.emits_unmatched_build() {
                 vec![false; table.rows()]
             } else {
@@ -785,6 +803,8 @@ impl HashJoinOp {
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("build");
         let count = chunk.selected().len();
         if let Some(spiller) = build_spiller {
             let helper = CompactHashTable::new(
@@ -1129,7 +1149,7 @@ impl HashJoinOp {
         }
 
         if let Some(mut table) = table {
-            table.finish()?;
+            Self::finish_memory(&mut table, exec)?;
             let mut build_matched = if self.join_type.emits_unmatched_build() {
                 vec![false; table.rows()]
             } else {
@@ -1288,6 +1308,13 @@ impl HashJoinOp {
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        let _phase = crate::c08_multilane_audit_tests::phases::enter("spill");
+        #[cfg(test)]
+        if crate::c08_multilane_audit_tests::CANCEL_SPILL.replace(false) {
+            assert!(crate::execute::spill_used_bytes() > 0);
+            exec.cancel.store(true, AtomicOrdering::Release);
+        }
         let mut table = Some(CompactHashTable::new(
             &self.layout,
             &self.build_projected,
@@ -1451,7 +1478,7 @@ impl HashJoinOp {
         if table.rows() == 0 && self.join_type.drops_empty_build() {
             return Ok(());
         }
-        table.finish()?;
+        table.finish_build(exec.cancel, None)?;
         let mut build_matched = if self.join_type.emits_unmatched_build() {
             vec![false; table.rows()]
         } else {
@@ -1532,6 +1559,8 @@ pub(in crate::execute) fn filter_join_chunk(
     exec: &ExecContext<'_, '_, '_>,
     sink: &mut dyn FnMut(DataChunk) -> Result<()>,
 ) -> Result<()> {
+    #[cfg(all(test, target_os = "linux"))]
+    let _phase = crate::c08_multilane_audit_tests::phases::enter("join_merge");
     if let Some(residual) = residual {
         let selected = residual.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
         if selected.len() == 0 {

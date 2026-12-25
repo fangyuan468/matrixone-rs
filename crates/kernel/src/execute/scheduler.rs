@@ -201,6 +201,7 @@ impl CpuPool {
     ) -> Result<T> {
         check_cancel(cancel)?;
         produce(&mut Coordinator {
+            nested: true,
             pool: self,
             cancel,
             stop: None,
@@ -216,6 +217,7 @@ impl CpuPool {
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
         let mut coordinator = Coordinator {
+            nested: false,
             pool: self,
             cancel,
             stop: None,
@@ -250,6 +252,8 @@ impl Drop for CpuPermit<'_> {
 }
 
 pub(super) struct Coordinator<'a> {
+    // Nested plans borrow the caller's CPU and must never acquire another permit.
+    nested: bool,
     pool: &'a CpuPool,
     cancel: &'a AtomicBool,
     stop: Option<&'a AtomicBool>,
@@ -269,7 +273,11 @@ struct WorkerLane<I, O> {
     results: Receiver<Result<O>>,
 }
 
-impl Coordinator<'_> {
+impl<'a> Coordinator<'a> {
+    pub(super) fn parallel_pool(&self) -> Option<&'a CpuPool> {
+        (!self.nested && self.stop.is_none() && self.pool.has_idle_worker()).then_some(self.pool)
+    }
+
     pub(super) fn with_worker<I: Send, O: Send, T>(
         &mut self,
         run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
@@ -308,6 +316,7 @@ impl Coordinator<'_> {
                                             run(
                                                 input,
                                                 &mut Coordinator {
+                                                    nested: false,
                                                     pool,
                                                     cancel,
                                                     stop: Some(stop.as_ref()),
@@ -779,6 +788,7 @@ mod tests {
         let after_work = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let after_work_ref = Arc::clone(&after_work);
         let mut coordinator = Coordinator {
+            nested: false,
             pool: &pool,
             cancel: &cancel,
             stop: None,
@@ -978,6 +988,7 @@ mod tests {
         let (failed_tx, failed_rx) = std::sync::mpsc::channel();
         let lanes_ready = Arc::new(Barrier::new(2));
         let mut coordinator = Coordinator {
+            nested: false,
             pool: &pool,
             cancel: &cancel,
             stop: None,
@@ -1187,6 +1198,7 @@ mod tests {
                     fatal_error: Arc::new(Mutex::new(None)),
                 };
                 let mut coordinator = Coordinator {
+                    nested: false,
                     pool: &pool,
                     cancel: &cancel,
                     stop: None,

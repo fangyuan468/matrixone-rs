@@ -172,6 +172,19 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		execute(t, "SELECT * FROM result_target", []string{"id"}, [][]any{{2}})
 		prepared(t, derived, "p", []string{"id"}, [][]any{{2}})
 	})
+	t.Run("hash join duplicate keys", func(t *testing.T) {
+		setup(t,
+			"CREATE TABLE hj_probe(k INT, v INT)",
+			"CREATE TABLE hj_build(k INT, v INT)",
+			"INSERT INTO hj_probe SELECT result%10000,result FROM generate_series(1,22000) g",
+			"INSERT INTO hj_build SELECT result%10000,result FROM generate_series(1,20000) g",
+		)
+		q := "SELECT p.v AS pv,b.v AS bv FROM hj_probe p JOIN hj_build b ON p.k=b.k ORDER BY p.v,b.v LIMIT 4"
+		cols := []string{"pv", "bv"}
+		want := [][]any{{1, 1}, {1, 10001}, {2, 2}, {2, 10002}}
+		execute(t, q, cols, want)
+		prepared(t, q, "join_fifo", cols, want)
+	})
 	t.Run("view correlation", func(t *testing.T) {
 		setup(t,
 			"CREATE TABLE t(k INT PRIMARY KEY,v INT)", "INSERT INTO t VALUES (1,5),(2,6),(3,NULL),(4,6)",

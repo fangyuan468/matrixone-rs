@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-25 — C-08.2e 内存 Hash Join 按桶并行收尾
+
+- 复用 scoped worker 恢复大表桶链顺序，保持原预算和错误处理。探测、过滤器、输出和 spill 仍串行。六种 Join、失败清理、真实客户端三入口和 `make check-docker` 复验通过。
+- [同输入 Release 记录](docs/adr/0204-multicore-morsel-scheduler.md) 覆盖 1/2/4 路，未观察到提速。容器仅有 4 个 CPU，8 路未验收。
+
 ### 2026-12-25 — D-11c IVFFlat 回填预算
 
 - 训练数组、行键、向量副本、质心编码及回填条目共用事务工作区。预算不足可早于扫描上限返回 1037/HY001。Linux Docker 验证两种列宽、取消、并发等待、回滚、故障和重启。树节点为估值，未覆盖所有存储分配。范围与样本见 [ADR 0207](docs/adr/0207-ivfflat-training-publication.md)。

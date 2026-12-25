@@ -380,7 +380,12 @@ def validate(d, expected, phases=False):
           d["process_ns"] - d["startup_ns"] - d["open_ns"], d)
     scan = c == "scan" or c in SORT_CASES
     # As in assert_scan_workers, an admitted lane may find the cursor exhausted.
-    check(2 <= d["lanes"] <= w if scan and w > 1 else d["lanes"] == 0, d)
+    if c.startswith("join"):
+        tasks = w - 1 if c == "join" else 0
+        check(d.get("join_tasks") == tasks and d.get("scan_lanes") == 0, d)
+        check(d["lanes"] == (w if tasks else 0), d)
+    else:
+        check(2 <= d["lanes"] <= w if scan and w > 1 else d["lanes"] == 0, d)
     check(0 < d["peak_permits"] <= w, d)
     check((d["partitions"] > 0) == (d["bytes"] > 0) == c.endswith("_disk")
           and d["sorted_disk"] == (c == "sort_disk"), d)

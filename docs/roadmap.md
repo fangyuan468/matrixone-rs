@@ -4,7 +4,7 @@
 
 **A-4 已合入。** A-04 查询执行路径审计通过，库内旧快照目录和 PITR 策略兼容待清理。B-05 已交合成并发基线，B-06 已完成等待归因和持久 ID 号段验证。
 
-**C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。当前生产路径中，冷块扫描和 ORDER BY 输入扫描可以命中 worker lane，Hash Join 主体、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。C-08 没有同输入修前修后基线，因此不宣称性能收益。
+**C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。冷块扫描和 ORDER BY 输入扫描可命中 worker。C-08.2e 已将大表内存 Hash Join 的建表链反转接入共享调度器。插入、探测、过滤器、输出、spill、ORDER BY 主体和关联子查询主体仍由 producer 执行。[同输入对照](adr/0204-multicore-morsel-scheduler.md) 已验证 1/2/4 路，未测到提速，8 路受容器 CPU 数限制待验。
 
 **C-09.0、C-09.1a、C-09.1b-1、C-09.1b-2 和 C-09.2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，C-09.2 复用同一生命周期接入已用 JSON Prepare 注册的 typed prepared SELECT，覆盖多帧 fetch、Reply 状态恢复、取消、NULL、错误 envelope、格式隔离和无副作用 guard。C-09.1b-2 的最终性能 benchmark 只运行一次，最终报告以源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 为起点，所有性能数字统一来自同一 JSON，后续 Go 窄测没有覆盖该 JSON。7 个场景逐字段 hash 一致。p95/p99 只有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。告警实际出现在 benchmark stdout 第 5 行，数据不能外推到后台列维护持续运行环境。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 保持不变。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。C-09.3c 接入 plain 和 prepared 的 1–4096 维 VECF32/VECF64。每批单列 payload 上限 4 MiB，定长和变长列均适用。动态维度、vector_normalized、vector_metric、BLOB、CHAR、FLOAT(M,D)、DOUBLE(M,D)、其他未列出的 Cell 类型及 ERROR typed frame 仍未接入。C-09.2 与 C-09.3 没有性能收益结论。
 

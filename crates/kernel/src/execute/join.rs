@@ -1,7 +1,7 @@
 //! Staged, in-memory fixed-width inner join.
 use std::hash::{BuildHasher, Hasher};
 use std::mem::size_of;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::Flow;
 use crate::batch::{
@@ -376,7 +376,7 @@ struct Buffer<T> {
     data: Box<[T]>,
     ticket: Reservation,
 }
-impl<T: Copy + Default> Buffer<T> {
+impl<T: Clone + Default> Buffer<T> {
     fn empty(budget: &Budget) -> Result<Self> {
         Ok(Self {
             data: Box::new([]),
@@ -409,19 +409,31 @@ impl<T: Copy + Default> Buffer<T> {
             .ok_or_else(|| Error::resource("join peak overflow"))?;
         let mut data = vec![T::default(); count].into_boxed_slice();
         *peak = (*peak).max(allocated_with_old);
-        data[..self.data.len()].copy_from_slice(&self.data);
+        data[..self.data.len()].clone_from_slice(&self.data);
         self.data = data;
         self.ticket = ticket;
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Entry {
     hash: u64,
-    next: u32,
+    next: AtomicU32,
     // Entries and their payloads are appended in the same order.
     payload_end: u32,
+}
+
+const _: () = assert!(size_of::<Entry>() == 16);
+
+impl Clone for Entry {
+    fn clone(&self) -> Self {
+        Self {
+            hash: self.hash,
+            next: AtomicU32::new(self.next.load(Ordering::Relaxed)),
+            payload_end: self.payload_end,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -664,22 +676,118 @@ impl<'a> CompactHashTable<'a> {
         self.state = BuildState::Building;
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn finish(&mut self) -> Result<()> {
+        self.finish_build(&AtomicBool::new(false), None)
+    }
+
+    pub(super) fn finish_build(
+        &mut self,
+        cancel: &AtomicBool,
+        coordinator: Option<&mut super::scheduler::Coordinator<'_>>,
+    ) -> Result<()> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
-        // Reverse each bucket chain so duplicate build keys probe in FIFO order.
-        let buckets_len = self.buckets.data.len();
-        for bucket in 0..buckets_len {
-            let mut prev = NONE;
-            let mut cur = self.buckets.data[bucket];
-            while cur != NONE {
-                let next = self.entries.data[cur as usize].next;
-                self.entries.data[cur as usize].next = prev;
-                prev = cur;
-                cur = next;
+        self.state = BuildState::Failed;
+        let entries = &self.entries.data;
+        let buckets = &mut self.buckets.data[..];
+        // Every entry belongs to exactly one bucket, even after resizing.
+        // Each range has a single writer. Scope join publishes all links before
+        // Ready, so relaxed accesses suffice even for noncontiguous chains.
+        let reverse = |heads: &mut [u32], stop: Option<&AtomicBool>| {
+            for head in heads {
+                check_cancel(cancel)?;
+                if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    return Err(crate::types::storage("morsel worker stopped"));
+                }
+                let mut prev = NONE;
+                let mut cur = *head;
+                while cur != NONE {
+                    let link = &entries[cur as usize].next;
+                    let next = link.load(Ordering::Relaxed);
+                    link.store(prev, Ordering::Relaxed);
+                    prev = cur;
+                    cur = next;
+                }
+                *head = prev;
             }
-            self.buckets.data[bucket] = prev;
+            Ok(())
+        };
+        if self.rows >= 8192
+            && let Some(coord) = coordinator
+            && let Some(pool) = coord.parallel_pool()
+        {
+            #[cfg(test)]
+            let hook = crate::c08_multilane_audit_tests::JOIN_FAULT.get();
+            // A completed scan may already have released the producer permit.
+            // Pause restores the caller's original ownership in either case.
+            struct Range<'r> {
+                heads: &'r mut [u32],
+                stop: std::sync::Arc<AtomicBool>,
+                #[cfg(test)]
+                submitted: std::time::Instant,
+            }
+            #[cfg(test)]
+            let wait = std::sync::atomic::AtomicU64::new(0);
+            #[cfg(all(test, target_os = "linux"))]
+            let cpu = std::sync::atomic::AtomicU64::new(0);
+            coord.pause(|| {
+                pool.run_ready(
+                    cancel,
+                    true,
+                    |task: Range<'_>| {
+                        #[cfg(test)]
+                        wait.fetch_add(
+                            task.submitted.elapsed().as_nanos() as u64,
+                            Ordering::Relaxed,
+                        );
+                        #[cfg(all(test, target_os = "linux"))]
+                        let start = crate::c08_multilane_audit_tests::phases::cpu_ns();
+                        #[cfg(test)]
+                        if let Some(inject) = hook {
+                            inject(cancel)?;
+                        }
+                        reverse(task.heads, Some(&task.stop))?;
+                        #[cfg(all(test, target_os = "linux"))]
+                        cpu.fetch_add(
+                            crate::c08_multilane_audit_tests::phases::cpu_ns() - start,
+                            Ordering::Relaxed,
+                        );
+                        Ok(())
+                    },
+                    |primary, worker| {
+                        let Some(mut worker) = worker else {
+                            return reverse(buckets, None);
+                        };
+                        let width = buckets.len().div_ceil(worker.capacity() + 1);
+                        let mut ranges = buckets.chunks_mut(width);
+                        let first = ranges.next().expect("nonempty build");
+                        for range in ranges {
+                            worker.submit(
+                                Range {
+                                    heads: range,
+                                    stop: worker.stop_signal(),
+                                    #[cfg(test)]
+                                    submitted: std::time::Instant::now(),
+                                },
+                                cancel,
+                            )?;
+                        }
+                        reverse(first, Some(&worker.stop_signal()))?;
+                        while worker.drain(primary)?.is_some() {
+                            #[cfg(test)]
+                            crate::c08_multilane_audit_tests::JOIN_TASKS
+                                .set(crate::c08_multilane_audit_tests::JOIN_TASKS.get() + 1);
+                        }
+                        Ok(())
+                    },
+                )
+            })?;
+            #[cfg(all(test, target_os = "linux"))]
+            crate::c08_multilane_audit_tests::JOIN_TIMES.set((wait.into_inner(), cpu.into_inner()));
+        } else {
+            reverse(buckets, None)?;
         }
         self.state = BuildState::Ready;
         Ok(())
@@ -737,12 +845,12 @@ impl<'a> CompactHashTable<'a> {
         let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
         while cursor != NONE {
             let index = cursor as usize;
-            let entry = self.entries.data[index];
+            let entry = &self.entries.data[index];
             let (key_start, key_end) = self.key_range(index);
             if entry.hash == hash && &self.keys.data[key_start..key_end] == key_bytes {
                 return Ok(true);
             }
-            cursor = entry.next;
+            cursor = entry.next.load(Ordering::Relaxed);
         }
         Ok(false)
     }
@@ -816,7 +924,7 @@ impl<'a> CompactHashTable<'a> {
             for index in 0..self.rows {
                 check_cancel(cancel)?;
                 let bucket = self.entries.data[index].hash as usize % self.buckets.data.len();
-                self.entries.data[index].next = self.buckets.data[bucket];
+                *self.entries.data[index].next.get_mut() = self.buckets.data[bucket];
                 // Every appended entry was checked against the u32 sentinel.
                 self.buckets.data[bucket] = index as u32;
             }
@@ -833,7 +941,7 @@ impl<'a> CompactHashTable<'a> {
             if chain >= MAX_CHAIN {
                 return Err(Error::resource("join collision or skew limit exceeded"));
             }
-            let entry = self.entries.data[cursor as usize];
+            let entry = &self.entries.data[cursor as usize];
             let (entry_key_start, entry_key_end) = self.key_range(cursor as usize);
             if entry.hash == hash
                 && self.keys.data[entry_key_start..entry_key_end]
@@ -844,7 +952,7 @@ impl<'a> CompactHashTable<'a> {
                     matches += 1;
                 }
             }
-            cursor = entry.next;
+            cursor = entry.next.load(Ordering::Relaxed);
         }
         write_payload_dst(&mut self.payload.data[self.payload_len..payload_end as usize])?;
         if self.fixed_key_width.is_none() {
@@ -852,7 +960,7 @@ impl<'a> CompactHashTable<'a> {
         }
         self.entries.data[self.rows] = Entry {
             hash,
-            next: self.buckets.data[bucket],
+            next: AtomicU32::new(self.buckets.data[bucket]),
             payload_end,
         };
         self.buckets.data[bucket] = index;
@@ -911,7 +1019,7 @@ impl<'a> CompactHashTable<'a> {
         let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
         while cursor != NONE {
             let index = cursor as usize;
-            let entry = self.entries.data[index];
+            let entry = &self.entries.data[index];
             let (key_start, key_end) = self.key_range(index);
             if hash == entry.hash && &self.keys.data[key_start..key_end] == probe_key {
                 matched_any = true;
@@ -934,7 +1042,7 @@ impl<'a> CompactHashTable<'a> {
                 let Flow::Continue = flow;
                 check_cancel(cancel)?;
             }
-            cursor = entry.next;
+            cursor = entry.next.load(Ordering::Relaxed);
         }
         Ok((Flow::Continue, matched_any))
     }
@@ -2087,6 +2195,65 @@ mod tests {
             (SlotId(1), Kind::Int, SlotId(0), Kind::Int),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn hash_join_finish_preserves_every_fifo_chain_without_extra_budget() {
+        use crate::c08_multilane_audit_tests::JOIN_TASKS;
+        let pool = crate::execute::scheduler::CpuPool::shared();
+        let budget = Budget::new(4 * 1024 * 1024);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let cancel = AtomicBool::new(false);
+        for nested in [true, false] {
+            let mut table = CompactHashTable::new(
+                &layout,
+                &[],
+                &budget,
+                ahash::RandomState::with_seeds(1, 2, 3, 4),
+            )
+            .unwrap();
+            for row in 0..16384i128 {
+                table
+                    .insert_raw_row(&(row % 4096).to_le_bytes(), &[], &cancel)
+                    .unwrap();
+            }
+            let used = budget.used();
+            let peak = budget.peak();
+            JOIN_TASKS.set(0);
+            if nested {
+                pool.run_nested(&cancel, |coord| table.finish_build(&cancel, Some(coord)))
+                    .unwrap();
+            } else {
+                pool.run_ready(
+                    &cancel,
+                    false,
+                    |()| Ok(()),
+                    |coord, _| table.finish_build(&cancel, Some(coord)),
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                JOIN_TASKS.get(),
+                if nested { 0 } else { pool.limit() as u64 - 1 }
+            );
+            assert_eq!((budget.used(), budget.peak()), (used, peak));
+            for key in 0..4096i128 {
+                let bytes = key.to_le_bytes();
+                let mut found = Vec::new();
+                table
+                    .visit_matches(table.hash_encoded(&bytes), &bytes, 0, &cancel, |m| {
+                        found.push(m.build_row);
+                        Ok(Flow::Continue)
+                    })
+                    .unwrap();
+                assert_eq!(
+                    found,
+                    [0, 4096, 8192, 12288].map(|base| base + key as usize)
+                );
+            }
+            drop(table);
+            assert_eq!(budget.used(), 0);
+        }
     }
 
     #[test]

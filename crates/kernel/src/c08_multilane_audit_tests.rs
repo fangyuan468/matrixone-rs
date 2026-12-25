@@ -320,6 +320,8 @@ fn measure(
     crate::sort::TEST_SORT_SPILLED.with(|cell| cell.set(false));
     LAST_STATS.set((0, 0, 0, 0));
     LAST_WORKERS_USED.set(0);
+    JOIN_TASKS.set(0);
+    JOIN_TIMES.set((0, 0));
     CpuPool::shared().reset_max_active_for_test();
     reset_stats();
     let parent = Budget::new(512 * 1024 * 1024);
@@ -337,7 +339,10 @@ fn measure(
     let after = (usage(libc::RUSAGE_SELF), usage(libc::RUSAGE_THREAD));
     let stats = snapshot_stats();
     let (spill_partitions, spill_bytes, runtime_filters, rf_pruned_rows) = LAST_STATS.get();
-    let workers = LAST_WORKERS_USED.get();
+    let tasks = JOIN_TASKS.get();
+    let workers = LAST_WORKERS_USED
+        .get()
+        .max(if tasks > 0 { tasks + 1 } else { 0 });
     let cache_after = crate::storage::column_objects::cache_metrics_for_test();
     let wait_after = CpuPool::shared().wait_stats_for_test();
     let cache_delta = (
@@ -392,7 +397,7 @@ fn measure(
         serde_json::json!({
             "wall_ns":elapsed.as_nanos(),"user_us":after.0[0]-before.0[0],"sys_us":after.0[1]-before.0[1],
             "producer_us":after.1[0]+after.1[1]-before.1[0]-before.1[1],"rss_kib":after.0[2],
-            "lanes":workers,"effective":CpuPool::shared().limit(),"peak_permits":CpuPool::shared().max_active_for_test(),
+            "lanes":workers,"join_tasks":tasks,"queue_worker_cpu_ns":JOIN_TIMES.get(),"scan_lanes":LAST_WORKERS_USED.get(),"effective":CpuPool::shared().limit(),"peak_permits":CpuPool::shared().max_active_for_test(),
             "active":CpuPool::shared().active_for_test(),"wait":wait_delta,"cache":cache_delta,
             "budget_peak":parent.peak(),"budget":parent.used(),"spill":spill_used,
             "partitions":spill_partitions,"bytes":spill_bytes,"filter":[runtime_filters,rf_pruned_rows],
@@ -687,11 +692,12 @@ fn c08_multilane_audit_scenarios() {
     assert_eq!(
         LAST_WORKERS_USED.get(),
         0,
-        "Hash Join build/probe and result merge must remain on the producer"
+        "small Hash Join must remain on the producer"
     );
     println!(
         "C08_BOUNDARY label=hash_join_memory input_scan_workers_used=0 hash_join_body=producer_serial build=producer probe=producer runtime_filter=producer result_merge=producer spill=producer"
     );
+    assert_eq!(JOIN_TASKS.get(), 0);
     let join_spilled = measure(
         &mut session,
         "hash_join_forced_spill",
@@ -1738,7 +1744,7 @@ pub(crate) mod phases {
         enter(key)
     }
 
-    fn cpu_ns() -> u64 {
+    pub(crate) fn cpu_ns() -> u64 {
         let mut t = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -1862,4 +1868,218 @@ pub(crate) mod phases {
         assert_eq!(times["reply"][2], 1);
         assert!(enter("reply").is_none());
     }
+}
+
+type JoinFault = fn(&AtomicBool) -> crate::types::Result<()>;
+thread_local! {
+    pub(crate) static JOIN_TIMES: std::cell::Cell<(u64,u64)> = const { std::cell::Cell::new((0,0)) };
+    pub(crate) static CANCEL_SPILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static JOIN_FAULT: std::cell::Cell<Option<JoinFault>> = const { std::cell::Cell::new(None) };
+    pub(crate) static JOIN_TASKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+#[ignore = "requires isolated process for CPU and spill accounting"]
+fn c08_hash_join_matrix() {
+    let path = temp_path("hash-matrix");
+    let root = temp_path("join-spill");
+    std::fs::create_dir(&root).unwrap();
+    let mut engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for stmt in [
+        "CREATE TABLE singleton(id INT)",
+        "INSERT INTO singleton VALUES (1)",
+        "CREATE TABLE p(k INT, v INT)",
+        "CREATE TABLE b(k INT, v INT)",
+    ] {
+        sql(&mut session, stmt);
+    }
+    // Keep the same keys and row counts in the hot layer. Concurrent cold
+    // block delivery can reorder the input before bucket construction.
+    for (table, n, null_every, keys) in [("p", 22000, 41, 11000), ("b", 20000, 37, 10000)] {
+        for start in (1..=n).step_by(1000) {
+            let values = (start..start + 1000)
+                .map(|row| {
+                    if row % null_every == 0 {
+                        format!("(NULL,{row})")
+                    } else {
+                        format!("({},{row})", row % keys)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            sql(
+                &mut session,
+                &format!("INSERT INTO {table} VALUES {values}"),
+            );
+        }
+    }
+    let pool = CpuPool::shared();
+    let clean = || {
+        assert_eq!(pool.active_for_test(), 0);
+        assert_eq!(crate::execute::spill_used_bytes(), 0);
+        assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+        println!("C08_CLEAN permits=0 spill=0 empty=true");
+    };
+    let inner = "SELECT p.v,b.v FROM p JOIN b ON p.k=b.k";
+    let mut cases = vec![
+        ("pairs", inner.to_owned()),
+        ("limit", format!("{inner} LIMIT 7")),
+        ("small", format!("{inner} AND p.v+b.v=2")),
+    ];
+    for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
+        cases.push((
+            kind,
+            format!("SELECT p.v,b.v FROM p {kind} JOIN b ON p.k=b.k AND p.v>b.v ORDER BY p.v,b.v"),
+        ));
+    }
+    // A single outer source selects batch EXISTS. A one-row cross product
+    // preserves cardinality and selects the decorrelated Semi/Anti join.
+    for (kind, op) in [("SEMI", ""), ("ANTI", "NOT")] {
+        cases.push((
+            kind,
+            format!(
+                "SELECT p.v FROM p CROSS JOIN singleton WHERE {op} EXISTS (SELECT 1 FROM b WHERE b.k=p.k) ORDER BY p.v"
+            ),
+        ));
+    }
+    let mut pairs = None;
+    let mut pair_bag = None;
+    let mut ordered = std::collections::BTreeMap::new();
+    for spill in [None, Some(128 * 1024)] {
+        let mode = if spill.is_some() { "disk" } else { "memory" };
+        for (kind, stmt) in &cases {
+            crate::execute::TEST_SPILL_ROOT.with_borrow_mut(|s| *s = Some(root.clone()));
+            let reply = measure(&mut session, &format!("{mode}_{kind}"), stmt, spill, None);
+            clean();
+            let expected = match *kind {
+                "pairs" => 37973,
+                "limit" => 7,
+                "small" => 1,
+                "INNER" => 18987,
+                "LEFT" => 31230,
+                "RIGHT" => 20001,
+                "FULL" => 32244,
+                "SEMI" => 19513,
+                "ANTI" => 2487,
+                _ => unreachable!(),
+            };
+            assert_eq!(reply.rows.len(), expected, "{kind}");
+            assert_eq!(LAST_WORKERS_USED.get(), 0, "unexpected scan lane: {kind}");
+            assert_eq!(LAST_STATS.get().0 > 0, spill.is_some(), "{kind}");
+            assert_eq!(
+                JOIN_TASKS.get(),
+                if spill.is_none() {
+                    pool.limit() as u64 - 1
+                } else {
+                    0
+                },
+                "{kind}"
+            );
+            match *kind {
+                "pairs" => {
+                    let mut bag: Vec<_> = reply
+                        .rows
+                        .iter()
+                        .map(|r| serde_json::to_vec(r).unwrap())
+                        .collect();
+                    bag.sort_unstable();
+                    let digest = result_value_hash(&bag);
+                    println!("C08_JOIN_BAG {mode} {digest}");
+                    assert_eq!(pair_bag.get_or_insert(digest.clone()), &digest);
+                    pairs = Some(reply);
+                }
+                "limit" => assert_eq!(reply.rows, pairs.as_ref().unwrap().rows[..7]),
+
+                _ => {
+                    let hash = result_hash(&reply);
+                    assert_eq!(ordered.entry(kind).or_insert(hash.clone()), &hash);
+                }
+            }
+        }
+        for fault in ["budget", "cap", "cancel", "worker", "panic"] {
+            if (fault == "cap" && spill.is_none())
+                || (matches!(fault, "worker" | "panic") && (spill.is_some() || pool.limit() == 1))
+            {
+                continue;
+            }
+            let parent = Budget::new(if fault == "budget" {
+                1
+            } else {
+                512 * 1024 * 1024
+            });
+            TEST_PARENT_BUDGET.with_borrow_mut(|s| *s = Some(parent.clone()));
+            crate::execute::TEST_SPILL_ROOT.with_borrow_mut(|s| *s = Some(root.clone()));
+            crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(spill);
+            match fault {
+                "cap" => crate::execute::TEST_SPILL_CAP.set(Some(1)),
+                "worker" => JOIN_FAULT.set(Some(|_| {
+                    Err(crate::types::Error::resource("injected build error"))
+                })),
+                "panic" => JOIN_FAULT.set(Some(|_| panic!("injected build panic"))),
+                "cancel" if spill.is_some() => CANCEL_SPILL.set(true),
+                "cancel" if pool.limit() > 1 => JOIN_FAULT.set(Some(|cancel| {
+                    cancel.store(true, Ordering::Release);
+                    Ok(())
+                })),
+                "cancel" => {
+                    let cancel = session.cancel.clone();
+                    install_gate(
+                        GateKind::HashJoinBuild,
+                        Box::new(move || cancel.store(true, Ordering::Release)),
+                    );
+                }
+                _ => {}
+            }
+            let err = session.execute(inner, &[], false).unwrap_err();
+            assert!(!CANCEL_SPILL.get());
+            println!(
+                "C08_JOIN_FAILURE mode={mode} fault={fault} error={err:?} used={}",
+                parent.used()
+            );
+            match fault {
+                "cancel" => assert_eq!((err.code, err.state), (1317, "70100")),
+                "panic" => assert!(err.message.contains("morsel worker panicked")),
+                _ => assert_eq!((err.code, err.state), (1037, "HY001")),
+            }
+            if fault == "worker" {
+                assert_eq!(err.message, "injected build error");
+            }
+            assert_eq!(parent.used(), 0);
+            clean();
+            clear_gates();
+            JOIN_FAULT.set(None);
+            session.cancel.store(false, Ordering::Release);
+            crate::execute::TEST_SPILL_CAP.set(None);
+            if fault == "panic" {
+                // Scheduler panics are fatal storage errors. The session must
+                // reject work until the engine is reopened.
+                assert!(err.fatal);
+                let stopped = session.execute(inner, &[], false).unwrap_err();
+                assert!(stopped.fatal && stopped.message.contains("engine stopped"));
+                println!("C08_JOIN_STOPPED {stopped:?}");
+                clean();
+                drop(session);
+                drop(engine);
+                engine = Engine::open(&path).unwrap();
+                engine.stop_column_maintenance_for_test();
+                session = engine.session();
+            }
+            crate::execute::TEST_SPILL_ROOT.with_borrow_mut(|s| *s = Some(root.clone()));
+            let rerun = measure(
+                &mut session,
+                &format!("{mode}_{fault}_retry"),
+                inner,
+                spill,
+                None,
+            );
+            assert_eq!(result_hash(&rerun), result_hash(pairs.as_ref().unwrap()));
+            clean();
+        }
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir(root).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }

@@ -64,7 +64,7 @@ S-01 的结构拆分只改变文件边界，不改变这条调用链。每个拆
 
 [调度器](../crates/kernel/src/execute/scheduler.rs)使用一个进程级共享 CPU 池。有效上限取主机可用并行度与 `MORS_PARALLEL_WORKERS` 的较小值，未设置配置时默认使用 2，至少保留 1。冷存储并行入口直接读取同一个上限，避免执行调度器与存储路径各自计算 worker 数。这不代表整个进程只有该数量的线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。其他路径应明确报告资源不足。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
 
-C-08 的生产并行边界已经用独立场景验证。冷块扫描和 ORDER BY 输入扫描可以使用 worker lane。Hash Join 的 build、probe、runtime filter、结果合并和 spill，ORDER BY 的排序主体，以及关联子查询的候选构建、依赖探测和结果合并仍在 producer 线程。后续只有在同输入基线证明这些计算阶段是主要瓶颈时，才安排单独的算子并行化任务。
+C-08 的生产并行边界已经用独立场景验证。冷块扫描和 ORDER BY 输入扫描可以使用 worker lane。[C-08.2e](adr/0204-multicore-morsel-scheduler.md) 允许顶层内存 Hash Join 在建表结束时按桶并行恢复重复键顺序。建表插入、probe、runtime filter、结果合并和 spill，ORDER BY 的排序主体，以及关联子查询的候选构建、依赖探测和结果合并仍在 producer 线程。
 
 **向量化执行**是计算数据的方式。**向量检索**是按相似度找数据的能力。两者共享事务视图和资源约束。普通订单查询同样使用列批。
 
