@@ -6,9 +6,33 @@
 
 [固定 MO](../../upstream/matrixone.toml) 的 [vector_hnsw.sql](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/test/distributed/cases/pessimistic_transaction/vector/vector_hnsw.sql) 和同目录 _async、_f64、_f64_async 四组原例证明兼容需求。空表先建、存量建图、更新后检索和重建都在范围内。仓库未找到独立的应用调用或召回、时延、数据规模目标。不能据此决定只支持内存图或接受异步漏读。
 
-以下 MO 路径均相对 f964de9b。原例的 .result 是上游预期。本次未在固定版服务实测。以下错误码按 pkg/common/moerr/error.go、mysql_error_define.go 和 pkg/frontend/util.go:855 推导，未知 MySQL 码改发 MO 自身码，实际网络包和错误先后待验。
+以下 MO 路径均相对 f964de9b。原例的 .result 是上游预期。D-12 初审未运行固定服务，D-12a 实测见下节。初审错误码按 pkg/common/moerr/error.go、mysql_error_define.go 和 pkg/frontend/util.go:855 推导，未知 MySQL 码改发 MO 自身码，实际网络包和错误先后待验。
 
-## SQL 与参数
+## D-12a 固定服务取证（2026-12-25）
+
+继续暂缓。基线 `ca2a1b0e`。从固定提交独立构建，Darwin arm64、Go 1.25.7，二进制 vcs.revision 与固定 SHA 一致，vcs.modified=false，运行时 git_version() 为 f964de9。证据在本单工作树 `target/d12-hnsw-mo-visibility/`。以下为合成数据实测，覆盖范围内优先于 D-12 源码推断。
+
+| MO 操作 | 普通查询 | SQL PREPARE | 二进制预处理 |
+| --- | --- | --- | --- |
+| SET experimental_hnsw_index=1 | 成功 | 准备 20301 | 准备 1064 |
+| 开启后简单、带 M/EF/OP_TYPE、ASYNC 建索引，REINDEX、加列、删索引、删表 | 成功 | 执行成功 | 执行成功 |
+| M=0、负 EF_SEARCH、EF_CONSTRUCTION 表达式、capacity、超过 uint64 的 M | 1064 | 准备 1105 | 准备 1064 |
+| 非法 op_type、无主键或 INT 主键 | 20101 | 准备 20101 | 准备 20101 |
+| 大写值 VECTOR_L2_OPS，存量建图 | 20101 | 执行 20101 | 执行 20101 |
+| 多列、同列不同名、同名、错维插入 | 20105、20105、1061、20301 | 准备期同码 | 准备期同码 |
+| TRUNCATE | 清空 | 执行清空 | 准备 1064，原 6 行仍在 |
+
+以上错误均为 HY000。混合大小写关键字、可选等号和重复 M 可用，M 8 M=12 最终为 12。失败建索引样本未见新索引或新活动任务。详见 ddl.csv、control.out 和 failure.out。
+
+- F32/F64 各测四种距离，每种八个形状，三入口共 192 对查询。相同路径的三入口结果、列定义及错误阶段一致。对照用 `BY RANK WITH OPTION 'mode=force'`。普通 EXPLAIN 显示 DESC 保留原计划，本例 FORCE INDEX 和 IGNORE INDEX 都仍选 HNSW。未逐条跟踪预处理内部算子。升序六行含 NULL 时索引只返回五行，精确排序含 NULL。无过滤 LIMIT 2 OFFSET 2 可返回空集，精确有两行。查询错维在执行期报 20301，精确负内积报 20101。
+- **距离值差异**。两种宽度下 `inner_product([8,2],[1,1])` 的索引排序投影为 −9，强制精确和无索引均为 −10，与负点积手算一致。L2、余弦还观察到精度差。见 math.csv。无业务召回率或延迟目标。
+- **提交与自读**。默认启动的会话变量显示 REPEATABLE-READ，mo_transactions 实际为 Pessimistic/RC。同步建图期间另一会话六次采样均未选图，返回后首次样本选图。B 插入 4、更新 3、删除 1，事务内和提交后初期均漏 4 且 3 返回旧距离。提交后 1.311 秒仍旧，1.814 秒首次观测一致。A 自写后精确可见、索引漏读，回滚后两者一致。
+- **旧快照**。独立 Optimistic/SI 实例中，B 提交且新读追平后，A 旧快照的精确结果仍为旧行。两次复测三入口均将 id 3 的旧向量 [8,0] 到原点的距离返回为 2，手算与精确均为 8，同时漏掉旧快照可见的 id 1。见 repeat.out 第 65–70、147–152 行。该差异不能用近似召回解释。旧读期间 REINDEX 后还观察到新读返回旧距离，DROP 后 A 提交前仍见旧计划，提交后不再选图。
+- **异步窗口**。存量 ASYNC 返回后已见任务且水位为 0-0，选图返回空集。8.877 秒仍空，9.728 秒首次观测三行齐全。另一组在空窗提交增删改，提交后 1.810 秒首次观测追平。断连回滚、并发 DROP、禁用开关导致重建失败、重新建图及同库正常重启见 asyncv.out、failure.out、late.out、after.out。时间是客户端采样点，不能外推为上界。
+
+mors 只读对照复用上一轮同代码服务，三入口拒绝与无索引精确路径不变。以上 MO 差异不作为应复制的行为，不计为 mors 匹配或已修复缺陷。未授权实现、依赖或持久化变化。
+
+## SQL 与参数（D-12 源码推断）
 
 - pkg/frontend/variables.go:3715 和 pkg/sql/compile/ddl_index_algo.go 的 handleVectorHnswIndex 检查 experimental_hnsw_index，默认关闭，未启用预计 20101/HY000。示例为 `SET experimental_hnsw_index=1` 后 `CREATE INDEX vi USING HNSW ON t(v) M=48 EF_CONSTRUCTION=64 EF_SEARCH=64 OP_TYPE 'vector_l2_ops'`。也有内联 KEY 和尾部 ASYNC。
 - pkg/sql/plan/build_ddl.go:2891 要求真实有符号 BIGINT 主键，隐式键或类型不符走内部错误 20101。单列 VECF32 或 VECF64，同列不能再建 HNSW，多列、标量及同列重复走 20105/HY000。区分同名索引、缺列与类型错误。vector_hnsw.result:43–61 覆盖保留字加引号、缺表、缺列和重复。

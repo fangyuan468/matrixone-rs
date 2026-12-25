@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-25 — D-12a 固定 MO HNSW 可见性
+
+- [ADR 0208](docs/adr/0208-hnsw-contract-audit.md) 补充固定服务三入口、提交窗口及 SI 旧快照对照。实测索引分数可与同一行向量不符，继续暂缓实现。未改 mors 行为。
+
 ### 2026-12-25 — D-12 HNSW 契约审计
 
 - [ADR 0208](docs/adr/0208-hnsw-contract-audit.md) 记录固定 MO 源码、上游原例和 mors 三入口对照。Docker IVFFlat 窄测通过。固定 MO 未实跑，图发布、删除可见性及原生内存和取消仍待验证。未接入 HNSW。
