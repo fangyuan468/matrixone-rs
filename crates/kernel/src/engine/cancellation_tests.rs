@@ -434,3 +434,50 @@ fn cancellation_after_generation_stage_preserves_prior_write() {
     std::fs::remove_dir_all(path).unwrap();
     std::fs::remove_file(input).unwrap();
 }
+
+#[test]
+fn ivfflat_interrupted_backfill_releases_writer_and_workspace() {
+    use crate::rocks::sql_writes::BudgetKind;
+    let path = std::env::temp_dir().join(format!("mors-ivf-interrupt-{}", std::process::id()));
+    let create = "CREATE INDEX vi USING ivfflat ON t(v) LISTS=129";
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut writer = engine.session();
+        sql(
+            &mut writer,
+            "CREATE TABLE t(id INT PRIMARY KEY,v VECF32(1))",
+        );
+        let rows = (0..130)
+            .map(|i| format!("({i},'[{i}]')"))
+            .collect::<Vec<_>>()
+            .join(",");
+        sql(&mut writer, &format!("INSERT INTO t VALUES {rows}"));
+        let catalog = sql(&mut writer, "SHOW INDEX FROM t").rows;
+        for phase in ["assign", "nearest"] {
+            crate::ivfflat::interrupt_after_first(phase);
+            let err = writer.execute(create, &[], false).unwrap_err();
+            crate::ivfflat::finish_interrupt(phase);
+            assert_eq!((err.code, err.state), (1317, "70100"));
+            writer.cancel.store(false, Ordering::Release);
+            assert!(writer.transaction.is_none());
+            assert_eq!(engine.instance_budget.used(BudgetKind::Workspace), 0);
+            assert_eq!(engine.instance_budget.used(BudgetKind::Locks), 0);
+            assert_eq!(sql(&mut writer, "SHOW INDEX FROM t").rows, catalog);
+            let mut peer = engine.session();
+            sql(&mut peer, "BEGIN");
+            sql(&mut peer, "INSERT INTO t VALUES (130,NULL)");
+            sql(&mut peer, "ROLLBACK");
+        }
+        sql(&mut writer, "INSERT INTO t VALUES (131,NULL)");
+        engine.cancel(&writer.cancel);
+    }
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut writer = engine.session();
+    assert_eq!(
+        sql(&mut writer, "SELECT count(*) FROM t").rows,
+        [[Cell::Int(131)]]
+    );
+    sql(&mut writer, create);
+    drop((writer, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}

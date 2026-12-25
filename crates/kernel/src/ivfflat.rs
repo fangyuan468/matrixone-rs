@@ -410,13 +410,29 @@ fn decode_entry(bytes: &[u8], wide: bool) -> Result<(u64, Vec<f64>)> {
     Ok((centroid, values))
 }
 
-fn nearest(centroids: Option<&Centroids>, vector: &[f64], metric: Metric) -> Result<u64> {
+// Restart at each scan so even a short list is checked before its first distance.
+fn check_batch(position: usize, cancel: &AtomicBool) -> Result<()> {
+    if position.is_multiple_of(64) {
+        check_cancel(cancel)?;
+    }
+    Ok(())
+}
+
+fn nearest(
+    centroids: Option<&Centroids>,
+    vector: &[f64],
+    metric: Metric,
+    cancel: &AtomicBool,
+) -> Result<u64> {
     let Some(centroids) = centroids else {
         return Ok(EMPTY_CENTROID);
     };
     let mut best = None;
     for (position, centroid) in centroids.values.iter().enumerate() {
+        check_batch(position, cancel)?;
         let distance = metric.distance(vector, centroid, centroids.wide)?;
+        #[cfg(test)]
+        record_work("nearest", cancel);
         if best.is_none_or(|(_, current): (usize, f64)| distance < current) {
             best = Some((position, distance));
         }
@@ -560,7 +576,7 @@ pub(crate) fn prepare_write(
                 return Err(storage("unexpected IVFFLAT NULL entry"));
             }
             if let Some((values, wide)) = new_vector {
-                let centroid = nearest(centroids.as_ref(), &values, metric)?;
+                let centroid = nearest(centroids.as_ref(), &values, metric, cancel)?;
                 let encoded = encode_entry(centroid, &values, wide);
                 bytes = bytes
                     .saturating_add(key.len())
@@ -636,12 +652,13 @@ pub(crate) fn prepare_backfill(
     }
     for (key, values) in rows {
         check_cancel(cancel)?;
-        let centroid = nearest(change.centroids.as_ref(), &values, metric)?;
+        let centroid = nearest(change.centroids.as_ref(), &values, metric, cancel)?;
         change.insert.insert(
             entry_key(&table_key, index, &key)?,
             encode_entry(centroid, &values, wide),
         );
     }
+    check_cancel(cancel)?;
     Ok(Changes {
         indexes: vec![change],
     })
@@ -677,7 +694,7 @@ pub(crate) fn prepare_reshape(
         for (key, row) in rows {
             check_cancel(cancel)?;
             if let Some((values, wide)) = vector(new_schema, index, row)? {
-                let centroid = nearest(centroids.as_ref(), &values, metric)?;
+                let centroid = nearest(centroids.as_ref(), &values, metric, cancel)?;
                 let encoded = encode_entry(centroid, &values, wide);
                 bytes = bytes
                     .saturating_add(key.len())
@@ -801,7 +818,15 @@ fn train(
         ));
     }
     if samples.len() == lists {
-        return Ok((wide, samples.to_vec()));
+        let mut copies = Vec::with_capacity(lists);
+        for (position, sample) in samples.iter().enumerate() {
+            check_batch(position, cancel)?;
+            copies.push(sample.clone());
+            #[cfg(test)]
+            record_work("copy", cancel);
+        }
+        check_cancel(cancel)?;
+        return Ok((wide, copies));
     }
     let mut random = GoPcg::new();
     let mut centroids = Vec::with_capacity(lists);
@@ -810,8 +835,11 @@ fn train(
     for position in 1..lists {
         check_cancel(cancel)?;
         let mut total = 0.0f32;
-        for (sample, distance) in samples.iter().zip(&mut distances) {
+        for (i, (sample, distance)) in samples.iter().zip(&mut distances).enumerate() {
+            check_batch(i, cancel)?;
             let next = l2_squared(sample, &centroids[position - 1], wide);
+            #[cfg(test)]
+            record_work("init", cancel);
             if next < *distance {
                 *distance = next;
             }
@@ -820,6 +848,7 @@ fn train(
         let mut target = random.float32() * total;
         let mut selected = samples.len() - 1;
         for (position, distance) in distances.iter().enumerate() {
+            check_batch(position, cancel)?;
             target -= *distance as f32;
             if target <= 0.0 {
                 selected = position;
@@ -832,13 +861,21 @@ fn train(
     for _ in 0..20 {
         check_cancel(cancel)?;
         let mut counts = vec![0usize; lists];
-        let mut sums32 = vec![vec![0.0f32; samples[0].len()]; lists];
-        let mut sums64 = vec![vec![0.0f64; samples[0].len()]; lists];
+        let mut sums32 = Vec::with_capacity(lists);
+        let mut sums64 = Vec::with_capacity(lists);
+        for position in 0..lists {
+            check_batch(position, cancel)?;
+            sums32.push(vec![0.0f32; samples[0].len()]);
+            sums64.push(vec![0.0f64; samples[0].len()]);
+        }
         let mut changed = false;
         for (sample, assignment) in samples.iter().zip(&mut assignments) {
             let mut best = None;
             for (position, centroid) in centroids.iter().enumerate() {
+                check_batch(position, cancel)?;
                 let distance = l2_squared(sample, centroid, wide);
+                #[cfg(test)]
+                record_work("assign", cancel);
                 if best.is_none_or(|(_, current): (usize, f64)| distance < current) {
                     best = Some((position, distance));
                 }
@@ -854,6 +891,7 @@ fn train(
         }
         let mut empty_random = GoPcg::new();
         for (position, centroid) in centroids.iter_mut().enumerate() {
+            check_batch(position, cancel)?;
             if counts[position] == 0 {
                 for value in centroid.iter_mut() {
                     *value = f64::from(empty_random.float32());
@@ -884,6 +922,7 @@ fn train(
             break;
         }
     }
+    check_cancel(cancel)?;
     Ok((wide, centroids))
 }
 
@@ -1696,6 +1735,32 @@ pub(crate) fn plan(
 }
 
 #[cfg(test)]
+thread_local! {
+    static CANCEL_WORK: std::cell::Cell<(&'static str, usize)> = const { std::cell::Cell::new(("", 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn interrupt_after_first(phase: &'static str) {
+    CANCEL_WORK.set((phase, 0));
+}
+
+#[cfg(test)]
+pub(crate) fn finish_interrupt(phase: &'static str) {
+    assert_eq!(CANCEL_WORK.replace(("", 0)), (phase, 64));
+}
+
+#[cfg(test)]
+fn record_work(phase: &'static str, cancel: &AtomicBool) {
+    let (target, count) = CANCEL_WORK.get();
+    if target == phase {
+        CANCEL_WORK.set((target, count + 1));
+        if count == 0 {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1805,5 +1870,53 @@ mod tests {
         assert_eq!(centroids.len(), 2);
         assert!(centroids.iter().any(|c| c[0] < 1.0));
         assert!(centroids.iter().any(|c| c[0] > 9.0));
+    }
+
+    #[test]
+    fn interrupt_inside_distance_and_copy_loops() {
+        let samples: Vec<_> = (0..130).map(|i| vec![i as f64]).collect();
+        let centers = Centroids {
+            wide: false,
+            values: samples.clone(),
+        };
+        for phase in ["init", "assign", "nearest", "copy"] {
+            let cancel = AtomicBool::new(false);
+            interrupt_after_first(phase);
+            let error = if phase == "nearest" {
+                nearest(Some(&centers), &[129.], Metric::L2, &cancel).unwrap_err()
+            } else {
+                let lists = if phase == "copy" { samples.len() } else { 129 };
+                train(&samples, lists, Metric::L2, false, &cancel).unwrap_err()
+            };
+            assert_eq!(
+                (error.code, error.state, error.message.as_str()),
+                (1317, "70100", "query interrupted")
+            );
+            finish_interrupt(phase);
+        }
+    }
+
+    #[test]
+    fn four_cluster_training_preserves_centers_and_entries() {
+        let cancel = AtomicBool::new(false);
+        let samples: Vec<_> = (0..256).map(|i| vec![100. * (i % 4) as f64]).collect();
+        for wide in [false, true] {
+            let (_, values) = train(&samples, 4, Metric::L2, wide, &cancel).unwrap();
+            assert_eq!(values, [vec![300.], vec![0.], vec![100.], vec![200.]]);
+            let centers = Centroids { wide, values };
+            for (i, sample) in samples.iter().enumerate() {
+                let id = nearest(Some(&centers), sample, Metric::L2, &cancel).unwrap();
+                assert_eq!(
+                    encode_entry(id, sample, wide),
+                    encode_entry([1, 2, 3, 0][i % 4], sample, wide)
+                );
+            }
+            assert_eq!(
+                train(&samples, samples.len(), Metric::L2, wide, &cancel)
+                    .unwrap()
+                    .1,
+                samples
+            );
+        }
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-25 — D-11b IVFFlat 取消检查
+
+- 训练、等量复制及最近质心搜索按 64 项检查取消。Linux Docker 窄测通过，真实客户端与内核会话分别验证断连、重试、回滚和重启。成功路径结果和索引记录一致，耗时样本见 [ADR 0207](docs/adr/0207-ivfflat-training-publication.md)。未改变提交协议或引入自动重训、在线重建、并行写入。
+
 ### 2026-12-25 — D-11a IVFFlat 训练与发布审计
 
 - [ADR 0207](docs/adr/0207-ivfflat-training-publication.md) 记录训练阈值、漂移召回、训练中断及事务内替换的证据。保留显式训练，下一步先缩短训练取消等待。
