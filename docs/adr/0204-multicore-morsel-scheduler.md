@@ -556,3 +556,22 @@ Linux aarch64、Rust 1.97.1、4 vCPU，按 C-08.2a 的 24,000 行 build 和 32,0
 8 路未验收。强制 spill 路数为 0，64 分区共 1,168,432 字节。两路径各返回 45,566 行，三项哈希与基线一致。内存与 spill 的 Budget 峰值分别为 15,473,044 和 13,965,808 字节。额外分段采样中，1/2/4 路建表收尾墙钟中位数为 113/203/206 微秒。4 路三项 worker 任务合计 CPU 中位数约 254 微秒。并行覆盖的工作量很小，含线程调度的收尾用时增加，本组未显示端到端提速。不能外推至其他规模或机器。
 
 `c08_hash_join_matrix` 独立进程测试保持热层输入，排除并发冷块交付顺序影响。Inner、Left、Right、Full、Semi、Anti 在内存和 spill 上核对完整结果、元数据、NULL、重复项、未命中、残余和 LIMIT。多对多结果 37,973 行，两路径多重集哈希相同。每次检查 Budget、spill、许可归零及专用目录为空。小表旧审计继续断言串行。测试记录按 join_tasks 与 scan_lanes 区分主体和扫描，正式 Release 汇总拒绝用扫描代替建表任务。证据索引见工作树 `target/c08-2e-hash-join/report.md`。全量 `make check-docker` 复验退出 0。
+
+## C-08.2f 热层 Hash Join 的 CPU 归因（2026-12-25）
+
+**保留 C-08.2e 的生产路径。** 在 `0f0a8780` 上去掉 ORDER BY，用独立生成的双列结果校验 45,566 行。4 路配置下，热层输入交付占 producer CPU 的中位数为 85.96%，建表插入所在区间与探测区间合计仅 6.39%。[基线与反例证据索引](../benchmarks/c08-2f-hash-join.md) 记录口径、重复样本和复验结果。
+
+### 任务边界
+
+`HashJoinOp::execute` 从 build 子计划接收批次。普通 Inner 先收集范围及 Bloom，`ingest_build_chunk` 在批次前后判断 spill，`CompactHashTable::build_inner` 编码、哈希、按需去重并写入条目和 payload。完整 build 后发布过滤器。反向过滤先保存或分区 probe，发布后读取 build，再进入 `finish_join_with_probe`。内存路径仅 `finish_build` 可以按桶段并行恢复链顺序。
+
+Ready 后 `probe_chunk_into` 调用 `Probe::run_inner` 和 `visit_matches`。producer 同步读取 payload、组批，持有残余表达式 scratch、外连接匹配位图和下游 sink。Inner 保留所有配对，Left/Full 补未匹配 probe，Right/Full 按 build 行号补行。NULL 键不等值命中，残余通过后才记录有效匹配。Semi/Anti 按每条 probe 的存在性输出，仅无残余时允许原有建表去重。LIMIT 仍在原消费链停止。分区、递归及叶表均串行，维持原删除顺序与 SpillReservation。
+
+### 取舍
+
+- **排除局部 build 表。** 合并时局部和目标 keys、entries、payload 会同时占用 Budget。原判断比较表容量与阈值，并检查剩余预算是否低于 16 MiB 和两倍表容量加 2 MiB 的较大者。恰在边界时，新增在途票据会提前触发 spill。两段各 2049 个同键可分别建表，按序合并时第 4097 个才触发 1037。并发错误的完成顺序不能替代原插入顺序。
+- **评估后暂缓分块 probe。** 最窄候选为非嵌套、内存已就绪、无残余、无提前停止的 Inner。worker 可借只读表，持有带票据的输入和局部键缓冲，按输入序号提交。producer 按提交顺序 drain，再按行号和 FIFO 链输出，消费完归还输入与结果票据。拒绝让 worker 直接写共享 sink。每 lane 仅一个结果槽仍可能很大，1024 行各命中 4096 次，按每对 8 字节已达 32 MiB。只回传首命中虽可省空间，续链及组批仍留在 producer。
+- **调度和错误。** 热层样本 56,000 行交付了 56,000 个输入批。直接扫描在持有协调器可变借用时调用 sink，不能于回调中再借一次；跨批攒任务则延长输入票据寿命。LIMIT、可能停流的 sink、外侧补行、共享位图、残余、Semi/Anti、嵌套和 spill 均不宜预取。较晚输入的错误不能抢先于前批输出或触发在停止点之后。原调度器在失败时广播 stop、唤醒等待者并 join，释放 CPU 和局部票据后才能销毁共享表；已发布的真实错误优先于派生 stopped。
+- **性能证据。** 4 路计时样本的 probe 区间含组批，CPU 中位数 10.20 ms。即使整段无开销四等分，估算只省 7.65 ms。关闭分段计时的墙钟绝对中位差为 17.14 ms。计时开销与样本波动均不可忽略。没有证据支持在该输入上增加并行任务，未实施候选，未测得修前修后收益或退化。其他数据分布、宽键、冷层输入和实际 8 路需独立测量。
+
+设计对照 DuckDB `c3bea7d6` 的 `src/execution/operator/join/physical_{hash,comparison}_join.cpp`、`src/parallel/task_{executor,scheduler}.cpp`，以及 MatrixOne `f964de9b` 的 `pkg/sql/colexec/hashjoin`、`pkg/vm/{pipeline,process}` 和 `pkg/container/{batch,vector}`。参考其局部状态、阶段发布、错误汇集及批次回收边界，保留 mors 的同步回调和共享许可。

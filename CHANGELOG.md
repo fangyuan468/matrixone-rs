@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-25 — C-08.2f Hash Join 热路径设计审计
+
+- [无排序同结果基线](docs/benchmarks/c08-2f-hash-join.md) 显示热层输入交付占主要 CPU。4 路下 build 和 probe 合计约 6.4%，未发现足以覆盖调度与波动的收益窗口，保留现有生产实现。请求 8 路实际仅 4 路。
+
 ### 2026-12-25 — C-08.2e 内存 Hash Join 按桶并行收尾
 
 - 复用 scoped worker 恢复大表桶链顺序，保持原预算和错误处理。探测、过滤器、输出和 spill 仍串行。六种 Join、失败清理、真实客户端三入口和 `make check-docker` 复验通过。
