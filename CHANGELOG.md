@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-25 — D-12b HNSW 正确性门禁
+
+- [ADR 0209](docs/adr/0209-hnsw-correctness-first-design.md) 复核 D-12a 原始结果与哈希，对比三种候选架构。代际发布、资源上界及恢复条件尚未证明，继续暂缓实现。本轮仅审计文档。
+
 ### 2026-12-25 — D-12a 固定 MO HNSW 可见性
 
 - [ADR 0208](docs/adr/0208-hnsw-contract-audit.md) 补充固定服务三入口、提交窗口及 SI 旧快照对照。实测索引分数可与同一行向量不符，继续暂缓实现。未改 mors 行为。
