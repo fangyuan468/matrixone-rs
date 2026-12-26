@@ -1,5 +1,7 @@
 use crate::types::*;
 use sqlparser::ast::*;
+use sqlparser::keywords::Keyword;
+use sqlparser::tokenizer::{Token, Word};
 use std::collections::HashSet;
 
 pub(crate) fn relation_error(name: &str, error: Error) -> Error {
@@ -352,6 +354,27 @@ pub(crate) fn bind_fulltext_options(extracted: &IndexOptions) -> Result<IndexOpt
     Ok(options)
 }
 
+fn column_charset_pair(option: &ColumnOption) -> Option<(&Word, &Word)> {
+    let ColumnOption::DialectSpecific(tokens) = option else {
+        return None;
+    };
+    match tokens.as_slice() {
+        [
+            Token::Word(character),
+            Token::Word(set),
+            Token::Word(charset),
+            Token::Word(collate),
+            Token::Word(collation),
+        ] if character.keyword == Keyword::CHARACTER
+            && set.keyword == Keyword::SET
+            && collate.keyword == Keyword::COLLATE =>
+        {
+            Some((charset, collation))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn schema(
     create: &CreateTable,
     validate_default_values: bool,
@@ -471,11 +494,30 @@ pub(crate) fn schema(
         let mut default_expr = None;
         let mut on_update_expr = None;
         let mut comment = String::new();
-        for option in &column.options {
+        for (position, option) in column.options.iter().enumerate() {
             if option.name.is_some() {
                 return Err(Error::unsupported(
                     "named column constraints are not implemented",
                 ));
+            }
+            if let Some((charset, collation)) = column_charset_pair(&option.option) {
+                if position != 0
+                    || !matches!(kind, Kind::Char(_) | Kind::Varchar(_) | Kind::Text)
+                    || charset.quote_style.is_some()
+                    || collation.quote_style.is_some()
+                    || !matches!(
+                        (
+                            charset.value.to_ascii_lowercase().as_str(),
+                            collation.value.to_ascii_lowercase().as_str(),
+                        ),
+                        ("ascii", "ascii_bin") | ("utf8", "utf8_bin") | ("utf8mb4", "utf8mb4_bin")
+                    )
+                {
+                    return Err(Error::unsupported(
+                        "unsupported column character set and collation pair",
+                    ));
+                }
+                continue;
             }
             match &option.option {
                 ColumnOption::DialectSpecific(tokens)

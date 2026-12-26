@@ -111,3 +111,109 @@ fn utf8mb4_declarations_and_collate_binding() {
         .unwrap_err();
     assert_eq!(error.message, "no such table default.absent");
 }
+
+#[test]
+fn explicit_binary_column_pairs_and_ddl_boundaries() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    const PAIR: &str = "CHARACTER SET ascii COLLATE ascii_bin";
+    sql(
+        &mut session,
+        "CREATE TABLE pair_words (
+            k VARCHAR(600) CHARACTER /* column encoding */ SET AsCiI COLLATE AsCiI_BiN PRIMARY KEY,
+            u CHAR(15) CHARACTER SET utf8 COLLATE utf8_bin UNIQUE NOT NULL DEFAULT 'A',
+            t TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+            a TINYTEXT CHARACTER SET ascii COLLATE ascii_bin,
+            b MEDIUMTEXT CHARACTER SET utf8 COLLATE utf8_bin,
+            c LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+        )",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO pair_words(k,t) VALUES ('A','鲲😀')",
+    );
+    sql(&mut session, "INSERT INTO pair_words(k,u) VALUES ('a','a')");
+    assert_eq!(
+        sql(&mut session, "SELECT k,u,t FROM pair_words ORDER BY k").rows,
+        vec![
+            vec![
+                Cell::Text("A".into()),
+                Cell::Text("A".into()),
+                Cell::Text("鲲😀".into())
+            ],
+            vec![Cell::Text("a".into()), Cell::Text("a".into()), Cell::Null],
+        ]
+    );
+    assert_eq!(
+        session
+            .execute("INSERT INTO pair_words(k,u) VALUES ('x','A')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(
+        &mut session,
+        &format!(
+            "CREATE TABLE pair_links(k VARCHAR(600) {PAIR} PRIMARY KEY, FOREIGN KEY (k) REFERENCES pair_words(k))"
+        ),
+    );
+    sql(&mut session, "INSERT INTO pair_links VALUES ('a'),('A')");
+    assert_eq!(
+        session
+            .execute("INSERT INTO pair_links VALUES ('Z')", &[], false)
+            .unwrap_err()
+            .code,
+        1452
+    );
+
+    sql(
+        &mut session,
+        &format!("CREATE TEMPORARY TABLE pair_temp(k VARCHAR(24) {PAIR} PRIMARY KEY)"),
+    );
+    sql(&mut session, "INSERT INTO pair_temp VALUES('中😀')");
+    assert_eq!(
+        sql(&mut session, "SELECT k FROM pair_temp").rows,
+        vec![vec![Cell::Text("中😀".into())]]
+    );
+
+    for statement in [
+        format!("CREATE TABLE bad_pair(x INT {PAIR})"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) NOT NULL {PAIR})"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) COLLATE ascii_bin {PAIR})"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) {PAIR} COLLATE ascii_bin)"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) {PAIR} COLLATE utf8_bin)"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) {PAIR} {PAIR})"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET ascii {PAIR})"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) {PAIR} CHARACTER SET ascii)"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) {PAIR}) AS SELECT 'x'"),
+        format!("CREATE TABLE IF NOT EXISTS pair_words(x VARCHAR(24) {PAIR} COLLATE ascii_bin)"),
+        format!("ALTER TABLE pair_words ADD COLUMN x VARCHAR(24) {PAIR}"),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET ascii COLLATE utf8mb4_bin)".into(),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci)"
+            .into(),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET unknown COLLATE unknown_bin)".into(),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET `ascii` COLLATE ascii_bin)".into(),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET ascii COLLATE `ascii_bin`)".into(),
+    ] {
+        let error = session.execute(&statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1235, "{statement}: {error:?}");
+    }
+    for statement in [
+        format!("ALTER TABLE pair_words MODIFY COLUMN t VARCHAR(24) {PAIR}"),
+        format!("CREATE TABLE bad_pair(x VARCHAR(24) {PAIR}.x)"),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET = ascii COLLATE ascii_bin)".into(),
+        "CREATE TABLE bad_pair(x VARCHAR(24) CHARACTER SET ascii COLLATE = ascii_bin)".into(),
+    ] {
+        let error = session.execute(&statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1064, "{statement}: {error:?}");
+    }
+    sql(
+        &mut session,
+        &format!("CREATE TABLE IF NOT EXISTS pair_words(k VARCHAR(600) {PAIR} PRIMARY KEY)"),
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT u FROM pair_words WHERE k='a'").rows,
+        vec![vec![Cell::Text("a".into())]]
+    );
+}

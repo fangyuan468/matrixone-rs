@@ -15,6 +15,7 @@ pub(super) struct MoDialect {
     // Function AST Display renders POSITION(a, b). Accept that spelling only
     // for our sanitized shape round-trip; MO's public grammar requires IN.
     pub(super) canonical: bool,
+    pub(super) create_table_column_pairs: bool,
 }
 
 const MAX_EXPRESSION_DEPTH: usize = 128;
@@ -680,6 +681,22 @@ impl Dialect for MoDialect {
         Option<std::result::Result<Option<ColumnOption>, ParserError>>,
         ParserError,
     > {
+        // Keep the whole pair in the options list. sqlparser stores standalone
+        // COLLATE in a single slot and overwrites it when another one follows.
+        let keyword = |index, expected| {
+            matches!(parser.peek_nth_token(index).token, Token::Word(word)
+                if word.keyword == expected)
+        };
+        if self.create_table_column_pairs
+            && keyword(0, Keyword::CHARACTER)
+            && keyword(1, Keyword::SET)
+            && matches!(parser.peek_nth_token(2).token, Token::Word(_))
+            && keyword(3, Keyword::COLLATE)
+            && matches!(parser.peek_nth_token(4).token, Token::Word(_))
+        {
+            let tokens = (0..5).map(|_| parser.next_token().token).collect();
+            return Ok(Some(Ok(Some(ColumnOption::DialectSpecific(tokens)))));
+        }
         let unique = matches!(
             parser.peek_token().token,
             Token::Word(ref word) if word.keyword == Keyword::UNIQUE && word.quote_style.is_none()

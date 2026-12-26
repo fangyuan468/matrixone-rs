@@ -49,12 +49,16 @@ fn parse_details_with_dialect(
     legacy: bool,
     canonical: bool,
 ) -> Result<(Statement, Vec<IndexOptions>, Option<u64>, bool)> {
-    let dialect: &dyn Dialect = if legacy {
-        &MySqlDialect {}
-    } else {
-        &MoDialect { canonical }
+    let mut mo_dialect = MoDialect {
+        canonical,
+        create_table_column_pairs: false,
     };
     let mut tokens = if canonical {
+        let dialect: &dyn Dialect = if legacy {
+            &MySqlDialect {}
+        } else {
+            &mo_dialect
+        };
         Tokenizer::new(dialect, sql)
             .tokenize_with_location()
             .map_err(|e| bad(e.to_string()))?
@@ -138,7 +142,25 @@ fn parse_details_with_dialect(
             }
         }
     }
+    // Restrict the column option hook to CREATE TABLE so ALTER and other
+    // consumers of sqlparser's column grammar keep their own syntax checks.
+    let mut leading = tokens.iter().filter_map(|token| match &token.token {
+        Token::Whitespace(_) => None,
+        Token::Word(word) if word.quote_style.is_none() => Some(word.keyword),
+        _ => Some(Keyword::NoKeyword),
+    });
+    mo_dialect.create_table_column_pairs = leading.next() == Some(Keyword::CREATE)
+        && match leading.next() {
+            Some(Keyword::TABLE) => true,
+            Some(Keyword::TEMPORARY) => leading.next() == Some(Keyword::TABLE),
+            _ => false,
+        };
     let locations = (!legacy).then(|| tokens.clone());
+    let dialect: &dyn Dialect = if legacy {
+        &MySqlDialect {}
+    } else {
+        &mo_dialect
+    };
     let mut parser = Parser::new(dialect)
         .with_recursion_limit(24)
         .with_tokens_with_locations(tokens);

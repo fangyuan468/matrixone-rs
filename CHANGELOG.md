@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-27 — E-14.5 显式文本列字符集与二进制排序配对（候选）
+
+- CREATE TABLE 的文本列支持 ascii/ascii_bin、utf8/utf8_bin、utf8mb4/utf8mb4_bin。声明使用现有 UTF-8 存储、字节比较及 utf8/utf8_bin 目录表示。[ADR 0213](docs/adr/0213-binary-column-declarations.md)
+- 保留单项、冲突、重复、未知及非文本声明的拒绝。三种 MySQL 入口用同一空库条件验证。真实用户中心、47 表及分页仍待独立验收。[能力矩阵](docs/compatibility.md#e14-charset)
+
 ### 2026-12-27 — E-14.4 工作区列表共享锁定读
 
 - 读已提交下，带主键的持久单表可在[限定范围](docs/adr/0203-service-repeatable-read.md#rc-的-select-for-share)使用 FOR SHARE。多个读者可同时持锁，冲突写入等待，唤醒后重新检查权限和可见结果。

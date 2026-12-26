@@ -211,6 +211,11 @@ func TestReadCommittedWriteAdmissionWire(t *testing.T) {
 				"REVOKE CREATE TABLE ON DATABASE * FROM lock_writer",
 			},
 			{
+				"CREATE TABLE IF NOT EXISTS default.version_row(k VARCHAR(600) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY)",
+				"GRANT CREATE TABLE ON DATABASE * TO lock_writer",
+				"REVOKE CREATE TABLE ON DATABASE * FROM lock_writer",
+			},
+			{
 				"CREATE TABLE IF NOT EXISTS default.absent_row(id INT PRIMARY KEY)",
 				"GRANT CREATE TABLE ON DATABASE * TO lock_writer",
 				"REVOKE CREATE TABLE ON DATABASE * FROM lock_writer",
