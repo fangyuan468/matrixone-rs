@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-27 — E-14.6 工作流恢复短期读点
+
+- 系统管理员可取已确认提交的读点。单机短期内，后续连接可用同一 `MO_TS` 读取持久表、关联和分页。每次准备和执行检查当前授权及对象身份。 [ADR 0214](docs/adr/0214-short-lived-read-points.md)
+- 读点最多保留 15 分钟，实例重启后失效。自测与主 Agent 独立验收状态见[能力矩阵](docs/compatibility.md#e14-recovery)。
+- 读点使用 MO 可往返解析的正 `int64` 和 `uint32`。短期历史来源命中当前启用的角色规则时，准备和执行均显式拒绝。
+
 ### 2026-12-27 — E-14.5 显式文本列字符集与二进制排序配对
 
 - CREATE TABLE 的文本列支持 ascii/ascii_bin、utf8/utf8_bin、utf8mb4/utf8mb4_bin。声明使用现有 UTF-8 存储、字节比较及 utf8/utf8_bin 目录表示。[ADR 0213](docs/adr/0213-binary-column-declarations.md)

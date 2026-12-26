@@ -21,7 +21,7 @@ fn snapshot_literal(token: &Token) -> Option<String> {
 // cannot identify which occurrence in a SELECT carried the suffix.
 pub(super) fn normalize_snapshot_tokens(
     tokens: &mut Vec<TokenWithSpan>,
-) -> Result<BTreeMap<Span, String>> {
+) -> Result<BTreeMap<Span, TableVersion>> {
     let positions = tokens
         .iter()
         .enumerate()
@@ -32,22 +32,53 @@ pub(super) fn normalize_snapshot_tokens(
     let mut hints = BTreeMap::new();
     let mut suffixes = Vec::new();
     for (n, indexes) in positions.windows(5).enumerate() {
-        if tokens[indexes[0]].token != Token::LBrace
-            || !matches!(&tokens[indexes[1]].token, Token::Word(word)
-                if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("snapshot"))
-            || tokens[indexes[2]].token != Token::Eq
-            || tokens[indexes[4]].token != Token::RBrace
-        {
+        if tokens[indexes[0]].token != Token::LBrace {
             continue;
         }
-        let name = snapshot_literal(&tokens[indexes[3]].token)
-            .ok_or_else(|| bad("snapshot name must be an identifier or string literal"))?;
+        let Token::Word(hint) = &tokens[indexes[1]].token else {
+            continue;
+        };
+        let point = hint.value.eq_ignore_ascii_case("mo_ts");
+        if hint.quote_style.is_some() || (!point && !hint.value.eq_ignore_ascii_case("snapshot")) {
+            continue;
+        }
+        if tokens[indexes[2]].token != Token::Eq || tokens[indexes[4]].token != Token::RBrace {
+            continue;
+        }
+        let token = &tokens[indexes[3]].token;
+        let version = if point {
+            let (Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) = token
+            else {
+                return Err(bad("MO_TS expects a quoted read point"));
+            };
+            let valid = value.split_once('-').is_some_and(|(physical, instance)| {
+                fn digits(value: &str) -> bool {
+                    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+                }
+                digits(physical)
+                    && physical.parse::<i64>().is_ok_and(|value| value > 0)
+                    && digits(instance)
+                    && instance.parse::<u32>().is_ok()
+            });
+            if !valid {
+                return Err(Error::new(20301, "HY000", "invalid MO_TS read point"));
+            }
+            // Typed strings distinguish MO_TS from the named snapshot namespace.
+            Expr::TypedString {
+                data_type: DataType::Timestamp(None, TimezoneInfo::None),
+                value: value.clone(),
+            }
+        } else {
+            let name = snapshot_literal(token)
+                .ok_or_else(|| bad("snapshot name must be an identifier or string literal"))?;
+            Expr::Value(Value::SingleQuotedString(name))
+        };
         let source = n
             .checked_sub(1)
             .map(|index| &tokens[positions[index]])
             .filter(|token| matches!(token.token, Token::Word(_)))
             .ok_or_else(|| Error::unsupported("snapshot requires a persistent table source"))?;
-        hints.insert(source.span, name);
+        hints.insert(source.span, TableVersion::ForSystemTimeAsOf(version));
         suffixes.push(indexes[0]..=indexes[4]);
     }
     if !suffixes.is_empty() {
@@ -68,13 +99,13 @@ pub(super) fn normalize_snapshot_tokens(
 
 pub(super) fn attach_snapshots(
     statement: &mut Statement,
-    mut hints: BTreeMap<Span, String>,
+    mut hints: BTreeMap<Span, TableVersion>,
 ) -> Result<()> {
     if !matches!(statement, Statement::Query(_)) {
         return Err(Error::unsupported("snapshot sources require a SELECT"));
     }
     reject_native_table_versions(statement)?;
-    struct Attach<'a>(&'a mut BTreeMap<Span, String>);
+    struct Attach<'a>(&'a mut BTreeMap<Span, TableVersion>);
     impl VisitorMut for Attach<'_> {
         type Break = Error;
         fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Error> {
@@ -102,9 +133,7 @@ pub(super) fn attach_snapshots(
                 && let Some(table) = name.0.last()
                 && let Some(snapshot) = self.0.remove(&table.span)
             {
-                *version = Some(TableVersion::ForSystemTimeAsOf(Expr::Value(
-                    Value::SingleQuotedString(snapshot),
-                )));
+                *version = Some(snapshot);
             }
             ControlFlow::Continue(())
         }
@@ -117,7 +146,79 @@ pub(super) fn attach_snapshots(
             "snapshot requires a persistent table source",
         ));
     }
+    if let Statement::Query(query) = statement {
+        validate_read_point_sources(query)?;
+    }
     Ok(())
+}
+
+fn table_read_point(factor: &TableFactor) -> Option<&str> {
+    match factor {
+        TableFactor::Table {
+            version: Some(TableVersion::ForSystemTimeAsOf(Expr::TypedString { value, .. })),
+            ..
+        } => Some(value),
+        _ => None,
+    }
+}
+
+// The original parsed query is validated before CTE expansion or any rewrite
+// can hide a different read point or an unmarked live source.
+fn validate_read_point_sources(query: &Query) -> Result<()> {
+    #[derive(Default)]
+    struct Sources {
+        point: bool,
+        queries: usize,
+    }
+    impl Visitor for Sources {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.queries += 1;
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+            self.point |= table_read_point(factor).is_some();
+            ControlFlow::Continue(())
+        }
+    }
+    let mut sources = Sources::default();
+    let _ = query.visit(&mut sources);
+    if !sources.point {
+        return Ok(());
+    }
+    let unsupported = || {
+        Error::unsupported(
+            "MO_TS requires a single SELECT over persistent tables at the same read point",
+        )
+    };
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(unsupported());
+    };
+    let [root] = select.from.as_slice() else {
+        return Err(unsupported());
+    };
+    let point = table_read_point(&root.relation).ok_or_else(unsupported)?;
+    if sources.queries != 1
+        || query.with.is_some()
+        || root.joins.iter().any(|join| {
+            !matches!(
+                join.join_operator,
+                JoinOperator::Inner(_) | JoinOperator::LeftOuter(_)
+            ) || table_read_point(&join.relation) != Some(point)
+        })
+    {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+pub(crate) fn read_point(query: &Query) -> Option<&str> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    table_read_point(&select.from.first()?.relation)
 }
 
 pub(crate) fn has_snapshot_sources(query: &Query) -> bool {

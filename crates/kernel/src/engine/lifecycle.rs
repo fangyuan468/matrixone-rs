@@ -177,9 +177,11 @@ impl Engine {
         drop(main);
         let db = Arc::new(db);
         let stopped = Arc::new(AtomicBool::new(false));
+        let read_points = Arc::new(read_points::ReadPoints::new()?);
         let column_maintenance = Some(column_maintenance::Maintenance::start(
             db.clone(),
             stopped.clone(),
+            read_points.clone(),
         )?);
         let instance_budget = Arc::new(crate::rocks::sql_writes::InstanceBudget::default());
         let engine = Arc::new(Self {
@@ -201,6 +203,7 @@ impl Engine {
             query_results,
             temporary_database_versions: RwLock::new(BTreeMap::new()),
             stopped,
+            read_points,
             column_maintenance,
         });
         Ok(engine)

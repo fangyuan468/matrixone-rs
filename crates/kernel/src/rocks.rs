@@ -591,6 +591,11 @@ impl Database {
     }
 
     #[cfg(test)]
+    pub(crate) fn foreground_read_count(&self) -> usize {
+        self.0.foreground_reads.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
     pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
         let _visible = self.0.visibility.read()?;
         let protection = self
@@ -909,7 +914,7 @@ impl Database {
             history: Default::default(),
             history_drop_savepoints: std::cell::Cell::new(0),
             poisoned: std::cell::Cell::new(false),
-            column_access: AtomicBool::new(false),
+            column_access: AtomicUsize::new(0),
             column_pending: RefCell::new(None),
             sql_savepoints: RefCell::new(Vec::new()),
             new_column_tables: RefCell::new(BTreeMap::new()),
@@ -936,6 +941,14 @@ impl Database {
         Ok(write)
     }
 }
+impl Database {
+    /// The registry pins the same confirmed view and column watermark as an
+    /// ordinary read, without counting its idle retention as foreground work.
+    pub(crate) fn begin_retained_read(&self) -> Result<ReadTransaction> {
+        ReadTransaction::new(self.0.clone())
+    }
+}
+
 pub(crate) trait ReadableDatabase {
     fn begin_read(&self) -> Result<ReadTransaction>;
 }
@@ -1008,7 +1021,7 @@ pub(crate) struct ReadTransaction {
     snapshot: SnapshotWithThreadMode<'static, TransactionDB>,
     sql_writes: Option<Arc<sql_writes::SqlWrites>>,
     _owner: Arc<Inner>,
-    pub(crate) column_access: AtomicBool,
+    pub(crate) column_access: AtomicUsize,
     column_watermark: u64,
     foreground: bool,
 }
@@ -1134,7 +1147,7 @@ impl ReadTransaction {
             snapshot,
             sql_writes: None,
             _owner: owner,
-            column_access: AtomicBool::new(false),
+            column_access: AtomicUsize::new(0),
             column_watermark: watermark,
             foreground: false,
         })
@@ -1166,7 +1179,7 @@ pub(crate) struct WriteTransaction {
     test_closed_reads: RefCell<Vec<TestClosedRead>>,
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
-    pub(crate) column_access: AtomicBool,
+    pub(crate) column_access: AtomicUsize,
     column_pending: RefCell<Option<SqlColumnPending>>,
     sql_savepoints: RefCell<Vec<SqlSavepoint>>,
     new_column_tables: RefCell<BTreeMap<(u64, u64), PrivateTableState>>,

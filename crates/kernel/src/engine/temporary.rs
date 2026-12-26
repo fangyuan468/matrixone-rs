@@ -172,7 +172,7 @@ impl Temporary {
             definer: None,
         };
         tx.column_access
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(1, std::sync::atomic::Ordering::Release);
         let reply = crate::write::execute(
             (command, selected_rows),
             (&tx, source_view),

@@ -39,7 +39,11 @@ pub(super) struct Maintenance {
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 impl Maintenance {
-    pub(super) fn start(db: Arc<Database>, stopped: Arc<AtomicBool>) -> Result<Self> {
+    pub(super) fn start(
+        db: Arc<Database>,
+        stopped: Arc<AtomicBool>,
+        read_points: Arc<read_points::ReadPoints>,
+    ) -> Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 stop: false,
@@ -51,7 +55,7 @@ impl Maintenance {
         let state = shared.clone();
         let worker = thread::Builder::new()
             .name("column-maintenance".into())
-            .spawn(move || run(db, stopped, state))
+            .spawn(move || run(db, stopped, state, read_points))
             .map_err(storage)?;
         Ok(Self {
             shared,
@@ -195,7 +199,12 @@ fn outcome(result: io::Result<Option<CommitOutcome>>, stopped: &AtomicBool) -> b
         }
     }
 }
-fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
+fn run(
+    db: Arc<Database>,
+    stopped: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    read_points: Arc<read_points::ReadPoints>,
+) {
     Database::mark_maintenance_thread();
     let mut next_table = 0usize;
     let mut draining = false;
@@ -219,6 +228,7 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             state.wake = false;
             state.config
         };
+        read_points.reap();
         if config.pacing && !pace(&db, &shared, &stopped) {
             return;
         }
@@ -300,7 +310,12 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             && (!config.pacing || !sealed)
             && (!config.pacing || !db.foreground_busy())
         {
-            match column_catalog::try_reclaim_unreachable_objects(&db) {
+            let drained = read_points.drained_window();
+            let result = column_catalog::try_reclaim_unreachable_objects(&db);
+            if let Some(window) = drained {
+                read_points.complete_gc_window(window);
+            }
+            match result {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => {
@@ -531,7 +546,12 @@ mod tests {
         let a_file = object_root.join(format!("{a_block:016x}.mobj"));
         let b_file = object_root.join(format!("{b_block:016x}.mobj"));
         assert!(a_file.exists() && b_file.exists());
-        let maintenance = Maintenance::start(engine.db.clone(), engine.stopped.clone()).unwrap();
+        let maintenance = Maintenance::start(
+            engine.db.clone(),
+            engine.stopped.clone(),
+            engine.read_points.clone(),
+        )
+        .unwrap();
         maintenance.configure_test(4096, 4, Duration::from_millis(20));
         let deadline = Instant::now() + Duration::from_secs(10);
         while b_file.exists() {
@@ -750,8 +770,12 @@ mod tests {
             let engine =
                 Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
             engine.stop_column_maintenance_for_test();
-            let maintenance =
-                Maintenance::start(engine.db.clone(), engine.stopped.clone()).unwrap();
+            let maintenance = Maintenance::start(
+                engine.db.clone(),
+                engine.stopped.clone(),
+                engine.read_points.clone(),
+            )
+            .unwrap();
             maintenance.configure_test(4096, 4, Duration::from_millis(20));
             std::thread::sleep(Duration::from_millis(120));
             assert!(

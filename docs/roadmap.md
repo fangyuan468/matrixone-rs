@@ -13,8 +13,9 @@
 - [E-14.3 跨表写准入](compatibility.md#e14-upsert-lock)已通过独立验收。原版 MOI 能在持有版本行锁时发布升级状态并完成系统表核对。主仓同级 `matrixone-rs-evidence/e14-upsert-lock-review/acceptance.md` 保留复验材料。
 - [E-14.4 工作区列表共享锁定读](compatibility.md#e14-for-share)已通过独立验收。原版 MOI 能在系统升级时列出工作区并提交升级记录。主仓同级 `matrixone-rs-evidence/e14-for-share-review/acceptance.md` 保留复验材料。
 - [E-14.5 用户中心建表](compatibility.md#e14-charset)已通过独立验收。47 张表首建和重开均成功，合成账号可登录、修改资料并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-charset-review/acceptance.md` 保留复验材料。
-- **下一项 E-14.6 解决工作流恢复取快照失败。** [隔离空库](compatibility.md#e14-moi)启动时，MOI 用 `mo_ctl` 取得快照，再用同一时间点跨连接读取工作区和关联表。验证并发提交下的旧值、权限、回收和重启边界。对照见主仓同级 `matrixone-rs-evidence/e14-moi/recovery/acceptance.md`。
-- 随后按实际业务阻断复验租户事务自增起点、GORM 外键重连和管理员角色探测。
+- [E-14.6 工作流恢复](compatibility.md#e14-recovery)首版已通过原版 MOI 冷启动和工作流 DAO 实测。时间戳编解码和历史来源角色规则进入返修候选，待主 Agent 复验。
+- E-14.7 根据首版独立验收的工作区首次阻断复验 `init_tenant_db` 中 `workflow_template` 的自增起点。
+- 隔离调用已确认租户事务内指定自增起点受阻。GORM 外键重连和管理员角色探测继续以实际应用路径判定优先级。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。

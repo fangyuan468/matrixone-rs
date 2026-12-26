@@ -20,7 +20,7 @@ use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::{
     fmt::Write as _,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 // Match the column reader's projected-cell accounting for streamed hot rows.
@@ -860,12 +860,11 @@ fn column_point_value(schema: &Schema, value: i64) -> Cell {
 }
 
 pub(crate) struct ColumnAccess<'a> {
-    flag: &'a AtomicBool,
-    previous: bool,
+    count: &'a AtomicUsize,
 }
 impl Drop for ColumnAccess<'_> {
     fn drop(&mut self) {
-        self.flag.store(self.previous, Ordering::Release);
+        self.count.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -943,14 +942,14 @@ impl View<'_> {
     }
 
     pub(crate) fn column_access(&self) -> Option<ColumnAccess<'_>> {
-        let flag = match self {
+        let count = match self {
             Self::Read(tx, _, _) => &tx.column_access,
             Self::Write(tx, _, _) => &tx.column_access,
         };
-        Some(ColumnAccess {
-            flag,
-            previous: flag.swap(true, Ordering::AcqRel),
-        })
+        // Retained read points can serve overlapping queries. Dropping one
+        // guard cannot disarm another query's active column access.
+        count.fetch_add(1, Ordering::AcqRel);
+        Some(ColumnAccess { count })
     }
 
     pub(crate) fn column_table(&self, name: &str) -> Result<Option<(u64, Schema)>> {
@@ -1730,7 +1729,7 @@ impl View<'_> {
             self.database_exists(name.split('.').next().unwrap())?;
             // The session store is column-only. Opt in for this read snapshot so
             // schema and row access share the caller's temporary transaction.
-            tx.column_access.store(true, Ordering::Release);
+            tx.column_access.fetch_max(1, Ordering::AcqRel);
             Ok(Some(View::Read(tx, tenant, None)))
         } else {
             Ok(None)

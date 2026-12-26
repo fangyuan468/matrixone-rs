@@ -1234,6 +1234,28 @@ impl Session {
                             },
                         )
                     })
+                } else if let Some(point) = crate::sql::read_point(&query) {
+                    if !prepare {
+                        self.query_results.mark_historical();
+                    }
+                    snapshot_query::at_read_point(
+                        self,
+                        &query,
+                        point,
+                        context,
+                        prepare,
+                        column_sink,
+                    )
+                    .map(|mut reply| {
+                        reply.parameters = parameters;
+                        reply
+                    })
+                } else if !historical
+                    && cte_checks.is_empty()
+                    && let Some(reply) =
+                        sync_commit::execute_snapshot(self, &query, context, parameters, prepare)
+                {
+                    reply
                 } else if !historical
                     && cte_checks.is_empty()
                     && let Some(reply) = sync_commit::execute(self, &query, parameters, prepare)

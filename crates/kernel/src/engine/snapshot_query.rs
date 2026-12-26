@@ -162,3 +162,92 @@ impl VisitorMut for Binder<'_> {
         }
     }
 }
+
+/// Use one committed view for the entire plan. The parser has already checked
+/// that every leaf requests this exact point and that no nested source exists.
+pub(super) fn at_read_point(
+    session: &Session,
+    query: &Query,
+    point: &str,
+    mut context: crate::context::EvalContext<'_>,
+    prepare: bool,
+    column_sink: Option<&mut dyn super::ColumnResultSink>,
+) -> Result<super::Reply> {
+    check_cancel(&session.cancel)?;
+    let snapshot = session.engine.read_points.acquire(point)?;
+    let current = session.engine.db.begin_read().map_err(storage)?;
+    let permission = View::Read(&current, session.tenant, None);
+    permission.check_tenant()?;
+    let rules = session.active_relation_rules(&permission)?;
+    let historical = View::Read(&snapshot, session.tenant, None);
+    historical.check_tenant()?;
+    let _access = historical.column_access();
+    let mut query = query.clone();
+    let sqlparser::ast::SetExpr::Select(select) = query.body.as_mut() else {
+        return Err(storage("missing historical SELECT"));
+    };
+    for root in &mut select.from {
+        for factor in std::iter::once(&mut root.relation)
+            .chain(root.joins.iter_mut().map(|join| &mut join.relation))
+        {
+            let TableFactor::Table { name, version, .. } = factor else {
+                return Err(storage("missing historical table"));
+            };
+            check_cancel(&session.cancel)?;
+            let name = table_name(name, &session.database)?;
+            let (database, _) = name
+                .split_once('.')
+                .ok_or_else(|| storage("unqualified historical table"))?;
+            if historical.subscription(session.tenant, database)?.is_some() {
+                return Err(Error::unsupported(
+                    "MO_TS on subscriptions is not implemented",
+                ));
+            }
+            let Some((_, schema)) = historical
+                .column_table(&name)?
+                .filter(|(tenant, schema)| *tenant == session.tenant && !schema.view)
+            else {
+                return Err(Error::unsupported("MO_TS requires a persistent table"));
+            };
+            let ids = schema
+                .database_id
+                .zip(schema.id)
+                .ok_or_else(|| storage("missing historical table identity"))?;
+            if let Some(principal) = &session.principal {
+                roles::authorize_snapshot_select(
+                    &permission,
+                    principal,
+                    &name,
+                    ids,
+                    session.secondary_roles,
+                    &session.cancel,
+                )?;
+            }
+            if permission.snapshot_privilege_scope(&name, ids.0, ids.1)? != name {
+                return Err(roles::denied());
+            }
+            if rules
+                .as_ref()
+                .is_some_and(|rules| rules.contains_key(&name))
+            {
+                return Err(Error::unsupported(
+                    "MO_TS on a source with an active relation rule is not implemented",
+                ));
+            }
+            *version = None;
+        }
+    }
+    // No subquery source or sequence owner can bypass authorization of leaves.
+    context.subqueries = None;
+    crate::execute::route::Route::select_general_for_caller(
+        &query,
+        &historical,
+        None,
+        context,
+        &session.cancel,
+        prepare,
+        None,
+        column_sink,
+    )
+    .map(|(reply, _)| reply)
+}

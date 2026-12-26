@@ -50,6 +50,7 @@ pub(crate) mod protected_databases;
 pub(crate) mod publication;
 mod publication_sql;
 mod query_result;
+mod read_points;
 mod relation_catalog;
 mod role_rules;
 mod role_sql;
@@ -171,6 +172,7 @@ pub struct Engine {
     // Transient generations prevent session aliases surviving DROP/recreate.
     temporary_database_versions: RwLock<BTreeMap<String, u64>>,
     stopped: Arc<AtomicBool>,
+    read_points: Arc<read_points::ReadPoints>,
     column_maintenance: Option<column_maintenance::Maintenance>,
 }
 

@@ -83,9 +83,15 @@ pub(crate) fn projection_column(
                     || crate::json::Modifier::for_function(&name).is_some()
             })
         });
+    let json_unquote = expression.is_some_and(|expr| {
+        matches!(crate::bind::unparenthesized(expr), Expr::Function(function)
+            if function.name.to_string().eq_ignore_ascii_case("json_unquote"))
+    });
     match (&field.kind, direct) {
         (Kind::Json, false) if !default_json_width => column.length = Some(u32::MAX as usize),
-        (Kind::Varchar(length), _) => {
+        // JSON_UNQUOTE has a normal VARCHAR result in MO's protocol. Keep
+        // the default VARCHAR width instead of the JSON arrow BLOB mapping.
+        (Kind::Varchar(length), _) if !json_unquote => {
             column.length = Some(if direct || *length != 65535 {
                 *length
             } else {

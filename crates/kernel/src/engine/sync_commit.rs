@@ -3,7 +3,11 @@ use super::*;
 use crate::kv::ReadableTable;
 use crate::storage::{CATALOG, View};
 use crate::types::Schema;
-use sqlparser::ast::{Expr, Function, Ident, ObjectName, Query, SelectItem, SetExpr, Value};
+use sqlparser::ast::{
+    CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, Ident,
+    ObjectName, Query, SelectItem, SetExpr, TableFactor, Value, Visit, Visitor,
+};
+use std::ops::ControlFlow;
 
 fn constant_string(expr: &Expr) -> Result<&str> {
     match expr {
@@ -368,6 +372,174 @@ fn control_args(function: &Function) -> Result<[&Expr; 3]> {
     Ok([args[0], args[1], args[2]])
 }
 
+fn is_control(function: &Function) -> bool {
+    matches!(function.name.0.as_slice(), [name] if name.value.eq_ignore_ascii_case("mo_ctl"))
+}
+
+fn is_snapshot_command(function: &Function) -> bool {
+    is_control(function)
+        && matches!(&function.args, FunctionArguments::List(args)
+        if matches!(args.args.get(1), Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)))
+            if constant_string(crate::bind::unparenthesized(expr)).is_ok_and(|value| value.eq_ignore_ascii_case("GetSnapshot"))))
+}
+
+fn snapshot_projection(query: &mut Query) -> Result<&mut Expr> {
+    let unsupported = || Error::unsupported("GetSnapshot requires a constant scalar SELECT");
+    // Restrict the side-effecting expression to a query with exactly one
+    // evaluation. Reject WHERE, LIMIT, INTO and other cardinality changes.
+    let mut shape = query.clone();
+    let SetExpr::Select(select) = shape.body.as_mut() else {
+        return Err(unsupported());
+    };
+    select.projection.clear();
+    select.from.clear();
+    if shape != crate::sql::bare_query(SetExpr::Select(Box::new(crate::sql::empty_select()))) {
+        return Err(unsupported());
+    }
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        unreachable!();
+    };
+    let [projection] = select.projection.as_mut_slice() else {
+        return Err(unsupported());
+    };
+    if let SelectItem::UnnamedExpr(expr) = projection {
+        let alias = Ident::new(crate::labels::expression(expr));
+        *projection = SelectItem::ExprWithAlias {
+            expr: expr.clone(),
+            alias,
+        };
+    }
+    let SelectItem::ExprWithAlias { expr, .. } = projection else {
+        return Err(unsupported());
+    };
+    match select.from.as_mut_slice() {
+        [] => Ok(expr),
+        [source]
+            if source.joins.is_empty()
+                && matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) =>
+        {
+            let TableFactor::Derived {
+                lateral: false,
+                subquery,
+                ..
+            } = &mut source.relation
+            else {
+                return Err(unsupported());
+            };
+            snapshot_projection(subquery)
+        }
+        _ => Err(unsupported()),
+    }
+}
+
+fn replace_snapshot_call(expr: &mut Expr, point: &str) -> Result<()> {
+    if let Expr::Nested(inner) = expr {
+        return replace_snapshot_call(inner, point);
+    }
+    let invalid_shape = || Error::unsupported("GetSnapshot requires a constant scalar SELECT");
+    let Expr::Function(function) = expr else {
+        return Err(invalid_shape());
+    };
+    if is_snapshot_command(function) {
+        let [service, _, parameter] = control_args(function)?;
+        if !constant_string(crate::bind::unparenthesized(service))?.eq_ignore_ascii_case("cn")
+            || !matches!(crate::bind::unparenthesized(parameter), Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) if value.is_empty())
+        {
+            return Err(unsupported(
+                "GetSnapshot requires CN and an empty parameter",
+            ));
+        }
+        let result = serde_json::json!({"method": "GETSNAPSHOT", "result": point});
+        *expr = Expr::Cast {
+            kind: CastKind::Cast,
+            expr: Box::new(Expr::Value(Value::SingleQuotedString(format!(
+                "{}\n",
+                serde_json::to_string_pretty(&result).map_err(storage)?,
+            )))),
+            data_type: DataType::Char(None),
+            format: None,
+        };
+        return Ok(());
+    }
+
+    let args = crate::bind::args(function)?;
+    let name = function.name.to_string().to_ascii_lowercase();
+    match (name.as_str(), args.as_slice()) {
+        ("json_unquote", [_]) => (),
+        ("json_extract", [_, path]) => {
+            constant_string(path)?;
+        }
+        _ => return Err(invalid_shape()),
+    }
+    let FunctionArguments::List(args) = &mut function.args else {
+        unreachable!();
+    };
+    let FunctionArg::Unnamed(FunctionArgExpr::Expr(inner)) = &mut args.args[0] else {
+        unreachable!();
+    };
+    replace_snapshot_call(inner, point)
+}
+
+pub(super) fn execute_snapshot(
+    session: &Session,
+    query: &Query,
+    context: EvalContext<'_>,
+    parameters: usize,
+    prepare: bool,
+) -> Option<Result<Reply>> {
+    struct Call;
+    impl Visitor for Call {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(expr, Expr::Function(function) if is_snapshot_command(function)) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    if !query.visit(&mut Call).is_break() {
+        return None;
+    }
+    Some(session.with_view(|view| {
+        if session.tenant != 0 || session.principal.is_some() {
+            return Err(roles::denied());
+        }
+        if parameters != 0 {
+            return Err(Error::unsupported(
+                "parameterized mo_ctl is not implemented",
+            ));
+        }
+        let mut rewritten = query.clone();
+        replace_snapshot_call(snapshot_projection(&mut rewritten)?, "0-0")?;
+        let (description, _) = crate::execute::route::Route::describe_select(
+            &rewritten,
+            &view,
+            context,
+            &session.cancel,
+        )?;
+        if prepare {
+            return Ok(description);
+        }
+        let points = &session.engine.read_points;
+        let point = points.capture(session)?;
+        let mut rewritten = query.clone();
+        replace_snapshot_call(snapshot_projection(&mut rewritten)?, &point.id)?;
+        let reply = session.engine.execution.select(
+            &rewritten,
+            &view,
+            &session.engine.sequences,
+            context,
+            &session.cancel,
+            None,
+        )?;
+        check_cancel(&session.cancel)?;
+        points.publish(point)?;
+        Ok(reply)
+    }))
+}
+
 pub(super) fn execute(
     session: &Session,
     query: &Query,
@@ -395,7 +567,7 @@ pub(super) fn execute(
     let Expr::Function(function) = expression else {
         return None;
     };
-    if function.name.0.len() != 1 || !function.name.0[0].value.eq_ignore_ascii_case("mo_ctl") {
+    if !is_control(function) {
         return None;
     }
     Some(session.with_view(|view| {

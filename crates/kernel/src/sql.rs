@@ -42,6 +42,7 @@ use parse::{drop_index, parse_details, show_index};
 use relation::{
     normalize_dual, normalize_dual_sources, validate_nested_select_locks, validate_select_locks,
 };
+pub(crate) use snapshot::read_point;
 use snapshot::{parse_snapshot_statement, reject_native_table_versions};
 use sqlparser::ast::*;
 use sqlparser::dialect::MySqlDialect;
