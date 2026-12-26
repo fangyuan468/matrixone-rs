@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-27 — E-14.4 工作区列表共享锁定读候选
+
+- 读已提交支持顶层持久单表 FOR SHARE。按已绑定的物理主键获取共享锁，冲突释放后重新授权并刷新结果。锁升级、事务释放、预算和明确拒绝的边界见 [ADR 0203](docs/adr/0203-service-repeatable-read.md#rc-的-select-for-share)。原版应用待独立验收。
+
 ### 2026-12-27 — E-14.3 跨表写准入
 
 - 读已提交下，符合[锁范围条件](docs/adr/0174-local-row-locks.md#e-143-自动提交-upsert-与缺表-drop)的自动提交单表 VALUES UPSERT 可与异表行锁并存。缺表删除和已有表幂等建表仅在[语句、对象和事务条件](docs/adr/0174-local-row-locks.md#e-143-已有表的幂等建表)满足并复核权限后免去全局写等待。

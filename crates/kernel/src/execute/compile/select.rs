@@ -61,7 +61,7 @@ pub(super) fn plain_select(query: &Query) -> Option<&Select> {
     let mut shell = query.clone();
     *shell.body = SetExpr::Select(Box::new(remainder));
     shell.order_by = None;
-    if crate::sql::select_for_update(query).ok()? {
+    if crate::sql::select_lock_mode(query).ok()?.is_some() {
         // The session owns lock acquisition. The physical plan only adds row
         // identities when the caller requests a lock trace.
         shell.locks.clear();

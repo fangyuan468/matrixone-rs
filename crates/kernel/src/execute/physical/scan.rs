@@ -414,6 +414,29 @@ impl ScanOp {
                             emit(row)
                         },
                     )
+                } else if let Some(ScanLookup::SecondaryIndex { index, values, .. }) = &self.lookup
+                {
+                    let keys = crate::storage::lookup(
+                        active_view,
+                        &self.table,
+                        &base_schema,
+                        index,
+                        values,
+                        exec.cancel,
+                    )?;
+                    let bytes = keys.iter().map(String::capacity).sum::<usize>();
+                    let _memory = exec
+                        .budget
+                        .reserve(bytes + keys.capacity() * size_of::<String>())?;
+                    active_view.for_each_row_by_key(
+                        &self.table,
+                        keys,
+                        exec.cancel,
+                        &mut |(key, mut row)| {
+                            append_key(&mut row, key)?;
+                            emit(row)
+                        },
+                    )
                 } else {
                     active_view.for_each_row(
                         &self.table,

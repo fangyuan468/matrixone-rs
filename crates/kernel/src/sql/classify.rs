@@ -10,7 +10,8 @@ use super::parse::{parse, parse_with_dialect};
 use super::relation::{
     MAX_JOIN_SOURCES, contains_dual, derived_source, global_count, has_derived_source,
     is_global_join_count, is_multi, multi_update, one, projected_delete, relation,
-    select_for_update, sources, update_query_table, validate_except_quantifier,
+    select_lock_mode, shared_select_source, sources, update_query_table,
+    validate_except_quantifier,
 };
 use super::snapshot::has_snapshot_sources;
 use crate::bind::validate_expr;
@@ -316,7 +317,10 @@ pub(super) fn classify_snapshot_select(
 // A derived source recursively classifies its SELECT. Keep the unrelated
 // statement variants and their large temporaries off each nested stack frame.
 fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Command> {
-    let for_update = select_for_update(query)?;
+    let lock_mode = select_lock_mode(query)?;
+    if lock_mode == Some(LockType::Share) {
+        shared_select_source(query)?;
+    }
     if matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
         validate_set_operation(query, count, check_shape, 0)?;
         if check_shape {
@@ -390,8 +394,11 @@ fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Comm
     if let Some(offset) = &query.offset {
         canonical += &format!(" OFFSET {}{}", offset.value, offset.rows);
     }
-    if for_update {
-        canonical += " FOR UPDATE";
+    if let Some(mode) = lock_mode {
+        canonical += match mode {
+            LockType::Update => " FOR UPDATE",
+            LockType::Share => " FOR SHARE",
+        };
     }
     if check_shape {
         let mut shape = query.clone();

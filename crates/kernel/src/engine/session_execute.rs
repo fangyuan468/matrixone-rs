@@ -699,10 +699,24 @@ impl Session {
         } else {
             None
         };
+        let lock_mode = match &command {
+            crate::sql::Command::Select(query, _) => crate::sql::select_lock_mode(query)?,
+            _ => None,
+        };
+        let share = matches!(lock_mode, Some(sqlparser::ast::LockType::Share));
+        if share && let crate::sql::Command::Select(query, _) = &command {
+            select_lock::check_query(query, true)?;
+            if self.remap_hint || !cte_checks.is_empty() {
+                return Err(crate::row_identity::unsupported());
+            }
+            if !prepare && self.transaction_isolation() != TransactionIsolation::ReadCommitted {
+                return Err(Error::unsupported("FOR SHARE requires READ COMMITTED"));
+            }
+        }
         let select_lock = !prepare
             && match &command {
                 crate::sql::Command::Select(query, _) => {
-                    crate::sql::select_for_update(query)?
+                    lock_mode.is_some()
                         && matches!(query.body.as_ref(), sqlparser::ast::SetExpr::Select(_))
                         && !crate::sql::sources(query)?.is_empty()
                 }
@@ -719,9 +733,12 @@ impl Session {
             if select_lock && self.transaction_isolation() == TransactionIsolation::ReadCommitted {
                 (|| {
                     if let crate::sql::Command::Select(query, _) = &command {
-                        locked_reply = self.try_select_row_locks(query, &cte_checks)?;
+                        locked_reply = self.try_select_row_locks(query, &cte_checks, share)?;
                     }
                     if locked_reply.is_none() {
+                        if share {
+                            return Err(crate::row_identity::unsupported());
+                        }
                         let candidate = row_lock_sql::candidate(self, &command)?;
                         let (logical, _) =
                             self.acquire_sql_lock(&command, candidate.as_ref(), false)?;
@@ -1207,6 +1224,16 @@ impl Session {
                 if let Some(mut reply) = locked_reply {
                     reply.parameters = parameters;
                     Ok(reply)
+                } else if share {
+                    self.with_view(|view| {
+                        let _access = view.column_access();
+                        select_source::select(self, &query, &view, context, prepare).map(
+                            |(mut reply, _)| {
+                                reply.parameters = parameters;
+                                reply
+                            },
+                        )
+                    })
                 } else if !historical
                     && cte_checks.is_empty()
                     && let Some(reply) = sync_commit::execute(self, &query, parameters, prepare)

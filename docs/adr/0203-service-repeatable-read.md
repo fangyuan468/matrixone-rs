@@ -46,3 +46,13 @@ DuckDB 在目标行检查版本冲突，并在提交互斥区内完成发布。m
 该估算通过现有 `Charge` 作为暂存预留传入 `write.rs`。行的源值和转换结果继续由行持有方计费，`Charge::replace` 在结果容量安装后归还重叠期额度。密集短节点会随节点数增加结构费用，长字符串不会再按固定倍率扩张。事务 32 MiB 和实例 128 MiB 上限保持不变。正常预算内的非法 JSON 仍在执行期返回 20301/HY000，并只回滚当前语句，先前私有写和事务状态保持有效。
 
 取舍依据是固定 MO 文本转换入口按 token 解析并构建节点，DuckDB 将转换临时分配绑定到局部生命周期。mors 继续使用 `serde_json` 和现有规范化输出，不引入 ByteJSON 存储布局变化，也不改变重复键、键长度、Unicode、转义、负零和诊断语义。内核集成测试验证 300,002 字节字符串的 RR 快照复制，真实 MySQL 客户端覆盖普通语句、SQL PREPARE 和二进制 PREPARE。
+
+## RC 的 SELECT FOR SHARE
+
+顶层持久单表查询可在 RC 下使用无修饰 FOR SHARE。执行器追踪经过过滤和排序的物理行键，覆盖有声明主键的列存表，含字符串主键和普通二级索引等值访问。准备期只绑定、授权和描述结果。执行时按表身份和行键申请共享锁，刷新 RC 视图并重新授权、绑定和核对身份。行集合变化时回收本语句新增的锁再申请。查询只接受可安全重验的表达式。锁以事务为生命周期，隐式单语句事务在查询结束时释放。回滚到保存点恢复私有写，已成功语句的锁继续持有到事务结束。单次追踪沿用最多 65,536 次行身份扫描和 1,024 个匹配键的上限，暂存键与持有锁计入事务和实例预算。超限返回 1037/HY001。未证明身份或语义的形态（包括视图、临时表、子查询、CTE、连接、聚合、LIMIT/OFFSET 和锁修饰）返回 1235/0A000。RR 及本地快照模式下 FOR SHARE 返回 1235/0A000，既有 FOR UPDATE 遵循本 ADR 的快照契约。
+
+共享行锁允许其他共享读者，与同键独占、覆盖该键的写范围、逻辑全局独占冲突。写者、独占读和共享转独占使用同一个等待队列、预算和死锁检测。升级追加可回退的独占申请，失败仍保留事务此前取得的锁。已有独占可覆盖同键共享请求。当前语句刷新期间保留现有逻辑意向，防止目录写入跨越身份重验。RR 写集沿现有锁准入参与冲突判断。
+
+与工作区表同形的字符串主键等值写入可沿用点锁，即使表有自动更新时间列。只有能证明该次操作不会自动改动主键和唯一键、也无需在准入时重算自动更新时间，才放宽原有整表范围。删除只计旧唯一键，更新非唯一列时唯一键维持原值。可能改变这些键并依赖自动更新求值的写入继续使用保守范围。
+
+[固定 MO 查询规划](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L2982) 只处理 FOR UPDATE，[锁服务测试](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/lockservice/lock_table_local_test.go#L1212) 验证独占挡住共享请求。[较新上游](https://github.com/matrixorigin/matrixone/blob/6411de3c9adcb520db4a052072aeb22ef314c5ac/pkg/sql/plan/query_builder.go#L6605-L6615) 将模式传给最终锁目标。固定 4.2.9 镜像在直接语句、SQL PREPARE 和二进制 PREPARE 上支持普通共享读。显式事务竞争者探针有 7 项升级冲突异常，自动提交竞争者有 4 项。保持 [InnoDB 共享及独占冲突规则](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking.html)，以 MySQL 8.0.46 对相同显式事务探针的结果为独立对照，升级差异单列。[DuckDB](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/transaction/duck_transaction_manager.cpp#L419-L439) 的乐观提交检查不能提供读者持锁等待，mors 沿用 RC 等待与同步发布。对照证据见主仓同级 `matrixone-rs-evidence/e14-moi/share/acceptance.md`。

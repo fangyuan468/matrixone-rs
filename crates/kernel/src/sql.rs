@@ -24,9 +24,9 @@ pub(crate) use normalize::rank_mode;
 pub(crate) use parse::{parse, parse_legacy};
 pub(crate) use relation::{
     aliased_schema, derived_source, has_derived, has_derived_source, is_multi, multi_update,
-    projected_delete, projected_update, projected_write, relation, select_for_update, sources,
-    subquery_body, update_query_table, update_sources, validate_except_quantifier,
-    validate_index_hints,
+    projected_delete, projected_update, projected_write, relation, select_lock_mode,
+    shared_select_source, sources, subquery_body, update_query_table, update_sources,
+    validate_except_quantifier, validate_index_hints,
 };
 pub(crate) use snapshot::{has_snapshot_sources, is_snapshot_show, validate_legacy_snapshot_query};
 

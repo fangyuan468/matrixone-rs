@@ -718,7 +718,6 @@ fn classify_in_context(
         {
             let mut locks = None;
             if schema.extended_primary_format()
-                && (!write || schema.fields.iter().all(|field| field.on_update.is_none()))
                 && let Some(predicate) = selection
                 && let Some(primary) = exact_primary(predicate, &schema, context)
             {
@@ -1049,6 +1048,14 @@ fn extended_point_locks(
     context: EvalContext<'_>,
 ) -> Result<Option<Vec<row_locks::Lock>>> {
     let (name, schema, table_id) = target;
+    if assignments.is_some()
+        && schema
+            .primary
+            .iter()
+            .any(|&i| schema.fields[i].on_update.is_some())
+    {
+        return Ok(None);
+    }
     let kinds: Vec<_> = schema
         .primary
         .iter()
@@ -1059,7 +1066,7 @@ fn extended_point_locks(
     if !write || !schema.secondary_indexes().any(|index| index.unique) {
         return Ok(Some(locks));
     }
-    if !hidden_write_shape(schema)
+    if !narrow_write_shape(schema)
         || assignments.is_some_and(|assignments| {
             !assignments
                 .iter()
@@ -1080,13 +1087,31 @@ fn extended_point_locks(
     let Some(row) = view.column_row_by_primary(name, view.tenant(), schema, primary)? else {
         return Ok(Some(locks));
     };
-    let updated = if let Some(assignments) = &assignments {
-        let Ok(updated) = crate::write::updated_row(&row, assignments, schema, context) else {
-            return Ok(None);
-        };
-        Some(updated)
-    } else {
-        None
+    let updated = match &assignments {
+        Some(assignments) if schema.fields.iter().all(|field| field.on_update.is_none()) => {
+            let Ok(updated) = crate::write::updated_row(&row, assignments, schema, context) else {
+                return Ok(None);
+            };
+            Some(updated)
+        }
+        Some(assignments) => {
+            // Unchanged unique keys come from the original row. Keep the
+            // table scope if the write needs to compute a new unique key.
+            if schema
+                .secondary_indexes()
+                .filter(|index| index.unique)
+                .any(|index| {
+                    index.columns.iter().any(|&column| {
+                        schema.fields[column].on_update.is_some()
+                            || assignments.iter().any(|&(target, _)| target == column)
+                    })
+                })
+            {
+                return Ok(None);
+            }
+            None
+        }
+        None => None,
     };
     locks.extend(unique_locks(
         &view.key(name),
@@ -1678,10 +1703,12 @@ pub(super) fn supports_staged_hidden_delete(
 }
 
 fn hidden_write_shape(schema: &Schema) -> bool {
+    narrow_write_shape(schema) && schema.fields.iter().all(|field| field.on_update.is_none())
+}
+
+fn narrow_write_shape(schema: &Schema) -> bool {
     schema.fields.iter().all(|field| {
-        !field.auto_increment
-            && field.on_update.is_none()
-            && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
+        !field.auto_increment && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
     }) && narrow_indexes(schema)
 }
 

@@ -136,6 +136,27 @@ pub(super) fn execute_with_sink(
     {
         authorize_query_relations(session, query, view)?;
     }
+    if matches!(
+        crate::sql::select_lock_mode(query)?,
+        Some(sqlparser::ast::LockType::Share)
+    ) {
+        let relation = crate::sql::shared_select_source(query)?;
+        let name = crate::schema::table_name(relation, context.database)?;
+        if crate::views::definition(view, &name)?.is_some()
+            || view.schema(&name)?.primary.is_empty()
+        {
+            return Err(crate::row_identity::unsupported());
+        }
+        let binding = crate::row_identity::Trace::default();
+        let trace = match context.lock_trace {
+            Some(trace) if trace.is_shared() => trace,
+            None if prepare => &binding,
+            _ => return Err(crate::row_identity::unsupported()),
+        };
+        // Register the source even when planning can eliminate the scan.
+        // The same descriptor lookup is repeated after lock handoff.
+        crate::query::lock_source(trace, view, &name)?;
+    }
     crate::execute::route::Route::select_general_for_caller(
         query,
         view,

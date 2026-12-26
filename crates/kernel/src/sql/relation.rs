@@ -437,25 +437,44 @@ pub(crate) fn subquery_body(mut query: &Query) -> &Query {
     query
 }
 
-pub(crate) fn select_for_update(query: &Query) -> Result<bool> {
+pub(crate) fn select_lock_mode(query: &Query) -> Result<Option<LockType>> {
     match query.locks.as_slice() {
-        [] => Ok(false),
+        [] => Ok(None),
         [
             LockClause {
-                lock_type: LockType::Update,
+                lock_type: lock_type @ (LockType::Update | LockType::Share),
                 of: None,
                 nonblock: None,
             },
-        ] => Ok(true),
+        ] => Ok(Some(*lock_type)),
         _ => Err(Error::unsupported(
-            "only SELECT ... FOR UPDATE is implemented",
+            "SELECT locking clause is not implemented",
         )),
     }
 }
 
+pub(crate) fn shared_select_source(query: &Query) -> Result<&ObjectName> {
+    let unsupported = || Error::unsupported("FOR SHARE requires a top-level single-table SELECT");
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(unsupported());
+    };
+    let [source] = select.from.as_slice() else {
+        return Err(unsupported());
+    };
+    if query.with.is_some() || query.limit.is_some() || query.offset.is_some() {
+        return Err(unsupported());
+    }
+    relation(source)
+}
+
 pub(super) fn validate_select_locks(statement: &Statement) -> Result<()> {
     let root = match statement {
-        Statement::Query(query) => Some(query.as_ref()),
+        Statement::Query(query) => {
+            if matches!(select_lock_mode(query)?, Some(LockType::Share)) {
+                shared_select_source(query)?;
+            }
+            Some(query.as_ref())
+        }
         _ => None,
     };
     validate_nested_select_locks(statement, root)

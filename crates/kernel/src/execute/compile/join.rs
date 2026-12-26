@@ -474,7 +474,11 @@ pub(super) fn build_leaf_node(
             crate::expr::primary_key_prefix(Some(local_where), schema, cenv.context)
         {
             Some(ScanLookup::PrimaryPrefix(values))
-        } else if !src.include_row_key
+        } else if (!src.include_row_key
+            || cenv
+                .context
+                .lock_trace
+                .is_some_and(crate::row_identity::Trace::is_shared))
             && let Some((index, values)) =
                 crate::expr::secondary_lookup(Some(local_where), schema, cenv.context)
         {

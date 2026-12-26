@@ -11,7 +11,7 @@
 - [E-14.1 多列量化比较](compatibility.md#e14-row-any) 已通过独立验收。四份原例的 19 条差异降至 8 条，未增加回归，UPDATE 量化子查询仍不支持。主仓同级 `matrixone-rs-evidence/e14-row-any-review/acceptance.md` 保留定版复验。
 - [E-14.2 本地提交可见进度](compatibility.md#e14-logtail)已通过独立验收。MOI 已能采样提交位置并跨连接等待。固定 MO 没有此函数，按增强登记。[空库验收](compatibility.md#e14-moi)仍受阻。主仓同级 `matrixone-rs-evidence/e14-logtail-review/acceptance.md` 保留定版复验。
 - [E-14.3 跨表写准入](compatibility.md#e14-upsert-lock)已通过独立验收。原版 MOI 能在持有版本行锁时发布升级状态并完成系统表核对。主仓同级 `matrixone-rs-evidence/e14-upsert-lock-review/acceptance.md` 保留复验材料。
-- **下一项 E-14.4 解决工作区列表的共享锁定读。** [空库启动](compatibility.md#e14-moi)在 `SELECT … FOR SHARE` 报 1235。须允许多个读者并存，等待冲突写入结束后重读，并保护锁升级、回滚和权限。镜像的锁升级差异见主仓同级 `matrixone-rs-evidence/e14-moi/share/acceptance.md`。
+- [E-14.4 工作区列表共享锁定读](compatibility.md#e14-for-share)在基点 `6fe44d11` 上留候选。按 [开发接续流程](../DEVELOPMENT.md#验收与收尾)由主 Agent 独立复验和集成，核对原版 MOI 能否跨过[空库启动](compatibility.md#e14-moi)的工作区列表。
 - 随后复验用户中心的文本列字符集与二进制排序声明、租户事务自增起点和 GORM 外键重连。按实际业务阻断调整优先级。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 

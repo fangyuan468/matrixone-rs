@@ -2,7 +2,7 @@ use super::bind_params::{Bind, BoundParameters, group_parameter_output};
 use super::classify::classify;
 use super::command::{Command, bare_query, empty_select};
 use super::parse::parse_details;
-use super::relation::{normalize_dual, select_for_update};
+use super::relation::{normalize_dual, select_lock_mode};
 use crate::context::GroupBindings;
 use crate::types::*;
 use sqlparser::ast::*;
@@ -451,7 +451,7 @@ pub(super) fn lower_nonrecursive_with_capture(
     }
     if with.recursive {
         if !write
-            && matches!(select_for_update(query), Ok(true))
+            && matches!(select_lock_mode(query), Ok(Some(LockType::Update)))
             && binds_direct_recursive_cte(&query.body, &with)
         {
             return Err(Error::new(

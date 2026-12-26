@@ -262,7 +262,6 @@ fn empty_sources_do_not_lock_and_unsupported_lock_clauses_stay_explicit() {
     assert!(!reply.in_transaction);
     for query in [
         "SELECT 1 FOR UPDATE",
-        "SELECT id FROM t FOR SHARE",
         "SELECT id FROM t FOR UPDATE NOWAIT",
         "SELECT id FROM t FOR UPDATE SKIP LOCKED",
         "SELECT id FROM t FOR UPDATE OF t",
@@ -273,6 +272,170 @@ fn empty_sources_do_not_lock_and_unsupported_lock_clauses_stay_explicit() {
         assert!(session.execute(query, &[], false).is_err(), "{query}");
     }
 
+    let snapshot_error = session
+        .execute("SELECT id FROM t FOR SHARE", &[], false)
+        .unwrap_err();
+    assert_eq!((snapshot_error.code, snapshot_error.state), (1235, "0A000"));
+
     let mut writer = fixture.session();
     sql(&mut writer, "INSERT INTO t VALUES(2,200)");
+}
+
+#[test]
+fn read_committed_for_share_keeps_point_locks_and_own_writes() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    let mut c = f.session();
+    sql(
+        &mut a,
+        "CREATE TABLE work(id VARCHAR(16) PRIMARY KEY, s INT, v INT, tag VARCHAR(16) UNIQUE, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, KEY by_status(s))",
+    );
+    sql(&mut a, "CREATE TABLE other(id INT PRIMARY KEY, v INT)");
+    sql(
+        &mut a,
+        "INSERT INTO work(id,s,v,tag) VALUES('c',1,30,'tc'),('a',1,10,'ta'),('b',2,20,'tb')",
+    );
+    sql(&mut a, "INSERT INTO other VALUES(1,10)");
+    for session in [&mut a, &mut b, &mut c] {
+        sql(session, "SET lock_wait_timeout=1");
+    }
+    let filtered = "SELECT id,v FROM work WHERE s=? ORDER BY id FOR SHARE";
+    sql(&mut a, "BEGIN");
+    let prepared = a.execute(filtered, &[], true).unwrap();
+    assert_eq!(prepared.parameters, 1);
+    assert_eq!(prepared.columns.len(), 2);
+    sql(&mut c, "UPDATE work SET v=31 WHERE id='c'");
+    let rows = a.execute(filtered, &[Cell::Int(1)], false).unwrap().rows;
+    assert_eq!(
+        rows,
+        [
+            vec![Cell::Text("a".into()), Cell::Int(10)],
+            vec![Cell::Text("c".into()), Cell::Int(31)]
+        ]
+    );
+    sql(&mut b, "BEGIN");
+    assert_eq!(
+        b.execute(filtered, &[Cell::Int(1)], false).unwrap().rows,
+        rows
+    );
+    let sessions = [&mut a, &mut b, &mut c];
+    for (session, query) in [
+        (0, "UPDATE work SET v=11 WHERE id='a'"),
+        (1, "SELECT id FROM work WHERE id='a' FOR UPDATE"),
+        (2, "DELETE FROM work WHERE id='c'"),
+        (2, "UPDATE work SET id='a' WHERE id='b'"),
+    ] {
+        let error = sessions[session].execute(query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1205, "HY000"), "{query}");
+    }
+    sql(&mut c, "UPDATE work SET v=21 WHERE id='b'");
+    sql(&mut c, "UPDATE other SET v=11 WHERE id=1");
+    sql(&mut b, "ROLLBACK");
+    let error = c
+        .execute("DELETE FROM work WHERE id='c'", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1205);
+    sql(&mut a, "SAVEPOINT keep_share");
+    sql(&mut a, "UPDATE work SET v=12 WHERE id='a'");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM work WHERE id='a' FOR SHARE").rows,
+        [vec![Cell::Int(12)]]
+    );
+    let error = b
+        .execute("SELECT v FROM work WHERE id='a' FOR SHARE", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1205, "HY000"));
+    sql(&mut a, "ROLLBACK TO SAVEPOINT keep_share");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM work WHERE id='a' FOR SHARE").rows,
+        [vec![Cell::Int(10)]]
+    );
+    // Savepoint rollback restores the staged write set. Its logical row
+    // locks remain held until the transaction ends.
+    let error = b
+        .execute("SELECT v FROM work WHERE id='a' FOR SHARE", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1205, "HY000"));
+    assert_eq!(
+        c.execute("DELETE FROM work WHERE id='a'", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    drop(a);
+    sql(&mut c, "DELETE FROM work WHERE id='a'");
+    assert_eq!(
+        c.execute(filtered, &[Cell::Int(1)], false).unwrap().rows,
+        [vec![Cell::Text("c".into()), Cell::Int(31)]]
+    );
+    sql(&mut b, "DELETE FROM work WHERE id='c'");
+}
+
+#[test]
+fn for_share_rejects_sources_and_expressions_without_a_safe_locking_plan() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut s = f.session();
+    for ddl in [
+        "CREATE TABLE t(id INT PRIMARY KEY)",
+        "CREATE TEMPORARY TABLE tmp(id INT PRIMARY KEY)",
+        "CREATE TABLE heap(id INT)",
+        "CREATE VIEW v AS SELECT id FROM t",
+    ] {
+        sql(&mut s, ddl);
+    }
+    assert!(
+        sql(&mut s, "SELECT id FROM t WHERE id=1 FOR SHARE")
+            .rows
+            .is_empty()
+    );
+    for prepare in [false, true] {
+        let error = s.execute("SELECT 1 FOR SHARE", &[], prepare).unwrap_err();
+        assert_eq!((error.code, error.state), (1064, "HY000"));
+    }
+    for q in [
+        "SELECT 1 FROM dual FOR SHARE",
+        "SELECT id FROM tmp FOR SHARE",
+        "SELECT id FROM heap FOR SHARE",
+        "SELECT id FROM v FOR SHARE",
+        "SELECT id FROM t FOR SHARE OF t",
+        "SELECT id FROM t FOR SHARE NOWAIT",
+        "SELECT id FROM t FOR SHARE SKIP LOCKED",
+        "SELECT id FROM t FOR SHARE FOR UPDATE",
+        "SELECT id FROM t UNION SELECT id FROM t FOR SHARE",
+        "SELECT id FROM t WHERE EXISTS(SELECT id FROM t FOR SHARE)",
+        "WITH x AS (SELECT id FROM t) SELECT id FROM x FOR SHARE",
+        "SELECT t.id FROM t JOIN t AS u ON t.id=u.id FOR SHARE",
+        "SELECT id FROM (SELECT id FROM t) AS d FOR SHARE",
+        "SELECT DISTINCT id FROM t FOR SHARE",
+        "SELECT COUNT(*) FROM t FOR SHARE",
+        "SELECT RAND() FROM t FOR SHARE",
+        "SELECT id FROM t LIMIT 1 FOR SHARE",
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).unwrap_err();
+            assert_eq!((error.code, error.state), (1235, "0A000"), "{q}");
+        }
+    }
+
+    let rr = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::Snapshot, false)
+            .unwrap()
+    });
+    let mut reader = rr.session();
+    let mut writer = rr.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut writer, "INSERT INTO t VALUES(1,10)");
+    sql(&mut reader, "BEGIN");
+    sql(&mut writer, "UPDATE t SET v=20 WHERE id=1");
+    let error = reader
+        .execute("SELECT v FROM t FOR SHARE", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM t FOR UPDATE").rows,
+        [vec![Cell::Int(10)]]
+    );
+    sql(&mut writer, "UPDATE t SET v=30 WHERE id=1");
+    sql(&mut reader, "ROLLBACK");
 }

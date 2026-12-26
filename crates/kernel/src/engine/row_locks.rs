@@ -16,6 +16,7 @@ use std::{
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Lock {
     Row(Vec<u8>),
+    SharedRow(Vec<u8>),
     Range {
         start: Vec<u8>,
         end: Vec<u8>,
@@ -36,7 +37,7 @@ impl Lock {
 
     fn key_capacity(&self) -> usize {
         match self {
-            Self::Row(key) => key.capacity(),
+            Self::Row(key) | Self::SharedRow(key) => key.capacity(),
             Self::Range { start, end } => start.capacity().saturating_add(end.capacity()),
             Self::Intent | Self::Exclusive => 0,
         }
@@ -44,15 +45,24 @@ impl Lock {
 
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Row(a), Self::Row(b)) => a == b,
-            (Self::Row(key), Self::Range { start, end })
-            | (Self::Range { start, end }, Self::Row(key)) => start <= key && key <= end,
+            (Self::SharedRow(_), Self::SharedRow(_)) => false,
+            (Self::Row(a) | Self::SharedRow(a), Self::Row(b) | Self::SharedRow(b)) => a == b,
+            (Self::Row(key) | Self::SharedRow(key), Self::Range { start, end })
+            | (Self::Range { start, end }, Self::Row(key) | Self::SharedRow(key)) => {
+                start <= key && key <= end
+            }
             (Self::Range { start: a, end: b }, Self::Range { start: c, end: d }) => {
                 a <= d && c <= b
             }
             (Self::Exclusive, _) | (_, Self::Exclusive) => true,
             (Self::Intent, _) | (_, Self::Intent) => false,
         }
+    }
+
+    fn covers(&self, requested: &Self) -> bool {
+        self == requested
+            || *self == Self::Exclusive
+            || matches!(requested, Self::SharedRow(_) if self.conflicts(requested))
     }
 }
 
@@ -296,7 +306,7 @@ impl Transaction {
             && state
                 .holders
                 .get(&self.id)
-                .is_some_and(|held| held.iter().any(|v| *v == Lock::Exclusive || *v == lock))
+                .is_some_and(|held| held.iter().any(|v| v.covers(&lock)))
         {
             check_cancel(cancel)?;
             if let Some(stopped) = stopped {
@@ -408,6 +418,198 @@ impl Drop for Transaction {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn shared_read_uses_secondary_index_and_tracks_physical_keys() {
+        use super::super::{Cell, Engine, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!("mors-shared-index-{}", std::process::id()));
+        let engine =
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+        let mut reader = engine.session();
+        let mut writer = engine.session();
+        for sql in [
+            "CREATE TABLE t(id VARCHAR(16) PRIMARY KEY,v INT,KEY by_v(v))",
+            "INSERT INTO t VALUES('b',42),('a',42),('z',99)",
+            "BEGIN",
+        ] {
+            reader.execute(sql, &[], false).unwrap();
+        }
+        writer
+            .execute("SET lock_wait_timeout=1", &[], false)
+            .unwrap();
+        let sql = "SELECT id FROM t WHERE v=? ORDER BY id DESC FOR SHARE";
+        reader.execute(sql, &[], true).unwrap();
+        assert!(owner_holds(&engine).is_empty(), "PREPARE acquired a lock");
+        crate::exec_guard::reset_stats();
+        let result = reader.execute(sql, &[Cell::Int(42)], false).unwrap();
+        assert_eq!(
+            result.rows,
+            ["b", "a"].map(|id| vec![Cell::Text(id.into())])
+        );
+        let stats = crate::exec_guard::snapshot_stats();
+        assert_eq!(stats.physical_selects, 2);
+        assert_eq!(stats.secondary_index_lookups, 2);
+        let locks = owner_holds(&engine);
+        assert_eq!(locks.len(), 3, "{locks:?}");
+        assert_eq!(
+            locks
+                .iter()
+                .filter(|l| matches!(l, Lock::SharedRow(_)))
+                .count(),
+            2
+        );
+        let error = writer
+            .execute("DELETE FROM t WHERE id='b'", &[], false)
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1205, "HY000"));
+        writer
+            .execute("DELETE FROM t WHERE id='z'", &[], false)
+            .unwrap();
+        drop(reader);
+        writer
+            .execute("DELETE FROM t WHERE id='b'", &[], false)
+            .unwrap();
+        drop(writer);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+
+        fn owner_holds(engine: &Engine) -> Vec<Lock> {
+            engine
+                .logical_locks
+                .state
+                .lock()
+                .unwrap()
+                .holders
+                .values()
+                .flatten()
+                .cloned()
+                .collect()
+        }
+    }
+
+    #[test]
+    fn shared_upgrade_honors_queue_range_and_cancel() {
+        let owner = Arc::new(Owner::default());
+        let first = owner.transaction().unwrap();
+        let second = owner.transaction().unwrap();
+        let third = owner.transaction().unwrap();
+        let shared = Lock::SharedRow(vec![2]);
+        let exclusive = Lock::Row(vec![2]);
+        take(&first, shared.clone()).unwrap();
+        take(&second, shared.clone()).unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let (send, recv) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                send.send(first.acquire(
+                    exclusive.clone(),
+                    &cancelled,
+                    None,
+                    Duration::from_secs(5),
+                    false,
+                ))
+                .unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while owner.state.lock().unwrap().waiters.is_empty() {
+                assert!(Instant::now() < deadline, "upgrade did not queue");
+                std::thread::yield_now();
+            }
+            // This reader would be compatible with the holders alone.
+            let error = third
+                .acquire(shared.clone(), &cancelled, None, Duration::ZERO, false)
+                .unwrap_err();
+            assert_eq!(error.code, 1205);
+            take(&third, Lock::Row(vec![3])).unwrap();
+            let error = second
+                .acquire(
+                    exclusive.clone(),
+                    &cancelled,
+                    None,
+                    Duration::from_secs(1),
+                    false,
+                )
+                .unwrap_err();
+            assert_eq!(error.code, 20701);
+            owner.wake_with_flag(&cancelled);
+            assert_eq!(
+                recv.recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap_err()
+                    .code,
+                1317
+            );
+        });
+
+        let range = Lock::Range {
+            start: vec![1],
+            end: vec![2],
+        };
+        let active = AtomicBool::new(false);
+        drop(second);
+        // Cancellation preserved the first shared hold.
+        assert_eq!(
+            third
+                .acquire(range.clone(), &active, None, Duration::ZERO, false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        let checkpoint = first.checkpoint().unwrap();
+        take(&first, exclusive).unwrap();
+        take(&first, shared.clone()).unwrap();
+        assert_eq!(first.checkpoint().unwrap(), checkpoint + 1);
+        assert_eq!(
+            third
+                .acquire(shared.clone(), &active, None, Duration::ZERO, false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        first.rollback_to(checkpoint);
+        take(&third, shared).unwrap();
+        drop(first);
+        drop(third);
+        assert_eq!(owner.instance.used(BudgetKind::Locks), 0);
+    }
+
+    #[test]
+    fn shared_lock_budget_failure_preserves_earlier_modes() {
+        let owner = Arc::new(Owner::default());
+        let budget = TxnBudget::new(owner.instance.clone(), 960);
+        let locked = owner.transaction_with_budget(budget.clone()).unwrap();
+        let other = owner.transaction().unwrap();
+        take(&locked, Lock::Row(vec![1])).unwrap();
+        take(&locked, Lock::SharedRow(vec![2])).unwrap();
+        let before = budget.used_kind(BudgetKind::Locks);
+        let error = locked
+            .acquire_many(
+                &[Lock::SharedRow(vec![3]), Lock::SharedRow(vec![4])],
+                &AtomicBool::new(false),
+                None,
+                Duration::ZERO,
+                false,
+            )
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1037, "HY001"));
+        assert_eq!(budget.used_kind(BudgetKind::Locks), before);
+        assert_eq!(locked.checkpoint().unwrap(), 2);
+        let active = AtomicBool::new(false);
+        for req in [Lock::SharedRow(vec![1]), Lock::Row(vec![2])] {
+            assert_eq!(
+                other
+                    .acquire(req, &active, None, Duration::ZERO, false)
+                    .unwrap_err()
+                    .code,
+                1205
+            );
+        }
+        take(&other, Lock::Row(vec![3])).unwrap();
+        take(&other, Lock::Row(vec![4])).unwrap();
+        drop(locked);
+        assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+    }
 
     #[test]
     fn lock_count_and_bytes_are_released_on_rollback_and_drop() {
