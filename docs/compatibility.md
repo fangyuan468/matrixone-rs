@@ -4,7 +4,15 @@
 
 <a id="e14-row-any"></a>
 
-**E-14.1 多列量化比较（候选，待主 Agent 独立验收）。** 同宽行值支持六种常规比较及 ANY、SOME、ALL 和外层 NOT。对齐固定 MO 的逐列绑定、三值逻辑及字典序。本次验收限于 SELECT 的投影与 WHERE，涵盖独立和相关右侧子查询、聚合和 UNION。UPDATE 的量化子查询在基线和候选均返回 1235。行 IN 与 ANY/ALL 按实际展开后的投影位置校验各列类型，支持限定和非限定星号与字面 NULL 混用。[ADR 0197](adr/0197-unify-vector-executor-p3c1.md#多列量化比较e-141)记录类型、NULL 与资源规则。
+**E-14.1 多列量化比较（`0e84457c`，独立验收通过）。** 同宽行值支持六种常规比较及 ANY、SOME、ALL 和外层 NOT。对齐固定 MO 的逐列绑定、三值逻辑及字典序。本次验收限于 SELECT 的投影与 WHERE，涵盖独立和相关右侧子查询、聚合和 UNION。受测 UPDATE 量化子查询在修前和修后均返回 1235/0A000，未写入。行 IN 与 ANY/ALL 按实际展开后的投影位置校验各列类型，支持限定和非限定星号与字面 NULL 混用。[ADR 0197](adr/0197-unify-vector-executor-p3c1.md#多列量化比较e-141)记录类型、NULL 与资源规则。
+
+三种 MySQL 入口通过 96 组多列、48 组标量、18 组含 NULL 的投影和 4 组混合符号查询。固定 MO 四份子查询原例共 1,333 条，匹配从 1,276 增至 1,287，含 8 条合法查询和 3 条宽度错误的修正。余下 8 条差异、38 条忽略保持不变。前后回放均退出 1，定版无异常，未见新增回归。
+
+<a id="e14-moi"></a>
+
+**MOI 本机隔离空库（受阻）。** 在 `0e84457c` 上用合成账号和全新配置启动应用 `0ca93b2a`，系统库初始化及 45 项配置校验、写入成功。MOI 读取 `mo_logtail_applied_time()` 和用户中心创建 `CHARACTER SET ascii COLLATE ascii_bin` 列均因 1235/0A000 退出。固定 MO 4.2.9 三入口均拒绝该函数（20105/HY000），但接受该列定义。水位语义参考[较新 MO](https://github.com/matrixorigin/matrixone/blob/c0f7bb585ed529edec74f980caf1fda477926557/pkg/vm/engine/types.go#L1937-L1942)，不变更兼容基线。
+
+另用 `13500ef4` 和 E-14.1 返修版直接调用原应用建表流程，95 张系统表重开可见。租户初始化在显式事务中指定自增起点时失败，整笔回滚，275 张租户表均未留下。尚未通过登录、工作区、知识库、语义模型、工作流及重启回读，详见[路线图](roadmap.md#阶段接续)。
 
 **C-08.3 单整数等值关联（2026-12-26，独立验收通过）。** [存在性集合](adr/0210-correlated-exists.md)沿用原 SQL 范围。Verified 限于[专项报告](benchmarks/c083-correlated-exists.md)的正反例和 SF1。真实 MySQL 直查、SQL PREPARE 和二进制预处理覆盖重复、NULL、有符号边界、事务自读、回滚和授权。缺少内表权限时直查和两种准备均返回 20101/HY000。
 

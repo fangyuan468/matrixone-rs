@@ -2,10 +2,9 @@
 
 ### 2026-12-26 — E-14.1 多列行值 ANY/ALL
 
-- SELECT 的行 IN 和 ANY/ALL 按星号展开后的投影位置绑定类型和字面 NULL，覆盖限定别名、多个星号、相关子查询和全 NULL UNION 列。三种 MySQL 入口核对结果、元数据及真实类型错误的准备阶段。
-
-- [行值量化比较](docs/compatibility.md#e14-row-any)按列绑定宽度与类型，复用列批标记和已有单值比较。支持 SOME、否定、字典序、SQL NULL 和全 NULL 的 UNION 列。
-- 新增真实 MySQL 三入口回归及列批探测、短路、取消和预算释放测试。独立验收待主 Agent 完成。
+- [行值量化比较](docs/compatibility.md#e14-row-any)在 SELECT 中按展开后的投影逐列绑定。支持 ANY、SOME、ALL、否定、字典序和 SQL NULL。修复含星号和字面 NULL 的行 IN 类型判断。
+- 三种 MySQL 入口独立复验和 `make check-docker` 通过。固定 MO 子查询回放恢复 11 条匹配，仍有 8 条差异和 38 条忽略。受测 UPDATE 量化子查询仍返回 1235。
+- [空库应用验收](docs/compatibility.md#e14-moi)发现 MOI 提交可见性检查、用户中心列排序规则和租户事务建表仍受阻，未放行替代。
 
 ### 2026-12-26 — D-13a 极端向量余弦距离
 
