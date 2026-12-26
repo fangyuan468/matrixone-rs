@@ -1,7 +1,8 @@
 //! Compact binary spill codecs, partitioned temp files, and external sort runs.
 use std::collections::BinaryHeap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
     OnceLock,
@@ -13,6 +14,7 @@ use crate::decimal::FixedDecimal;
 use crate::sort::{SortDirection, compare_sort_values};
 use crate::types::{Cell, Error, Result, check_cancel};
 
+pub(super) const PARTITION_BUFFER_BYTES: usize = 64 * 1024;
 pub(super) const PARTITIONS: usize = 32;
 pub(super) const MAX_SPILL_BYTES: usize = 256 * 1024 * 1024;
 const SPILL_MAGIC: [u8; 4] = *b"MSP1";
@@ -107,7 +109,7 @@ fn create_private_dir(path: &Path) -> Result<()> {
 
 fn create_private_file(path: &Path) -> Result<File> {
     let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
+    opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -149,6 +151,7 @@ impl Drop for SpillDir {
 struct PartitionFile {
     path: PathBuf,
     writer: Option<BufWriter<File>>,
+    buffer_bytes: usize,
     rows: usize,
     reservation: SpillReservation,
     created: bool,
@@ -159,6 +162,7 @@ impl PartitionFile {
         Self {
             path,
             writer: None,
+            buffer_bytes: PARTITION_BUFFER_BYTES,
             rows: 0,
             reservation: SpillReservation::empty(),
             created: false,
@@ -170,7 +174,7 @@ impl PartitionFile {
         if self.writer.is_none() {
             let file = create_private_file(&self.path)?;
             self.created = true;
-            let mut writer = BufWriter::with_capacity(64 * 1024, file);
+            let mut writer = BufWriter::with_capacity(self.buffer_bytes, file);
             writer
                 .write_all(&SPILL_MAGIC)
                 .map_err(|e| temporary("spill partition write failed", e))?;
@@ -204,7 +208,7 @@ impl PartitionFile {
         }
         let file =
             File::open(&self.path).map_err(|e| temporary("spill partition open failed", e))?;
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = BufReader::with_capacity(PARTITION_BUFFER_BYTES, file);
         let mut magic = [0u8; 4];
         reader
             .read_exact(&mut magic)
@@ -269,6 +273,50 @@ impl HashPartitions {
         Ok(())
     }
 
+    // Offsets point at record lengths, after the file magic. Positional reads
+    // leave the buffered writer's append position intact.
+    pub(super) fn write_indexed(
+        &mut self,
+        part: usize,
+        record: &[u8],
+        buffer_bytes: usize,
+    ) -> Result<u32> {
+        let file = &mut self.files[part];
+        file.buffer_bytes = buffer_bytes;
+        let offset = u32::try_from(SPILL_MAGIC.len() + file.reservation.bytes)
+            .map_err(|_| Error::resource("spill offset overflow"))?;
+        self.write_record(part, record)?;
+        Ok(offset)
+    }
+
+    pub(super) fn read_indexed(
+        &mut self,
+        part: usize,
+        offset: u32,
+        out: &mut Vec<u8>,
+        max_len: usize,
+    ) -> Result<()> {
+        let writer = self.files[part]
+            .writer
+            .as_mut()
+            .ok_or_else(|| temporary("spill lookup", "missing writer"))?;
+        writer
+            .flush()
+            .map_err(|e| temporary("spill partition flush failed", e))?;
+        let file = writer.get_ref();
+        let mut header = [0; 4];
+        let offset = u64::from(offset);
+        file.read_exact_at(&mut header, offset)
+            .map_err(|e| temporary("spill lookup length read failed", e))?;
+        let len = u32::from_le_bytes(header) as usize;
+        if len > max_len {
+            return Err(temporary("spill lookup", "invalid record length"));
+        }
+        out.resize(len, 0);
+        file.read_exact_at(out, offset + 4)
+            .map_err(|e| temporary("spill lookup payload read failed", e))
+    }
+
     pub(super) fn finish_writers(&mut self) -> Result<()> {
         for file in &mut self.files {
             file.finish_writer()?;
@@ -282,6 +330,13 @@ impl HashPartitions {
 
     pub(super) fn partition_count(&self) -> usize {
         self.files.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn truncate_last_for_test(&self, cut: u64) {
+        let part = self.files.iter().rev().find(|file| file.rows > 0).unwrap();
+        let file = OpenOptions::new().write(true).open(&part.path).unwrap();
+        file.set_len(file.metadata().unwrap().len() - cut).unwrap();
     }
 
     pub(super) fn partition_rows(&self, part: usize) -> usize {
@@ -306,12 +361,17 @@ impl HashPartitions {
 }
 
 pub(super) fn read_record(reader: &mut BufReader<File>, out: &mut Vec<u8>) -> Result<bool> {
-    let mut len_buf = [0u8; 4];
-    match reader.read_exact(&mut len_buf) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
-        Err(error) => return Err(temporary("spill record length read failed", error)),
+    if reader
+        .fill_buf()
+        .map_err(|e| temporary("spill record length read failed", e))?
+        .is_empty()
+    {
+        return Ok(false);
     }
+    let mut len_buf = [0u8; 4];
+    reader
+        .read_exact(&mut len_buf)
+        .map_err(|e| temporary("spill record length read failed", e))?;
     let len = u32::from_le_bytes(len_buf) as usize;
     out.resize(len, 0);
     reader

@@ -11,6 +11,7 @@ use crate::execute::expression::{
 use crate::execute::spill::{self, HashPartitions, PARTITIONS, read_record};
 use crate::types::{Cell, Error, Kind, Result, Schema, bad, check_cancel};
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 pub(in crate::execute) enum AggregateSpec {
@@ -64,7 +65,6 @@ impl AggregateSpec {
 
 enum AggState {
     Count(i64),
-    CountDistinct(HashSet<KeyAtom>, usize),
     DecimalSum {
         sum: Box<DecimalSum>,
         distinct: Option<(HashSet<KeyAtom>, usize)>,
@@ -158,8 +158,9 @@ fn check_distinct_charged(
 impl AggState {
     fn new(spec: &AggregateSpec, budget: &Budget) -> Result<Self> {
         Ok(match spec {
-            AggregateSpec::CountAll | AggregateSpec::Count(_) => Self::Count(0),
-            AggregateSpec::CountDistinct(_) => Self::CountDistinct(HashSet::new(), 0),
+            AggregateSpec::CountAll | AggregateSpec::Count(_) | AggregateSpec::CountDistinct(_) => {
+                Self::Count(0)
+            }
             AggregateSpec::Sum { kind, distinct, .. } => {
                 let d = distinct.then(|| (HashSet::new(), 0));
                 match kind {
@@ -276,6 +277,8 @@ impl AggState {
         spec: &AggregateSpec,
         vals: &[FastRowValue],
         time_zone: &crate::time_zone::TimeZone,
+        distinct: &mut DistinctCounts<'_>,
+        slot: usize,
     ) -> Result<()> {
         match (self, spec) {
             (
@@ -305,7 +308,7 @@ impl AggState {
                     .iter()
                     .map(|v| v.as_batch_value().into_cell())
                     .collect();
-                other.update_cell_slice(spec, &cells, time_zone)
+                other.update_cell_slice(spec, &cells, time_zone, distinct, slot)
             }
         }
     }
@@ -315,6 +318,8 @@ impl AggState {
         spec: &AggregateSpec,
         vals: &[Cell],
         time_zone: &crate::time_zone::TimeZone,
+        distinct: &mut DistinctCounts<'_>,
+        slot: usize,
     ) -> Result<()> {
         match (self, spec) {
             (Self::Count(count), AggregateSpec::CountAll) => {
@@ -325,19 +330,8 @@ impl AggState {
                     *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
                 }
             }
-            (Self::CountDistinct(set, bytes), AggregateSpec::CountDistinct(_)) => {
-                let val = &vals[0];
-                if *val != Cell::Null {
-                    let atom = canonical_atom(val)?;
-                    if !set.contains(&atom) {
-                        // Same 4 MiB distinct-key charge as the scalar aggregate.
-                        *bytes = bytes.saturating_add(128 + crate::aggregate::core::payload(val));
-                        if *bytes > crate::types::MAX_RESULT {
-                            return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
-                        }
-                        set.insert(atom);
-                    }
-                }
+            (Self::Count(count), AggregateSpec::CountDistinct(_)) => {
+                distinct.add(slot, &vals[0], count)?;
             }
             (Self::DecimalSum { sum, distinct }, AggregateSpec::Sum { .. }) => {
                 let val = &vals[0];
@@ -510,9 +504,6 @@ impl AggState {
     fn finish(self) -> Result<Cell> {
         Ok(match self {
             Self::Count(count) => Cell::Int(count),
-            Self::CountDistinct(set, _) => {
-                Cell::Int(i64::try_from(set.len()).map_err(|_| bad("COUNT overflow"))?)
-            }
             Self::DecimalSum { sum, .. } => sum.finish()?.value().clone(),
             Self::NumericSum { value, .. }
             | Self::Extremum { value, .. }
@@ -547,6 +538,230 @@ fn key_hash_refs(hash: &ahash::RandomState, key: &[KeyRef<'_>]) -> u64 {
     hash.hash_one(key)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FORCE_DISTINCT_COLLISIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static CUT_DISTINCT_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static DISTINCT_INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static CANCEL_DISTINCT_REPLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Split the existing writer allowance equally between buffering and the
+// directory. Each chain stays in one partition. A missing fingerprint bit
+// rules out a match, but a hit always requires the full key comparison.
+const COUNT_BUFFER: usize = spill::PARTITION_BUFFER_BYTES / 2;
+#[derive(Clone, Copy, Default)]
+struct SpillBucket {
+    head: u32,
+    fingerprints: u32,
+}
+const BUCKETS_PER_PART: usize = COUNT_BUFFER / size_of::<SpillBucket>();
+
+// A state index identifies both the group and the aggregate within this table.
+// Indices stay stable across bucket rehashes, until drain_into_gather.
+struct DistinctCounts<'a> {
+    cancel: &'a AtomicBool,
+    buckets: Vec<SpillBucket>,
+    budget: &'a Budget,
+    keys: HashSet<(usize, KeyAtom)>,
+    ticket: Reservation,
+    bytes: usize,
+    parts: Option<HashPartitions>,
+    depth: usize,
+    record: Vec<u8>,
+    max_record: usize,
+    limit: usize,
+}
+
+impl<'a> DistinctCounts<'a> {
+    fn new(budget: &'a Budget, cancel: &'a AtomicBool, depth: usize) -> Result<Self> {
+        Ok(Self {
+            budget,
+            cancel,
+            buckets: Vec::new(),
+            keys: HashSet::new(),
+            ticket: budget.reserve(0)?,
+            bytes: 0,
+            parts: None,
+            depth,
+            record: Vec::new(),
+            max_record: 0,
+            // Leave room for the upstream batch and partition writers even
+            // under a small parent budget. Replay runs after the input stops.
+            limit: if depth == 0 {
+                crate::types::MAX_RESULT
+                    .min(agg_spill_threshold())
+                    .min(budget.available() / 2)
+            } else {
+                crate::types::MAX_RESULT
+            },
+        })
+    }
+
+    fn add(&mut self, slot: usize, value: &Cell, count: &mut i64) -> Result<()> {
+        if *value == Cell::Null {
+            return Ok(());
+        }
+        let key = (slot, canonical_atom(value)?);
+        if self.keys.contains(&key) {
+            return Ok(());
+        }
+        // Freeze admission after the first spill. A later increase in available
+        // memory must never put a previously spilled key in the resident set.
+        let charge = 128 + crate::aggregate::core::payload(value);
+        let next = self.bytes.saturating_add(charge);
+        if self.parts.is_none() && next <= self.limit && self.budget.available() >= charge {
+            self.ticket.resize(next)?;
+            self.bytes = next;
+            self.keys.insert(key);
+            *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
+            #[cfg(test)]
+            DISTINCT_INSERTS.set(DISTINCT_INSERTS.get() + 1);
+            return Ok(());
+        }
+        if self.depth >= MAX_SPILL_DEPTH || charge > crate::types::MAX_RESULT {
+            return Err(Error::resource(
+                "COUNT DISTINCT partition exceeds memory budget",
+            ));
+        }
+        if charge > self.max_record {
+            self.ticket
+                .resize(self.bytes + PARTITIONS * spill::PARTITION_BUFFER_BYTES + charge)?;
+            self.record.reserve_exact(charge - self.record.len());
+            self.max_record = charge;
+        }
+        self.spill_key(key, value)
+    }
+
+    fn spill_key(&mut self, key: (usize, KeyAtom), value: &Cell) -> Result<()> {
+        if self.parts.is_none() {
+            self.parts = Some(HashPartitions::new("mors-exec-count", PARTITIONS)?);
+            self.buckets
+                .resize(PARTITIONS * BUCKETS_PER_PART, SpillBucket::default());
+        }
+        let parts = self.parts.as_mut().unwrap();
+        let hash = self.keys.hasher().hash_one(&key);
+        #[cfg(test)]
+        let hash = if FORCE_DISTINCT_COLLISIONS.get() {
+            0
+        } else {
+            hash
+        };
+        let partition = hash as usize % PARTITIONS;
+        let bucket_index = hash as usize % self.buckets.len();
+        let bucket = &mut self.buckets[bucket_index];
+        let bit = 1u32 << (hash >> 59);
+        let slot =
+            u32::try_from(key.0).map_err(|_| Error::resource("COUNT DISTINCT slot overflow"))?;
+        let record = &mut self.record;
+        if bucket.fingerprints & bit != 0 {
+            let mut offset = bucket.head;
+            while offset != 0 {
+                check_cancel(self.cancel)?;
+                parts.read_indexed(partition, offset, record, self.max_record)?;
+                let mut cur = spill::Cursor::new(record);
+                let previous = cur.u32()?;
+                if previous >= offset {
+                    return Err(Error::new(
+                        1105,
+                        "HY000",
+                        "invalid COUNT DISTINCT spill chain",
+                    ));
+                }
+                if cur.u32()? == slot {
+                    let _decoded = self.budget.reserve(record.len())?;
+                    if KeyRef::from_cell(&cur.decode_cell()?)?.matches(&key.1) {
+                        return Ok(());
+                    }
+                }
+                offset = previous;
+            }
+        }
+        record.clear();
+        record.extend_from_slice(&bucket.head.to_le_bytes());
+        record.extend_from_slice(&slot.to_le_bytes());
+        spill::encode_cell(value, record)?;
+        bucket.head = parts.write_indexed(partition, record, COUNT_BUFFER)?;
+        bucket.fingerprints |= bit;
+        Ok(())
+    }
+
+    fn finish(self, states: &mut [AggState], exec: &ExecContext<'_, '_, '_>) -> Result<()> {
+        let Some(mut parts) = self.parts else {
+            return Ok(());
+        };
+        parts.finish_writers()?;
+        #[cfg(test)]
+        {
+            let cut = CUT_DISTINCT_BYTES.replace(0);
+            if cut > 0 {
+                parts.truncate_last_for_test(cut);
+            }
+        }
+        drop(self.buckets);
+        drop(self.keys);
+        drop(self.record);
+        drop(self.ticket);
+        exec.stats
+            .spill_partitions
+            .fetch_add(parts.non_empty_partitions() as u64, AtomicOrdering::Relaxed);
+        exec.stats
+            .spill_bytes
+            .fetch_add(parts.total_bytes() as u64, AtomicOrdering::Relaxed);
+        for p in 0..parts.partition_count() {
+            check_cancel(exec.cancel)?;
+            if let Some(mut reader) = parts.open_partition(p)? {
+                let mut child = Self::new(self.budget, self.cancel, self.depth + 1)?;
+                // Reader, encoded record, decoded value and canonical key.
+                let buffer = self
+                    .budget
+                    .reserve(spill::PARTITION_BUFFER_BYTES + self.max_record * 3)?;
+                let mut record = Vec::with_capacity(self.max_record);
+                let mut remaining = parts.partition_rows(p);
+                while read_group_record(&mut reader, &mut record, &mut remaining)? {
+                    #[cfg(test)]
+                    if CANCEL_DISTINCT_REPLAY.replace(false) {
+                        exec.cancel.store(true, AtomicOrdering::Release);
+                    }
+                    check_cancel(exec.cancel)?;
+                    let mut cur = spill::Cursor::new(&record);
+                    let _previous = cur.u32()?;
+                    let slot = cur.u32()? as usize;
+                    let Some(AggState::Count(count)) = states.get_mut(slot) else {
+                        return Err(bad("invalid COUNT DISTINCT spill slot"));
+                    };
+                    child.add(slot, &cur.decode_cell()?, count)?;
+                }
+                drop(reader);
+                drop(record);
+                drop(buffer);
+                parts.remove_partition(p);
+                child.finish(states, exec)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_group_record(
+    reader: &mut std::io::BufReader<std::fs::File>,
+    record: &mut Vec<u8>,
+    remaining: &mut usize,
+) -> Result<bool> {
+    let present = read_record(reader, record)?;
+    if present != (*remaining > 0) {
+        return Err(Error::new(
+            1105,
+            "HY000",
+            "aggregate spill partition row count mismatch",
+        ));
+    }
+    if present {
+        *remaining -= 1;
+    }
+    Ok(present)
+}
+
 struct GroupEntry {
     hash: u64,
     next: usize,
@@ -562,6 +777,7 @@ struct AggTable<'a> {
     atoms: Vec<KeyAtom>,
     cells: Vec<Cell>,
     states: Vec<AggState>,
+    distinct: DistinctCounts<'a>,
     buckets: Vec<usize>,
     bucket_ticket: Reservation,
     entry_ticket: Reservation,
@@ -574,6 +790,7 @@ impl<'a> AggTable<'a> {
     fn new(
         key_len: usize,
         aggregates: &'a [AggregateSpec],
+        cancel: &'a AtomicBool,
         budget: &'a Budget,
         time_zone: crate::time_zone::TimeZone,
     ) -> Result<Self> {
@@ -587,6 +804,7 @@ impl<'a> AggTable<'a> {
             atoms: Vec::new(),
             cells: Vec::new(),
             states: Vec::new(),
+            distinct: DistinctCounts::new(budget, cancel, 0)?,
             buckets: Vec::new(),
             bucket_ticket: budget.reserve(0)?,
             entry_ticket: budget.reserve(0)?,
@@ -646,7 +864,7 @@ impl<'a> AggTable<'a> {
     ) -> Result<()> {
         let agg_len = self.aggregates.len();
         let entry_states = &mut self.states[idx * agg_len..(idx + 1) * agg_len];
-        for (state, spec) in entry_states.iter_mut().zip(self.aggregates) {
+        for (i, (state, spec)) in entry_states.iter_mut().zip(self.aggregates).enumerate() {
             self.scratch_fast.clear();
             AggState::push_inputs_fast(
                 spec,
@@ -657,7 +875,13 @@ impl<'a> AggTable<'a> {
                 patterns,
                 &mut self.scratch_fast,
             )?;
-            state.update_fast_slice(spec, &self.scratch_fast, &self.time_zone)?;
+            state.update_fast_slice(
+                spec,
+                &self.scratch_fast,
+                &self.time_zone,
+                &mut self.distinct,
+                idx * agg_len + i,
+            )?;
         }
         Ok(())
     }
@@ -723,7 +947,13 @@ impl<'a> AggTable<'a> {
                     return Err(e);
                 }
             };
-            if let Err(e) = st.update_fast_slice(spec, slice, &self.time_zone) {
+            if let Err(e) = st.update_fast_slice(
+                spec,
+                slice,
+                &self.time_zone,
+                &mut self.distinct,
+                self.states.len(),
+            ) {
                 self.states.truncate(state_start);
                 return Err(e);
             }
@@ -765,9 +995,15 @@ impl<'a> AggTable<'a> {
             let agg_len = self.aggregates.len();
             let entry_states = &mut self.states[idx * agg_len..(idx + 1) * agg_len];
             let mut offset = 0usize;
-            for (state, spec) in entry_states.iter_mut().zip(self.aggregates) {
+            for (i, (state, spec)) in entry_states.iter_mut().zip(self.aggregates).enumerate() {
                 let count = spec.input_count();
-                state.update_cell_slice(spec, &inputs[offset..offset + count], &self.time_zone)?;
+                state.update_cell_slice(
+                    spec,
+                    &inputs[offset..offset + count],
+                    &self.time_zone,
+                    &mut self.distinct,
+                    idx * agg_len + i,
+                )?;
                 offset += count;
             }
             return Ok(Ok(()));
@@ -783,15 +1019,17 @@ impl<'a> AggTable<'a> {
     }
 
     fn drain_into_gather(
-        self,
+        mut self,
         group_empty_ok: bool,
-        cancel: &AtomicBool,
+        exec: &ExecContext<'_, '_, '_>,
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         drop(self.buckets);
         drop(self.bucket_ticket);
         drop(self.atoms);
+        self.distinct.finish(&mut self.states, exec)?;
+        let cancel = exec.cancel;
         let agg_len = self.aggregates.len();
         if self.entries.is_empty() && group_empty_ok {
             let mut row = Vec::with_capacity(agg_len);
@@ -939,6 +1177,7 @@ impl HashAggregateOp {
         let mut table = AggTable::new(
             self.group_by.len(),
             &self.aggregates,
+            exec.cancel,
             exec.budget,
             time_zone,
         )?;
@@ -1138,7 +1377,7 @@ impl HashAggregateOp {
 
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         let group_empty_ok = self.group_by.is_empty() && partitions.is_none();
-        table.drain_into_gather(group_empty_ok, exec.cancel, &mut gather, sink)?;
+        table.drain_into_gather(group_empty_ok, exec, &mut gather, sink)?;
 
         if let Some(mut parts) = partitions {
             parts.finish_writers()?;
@@ -1160,7 +1399,14 @@ impl HashAggregateOp {
             for p in 0..parts.partition_count() {
                 check_cancel(exec.cancel)?;
                 if let Some(reader) = parts.open_partition(p)? {
-                    self.execute_partition(reader, 0, exec, &mut gather, sink)?;
+                    self.execute_partition(
+                        reader,
+                        parts.partition_rows(p),
+                        0,
+                        exec,
+                        &mut gather,
+                        sink,
+                    )?;
                 }
                 parts.remove_partition(p);
             }
@@ -1171,6 +1417,7 @@ impl HashAggregateOp {
     fn execute_partition(
         &self,
         mut reader: std::io::BufReader<std::fs::File>,
+        mut remaining: usize,
         depth: usize,
         exec: &ExecContext<'_, '_, '_>,
         gather: &mut ChunkGather<'_>,
@@ -1183,6 +1430,7 @@ impl HashAggregateOp {
         let mut table = AggTable::new(
             self.group_by.len(),
             &self.aggregates,
+            exec.cancel,
             exec.budget,
             time_zone,
         )?;
@@ -1194,7 +1442,7 @@ impl HashAggregateOp {
         let total_agg_inputs: usize = self.aggregates.iter().map(AggregateSpec::input_count).sum();
         let seed = 0xbf58_476d_1ce4_e5b9u64.wrapping_add(depth as u64);
 
-        while read_record(&mut reader, &mut rec)? {
+        while read_group_record(&mut reader, &mut rec, &mut remaining)? {
             check_cancel(exec.cancel)?;
             let mut cur = spill::Cursor::new(&rec);
             cells.clear();
@@ -1223,7 +1471,7 @@ impl HashAggregateOp {
         }
         drop(reader);
 
-        table.drain_into_gather(false, exec.cancel, gather, sink)?;
+        table.drain_into_gather(false, exec, gather, sink)?;
         if let Some(mut parts) = sub_parts {
             parts.finish_writers()?;
             #[cfg(test)]
@@ -1237,7 +1485,14 @@ impl HashAggregateOp {
             for p in 0..parts.partition_count() {
                 check_cancel(exec.cancel)?;
                 if let Some(sub_reader) = parts.open_partition(p)? {
-                    self.execute_partition(sub_reader, depth + 1, exec, gather, sink)?;
+                    self.execute_partition(
+                        sub_reader,
+                        parts.partition_rows(p),
+                        depth + 1,
+                        exec,
+                        gather,
+                        sink,
+                    )?;
                 }
                 parts.remove_partition(p);
             }

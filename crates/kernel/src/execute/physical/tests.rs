@@ -46,6 +46,9 @@ impl Drop for S2aTestGuards {
         spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
         spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
         spill::TEST_SPILL_CAP.set(None);
+        aggregate::FORCE_DISTINCT_COLLISIONS.set(false);
+        aggregate::CUT_DISTINCT_BYTES.set(0);
+        spill::TEST_SPILL_ROOT.with(|slot| slot.replace(None));
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -353,4 +356,228 @@ fn s2a_spill_cap_exceeded_returns_resource_error_without_leak() {
     );
     assert_eq!(spill::spill_used_bytes(), 0);
     assert_eq!(parent.used(), 0);
+}
+
+#[test]
+fn count_distinct_integer_boundary_and_having() {
+    let (guard, parent) = S2aTestGuards::new("distinct-boundary", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    exec(&mut session, "CREATE TABLE d(a INT, b INT)");
+    exec(
+        &mut session,
+        "INSERT INTO d SELECT 1,result FROM generate_series(1,65536) g",
+    );
+    aggregate::DISTINCT_INSERTS.set(0);
+    assert_eq!(
+        exec(&mut session, "SELECT COUNT(b) FROM d").rows,
+        vec![vec![Cell::Int(65536)]]
+    );
+    assert_eq!(aggregate::DISTINCT_INSERTS.get(), 0);
+    for n in [32767, 32768, 32769, 65536] {
+        let sql = format!(
+            "SELECT a,COUNT(DISTINCT b) FROM d WHERE b<={n} GROUP BY a HAVING COUNT(DISTINCT b)>50"
+        );
+        aggregate::DISTINCT_INSERTS.set(0);
+        crate::exec_guard::clear_physical_select_count();
+        let rows = exec(&mut session, &sql).rows;
+        let (parts, bytes, _, _) = crate::execute::route::LAST_STATS.get();
+        let keys = aggregate::DISTINCT_INSERTS.get();
+        eprintln!(
+            "n={n} rows={rows:?} keys={keys} partitions={parts} bytes={bytes} peak={}",
+            parent.peak()
+        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
+        assert_eq!(keys, n as usize);
+        assert_eq!(parts > 0, n > 32768);
+        assert_eq!(bytes > 0, n > 32768);
+        assert_eq!(rows, vec![vec![Cell::Int(1), Cell::Int(n)]]);
+        assert_eq!(parent.used(), 0);
+    }
+}
+
+#[test]
+fn count_distinct_spill_mixed_cancel_and_release() {
+    let (guard, parent) = S2aTestGuards::new("count-distinct", 32 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    exec(&mut session, "CREATE TABLE d(a INT, b INT)");
+    exec(
+        &mut session,
+        "INSERT INTO d VALUES (1,1),(2,NULL),(1,2),(1,1),(1,NULL),(1,2),(3,1),(3,2),(3,2)",
+    );
+    let sql = "SELECT a,COUNT(DISTINCT b) AS n,COUNT(*),COUNT(b),SUM(b),COUNT(DISTINCT a) FROM d GROUP BY a HAVING n>=0 ORDER BY a";
+    let expected = vec![
+        vec![
+            Cell::Int(1),
+            Cell::Int(2),
+            Cell::Int(5),
+            Cell::Int(4),
+            Cell::Int(6),
+            Cell::Int(1),
+        ],
+        vec![
+            Cell::Int(2),
+            Cell::Int(0),
+            Cell::Int(1),
+            Cell::Int(0),
+            Cell::Null,
+            Cell::Int(1),
+        ],
+        vec![
+            Cell::Int(3),
+            Cell::Int(2),
+            Cell::Int(3),
+            Cell::Int(3),
+            Cell::Int(5),
+            Cell::Int(1),
+        ],
+    ];
+    assert_eq!(exec(&mut session, sql).rows, expected);
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(128));
+    aggregate::DISTINCT_INSERTS.set(0);
+    assert_eq!(exec(&mut session, sql).rows, expected);
+    let (parts, bytes, _, _) = crate::execute::route::LAST_STATS.get();
+    eprintln!(
+        "mixed keys={} partitions={parts} bytes={bytes}",
+        aggregate::DISTINCT_INSERTS.get()
+    );
+    assert!(parts > 0 && bytes > 0);
+    assert_eq!(aggregate::DISTINCT_INSERTS.get(), 7);
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+    let scalar = "SELECT COUNT(DISTINCT b) FROM d";
+    let tight = Budget::new(1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
+    let err = session.execute(scalar, &[], false).unwrap_err();
+    assert_eq!(err.code, 1037);
+    assert_eq!(tight.used(), 0);
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+    assert_eq!(exec(&mut session, scalar).rows, vec![vec![Cell::Int(2)]]);
+    assert_eq!(tight.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(parent.clone())));
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(128));
+    spill::TEST_SPILL_CAP.set(Some(1));
+    let err = session.execute(scalar, &[], false).unwrap_err();
+    assert_eq!(err.code, 1037);
+    spill::TEST_SPILL_CAP.set(None);
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+    aggregate::CANCEL_DISTINCT_REPLAY.set(true);
+    let err = session.execute(scalar, &[], false).unwrap_err();
+    assert_eq!(err.code, 1317);
+    session.cancel.store(false, AtomicOrdering::Release);
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+    exec(&mut session, "BEGIN");
+    exec(&mut session, "INSERT INTO d VALUES (1,3)");
+    assert_eq!(exec(&mut session, scalar).rows, vec![vec![Cell::Int(3)]]);
+    exec(&mut session, "ROLLBACK");
+    assert_eq!(exec(&mut session, scalar).rows, vec![vec![Cell::Int(2)]]);
+    assert_eq!(
+        exec(&mut session, "SELECT COUNT(DISTINCT b) FROM d WHERE a=0").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(
+        exec(
+            &mut session,
+            "SELECT a,COUNT(DISTINCT b) FROM d WHERE a=0 GROUP BY a"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+}
+
+#[test]
+fn count_distinct_repeat_order_and_spill_bytes() {
+    let (guard, parent) = S2aTestGuards::new("distinct-repeat", 32 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(128));
+    spill::TEST_SPILL_CAP.set(Some(512));
+    aggregate::FORCE_DISTINCT_COLLISIONS.set(true);
+    // The first key stays resident. Make every other key collide in the spill index.
+    for (expr, n) in [
+        ("result", 8),
+        ("case when result<8 then result else 8 end", 8192),
+        (
+            "case when result=1 then 8 when result<=8 then result-1 else 8 end",
+            8192,
+        ),
+        ("result%8+1", 8192),
+        ("8-result%8", 8192),
+    ] {
+        let sql = format!("SELECT COUNT(DISTINCT {expr}),COUNT(*) FROM generate_series(1,{n}) g");
+        let rows = exec(&mut session, &sql).rows;
+        assert_eq!(rows, vec![vec![Cell::Int(8), Cell::Int(n)]]);
+        let (parts, bytes, _, _) = crate::execute::route::LAST_STATS.get();
+        eprintln!("expr={expr} rows={n} parts={parts} bytes={bytes}");
+        assert_eq!(parts, 1);
+        assert_eq!(bytes, 7 * 21);
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+    }
+}
+
+#[test]
+fn count_distinct_rejects_truncated_partition_and_retries() {
+    let (guard, parent) = S2aTestGuards::new("distinct-truncated", 32 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(128));
+    let dir = guard.dir.join("spill");
+    std::fs::create_dir(&dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(dir.clone())));
+    let query = "SELECT COUNT(DISTINCT result) FROM generate_series(1,1024) g";
+    for cut in [21, 20, 19, 18, 1] {
+        aggregate::CUT_DISTINCT_BYTES.set(cut);
+        let err = session.execute(query, &[], false).unwrap_err();
+        assert_eq!(aggregate::CUT_DISTINCT_BYTES.get(), 0);
+        assert_eq!(err.code, 1105, "cut={cut} {err:?}");
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(exec(&mut session, query).rows, vec![vec![Cell::Int(1024)]]);
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn count_distinct_interleaved_wide_keys_across_groups() {
+    let (guard, parent) = S2aTestGuards::new("distinct-wide-repeat", 32 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(512));
+    spill::TEST_SPILL_CAP.set(Some(64 * 1024));
+    // Same text in two slots must remain distinct, even on a hash collision.
+    aggregate::FORCE_DISTINCT_COLLISIONS.set(true);
+    for n in [8, 4096] {
+        let sql = format!(
+            "SELECT result%2 AS grp,COUNT(DISTINCT repeat('x',4096+result%4)),COUNT(DISTINCT repeat('x',4097+result%4)),COUNT(*) FROM generate_series(1,{n}) g GROUP BY result%2 ORDER BY grp"
+        );
+        let rows = exec(&mut session, &sql).rows;
+        assert_eq!(
+            rows,
+            vec![
+                vec![Cell::Int(0), Cell::Int(2), Cell::Int(2), Cell::Int(n / 2)],
+                vec![Cell::Int(1), Cell::Int(2), Cell::Int(2), Cell::Int(n / 2)],
+            ]
+        );
+        let (parts, bytes, _, _) = crate::execute::route::LAST_STATS.get();
+        eprintln!("wide rows={n} parts={parts} bytes={bytes}");
+        assert_eq!(parts, 1);
+        // Eight records, each with a 4-byte length, two u32s, text tag and length.
+        assert_eq!(bytes, 8 * (17 + 4096) + 16);
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+    }
 }

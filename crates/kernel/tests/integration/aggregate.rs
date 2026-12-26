@@ -1075,7 +1075,7 @@ fn aggregation_rejects_state_budget_and_remains_usable() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE t (s TEXT)");
-    // DISTINCT state owns one copy of each key; storage input stays under its scan budget.
+    // The keys exceed the resident budget, but the count fits in one cell.
     for i in 0..70 {
         sql(
             &mut session,
@@ -1083,8 +1083,17 @@ fn aggregation_rejects_state_budget_and_remains_usable() {
         );
     }
     assert_eq!(
+        sql(&mut session, "SELECT count(DISTINCT s) FROM t").rows,
+        vec![vec![Cell::Int(70)]]
+    );
+    // A sibling aggregate still enforces its own non-spillable state limit.
+    assert_eq!(
         session
-            .execute("SELECT count(DISTINCT s) FROM t", &[], false)
+            .execute(
+                "SELECT count(DISTINCT s), GROUP_CONCAT(DISTINCT s) FROM t",
+                &[],
+                false,
+            )
             .unwrap_err()
             .code,
         1037

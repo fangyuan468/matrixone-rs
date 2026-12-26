@@ -118,21 +118,21 @@
 | [crates/kernel/src/execute/join/round18_tests.rs](../crates/kernel/src/execute/join/round18_tests.rs) | 431 |
 | [crates/kernel/src/execute/join/runtime_filter_tests.rs](../crates/kernel/src/execute/join/runtime_filter_tests.rs) | 1672 |
 | [crates/kernel/src/execute/mod.rs](../crates/kernel/src/execute/mod.rs) | 91 |
-| [crates/kernel/src/execute/physical/aggregate.rs](../crates/kernel/src/execute/physical/aggregate.rs) | 1247 |
+| [crates/kernel/src/execute/physical/aggregate.rs](../crates/kernel/src/execute/physical/aggregate.rs) | 1502 |
 | [crates/kernel/src/execute/physical/hash_join.rs](../crates/kernel/src/execute/physical/hash_join.rs) | 1575 |
 | [crates/kernel/src/execute/physical/mod.rs](../crates/kernel/src/execute/physical/mod.rs) | 661 |
 | [crates/kernel/src/execute/physical/pipeline.rs](../crates/kernel/src/execute/physical/pipeline.rs) | 606 |
 | [crates/kernel/src/execute/physical/runtime_filter.rs](../crates/kernel/src/execute/physical/runtime_filter.rs) | 166 |
 | [crates/kernel/src/execute/physical/scan.rs](../crates/kernel/src/execute/physical/scan.rs) | 837 |
 | [crates/kernel/src/execute/physical/sort.rs](../crates/kernel/src/execute/physical/sort.rs) | 351 |
-| [crates/kernel/src/execute/physical/tests.rs](../crates/kernel/src/execute/physical/tests.rs) | 356 |
+| [crates/kernel/src/execute/physical/tests.rs](../crates/kernel/src/execute/physical/tests.rs) | 583 |
 | [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 21 |
 | [crates/kernel/src/execute/route.rs](../crates/kernel/src/execute/route.rs) | 1062 |
 | [crates/kernel/src/execute/route/dual_scan.rs](../crates/kernel/src/execute/route/dual_scan.rs) | 298 |
 | [crates/kernel/src/execute/route_tests.rs](../crates/kernel/src/execute/route_tests.rs) | 1749 |
 | [crates/kernel/src/execute/scheduler.rs](../crates/kernel/src/execute/scheduler.rs) | 1896 |
 | [crates/kernel/src/execute/set.rs](../crates/kernel/src/execute/set.rs) | 424 |
-| [crates/kernel/src/execute/spill.rs](../crates/kernel/src/execute/spill.rs) | 738 |
+| [crates/kernel/src/execute/spill.rs](../crates/kernel/src/execute/spill.rs) | 798 |
 | [crates/kernel/src/execute/subquery.rs](../crates/kernel/src/execute/subquery.rs) | 1027 |
 | [crates/kernel/src/execute/tests.rs](../crates/kernel/src/execute/tests.rs) | 736 |
 | [crates/kernel/src/execute/window.rs](../crates/kernel/src/execute/window.rs) | 1127 |
@@ -247,7 +247,7 @@
 | [crates/kernel/tests/integration/account_drop.rs](../crates/kernel/tests/integration/account_drop.rs) | 175 |
 | [crates/kernel/tests/integration/account_management_grants.rs](../crates/kernel/tests/integration/account_management_grants.rs) | 227 |
 | [crates/kernel/tests/integration/account_management_options.rs](../crates/kernel/tests/integration/account_management_options.rs) | 233 |
-| [crates/kernel/tests/integration/aggregate.rs](../crates/kernel/tests/integration/aggregate.rs) | 1745 |
+| [crates/kernel/tests/integration/aggregate.rs](../crates/kernel/tests/integration/aggregate.rs) | 1754 |
 | [crates/kernel/tests/integration/alter_column_reshape.rs](../crates/kernel/tests/integration/alter_column_reshape.rs) | 354 |
 | [crates/kernel/tests/integration/alter_modify_column.rs](../crates/kernel/tests/integration/alter_modify_column.rs) | 712 |
 | [crates/kernel/tests/integration/alter_multi_operation.rs](../crates/kernel/tests/integration/alter_multi_operation.rs) | 213 |
@@ -612,6 +612,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 605 个代码文件，350043 行。
+合计 605 个代码文件，350594 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
