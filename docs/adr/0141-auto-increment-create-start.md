@@ -19,6 +19,12 @@ Rust 锁定的 sqlparser 0.53 把 `CreateTable.auto_increment_offset` 定义为 
 
 无参 `LAST_INSERT_ID()` 的绑定类型改为 `Kind::Uint64`，求值直接返回 `Cell::UInt`。现有文本、无符号二进制结果编码及会话状态继续作为唯一 owner，覆盖包括 `1<<63` 和 `u64::MAX` 在内的成功生成值；失败分配不更新最后成功值。
 
+## E-14.7 显式事务建表
+
+允许原有显式事务建表支持范围内的持久表指定普通和宽起点。固定 MO 4.2.9 的空库对照在显式事务中接受两种表示，回滚后可用同一 DDL 从原起点重新建表。固定 MO 源码 `f964de9b` 的 `build_ddl.go` 统一处理会话值、零表选项和非零覆盖，`column_cache.go` 负责实际分配及溢出。DuckDB `c3bea7d6` 的 `sequence_catalog_entry.cpp::NextValue` 也集中管理计数和溢出，采用自己的有符号序号语义。
+
+mors 只放开建表起点的事务准入。建表和业务行仍由原事务发布，序号对象和已消费的值仍按 [ADR 0004](0004-local-auto-increment.md) 自治提交。撤销建表后重建会分配新的序号对象。重复 `IF NOT EXISTS` 沿已授权的写路径保留已有对象和高水位。
+
 ## 与 MO 的表示差别和边界
 
 MO 的 AST 直接保存 `uint64`，Rust 只在 sqlparser 字段容量不足时把同一值随命令传递，没有第二套序号存储或按表名、用例和数值特判。持久表使用既有 `sequences.redb`，临时表使用既有会话 sidecar；两者共享建表起点和分配校验。

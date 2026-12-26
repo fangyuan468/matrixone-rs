@@ -432,12 +432,10 @@ impl Session {
         let mut statement_shared = false;
         if !prepare
             && self.transaction.is_some()
-            && let crate::sql::Command::Create(create, options, inferred, wide_start, _) = &command
+            && let crate::sql::Command::Create(create, options, inferred, ..) = &command
             && !create.temporary
         {
             if inferred.is_some()
-                || wide_start.is_some()
-                || create.auto_increment_offset.is_some()
                 || create.constraints.iter().any(|constraint| {
                     matches!(
                         constraint,

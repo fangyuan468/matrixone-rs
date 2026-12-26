@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-27 — E-14.7 显式事务建表的自增起点
+
+- 原有显式事务建表支持范围内的持久表可指定 `AUTO_INCREMENT` 起点，包括 MOI 工作流模板使用的 `2^40`。非零表选项优先，省略或为零时使用会话起点。[ADR 0141](docs/adr/0141-auto-increment-create-start.md#e-147-显式事务建表)
+- 建表及行随事务提交或回滚，已有表的 `IF NOT EXISTS` 保留已用序号。合成空库自测与原版 MOI 的验收边界见[能力矩阵](docs/compatibility.md#e14-tenant-start)。
+
 ### 2026-12-27 — E-14.6 工作流恢复短期读点
 
 - 系统管理员可取已确认提交的读点。单机短期内，后续连接可用同一 `MO_TS` 读取持久表、关联和分页。每次准备和执行检查当前授权及对象身份。 [ADR 0214](docs/adr/0214-short-lived-read-points.md)

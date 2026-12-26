@@ -85,7 +85,7 @@
 | [crates/kernel/src/engine/select_source.rs](../crates/kernel/src/engine/select_source.rs) | 174 |
 | [crates/kernel/src/engine/select_source_tests.rs](../crates/kernel/src/engine/select_source_tests.rs) | 563 |
 | [crates/kernel/src/engine/service_initialization_tests.rs](../crates/kernel/src/engine/service_initialization_tests.rs) | 1121 |
-| [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2305 |
+| [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2303 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 408 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 97 |
 | [crates/kernel/src/engine/session_transaction.rs](../crates/kernel/src/engine/session_transaction.rs) | 795 |
@@ -254,7 +254,7 @@
 | [crates/kernel/tests/integration/alter_modify_column.rs](../crates/kernel/tests/integration/alter_modify_column.rs) | 712 |
 | [crates/kernel/tests/integration/alter_multi_operation.rs](../crates/kernel/tests/integration/alter_multi_operation.rs) | 213 |
 | [crates/kernel/tests/integration/alter_role.rs](../crates/kernel/tests/integration/alter_role.rs) | 225 |
-| [crates/kernel/tests/integration/auto_increment_create_start.rs](../crates/kernel/tests/integration/auto_increment_create_start.rs) | 167 |
+| [crates/kernel/tests/integration/auto_increment_create_start.rs](../crates/kernel/tests/integration/auto_increment_create_start.rs) | 256 |
 | [crates/kernel/tests/integration/auto_increment_exhaustion.rs](../crates/kernel/tests/integration/auto_increment_exhaustion.rs) | 156 |
 | [crates/kernel/tests/integration/auto_increment_offset.rs](../crates/kernel/tests/integration/auto_increment_offset.rs) | 157 |
 | [crates/kernel/tests/integration/auto_increment_update.rs](../crates/kernel/tests/integration/auto_increment_update.rs) | 200 |
@@ -534,6 +534,7 @@
 | [internal/gateway/time_test.go](../internal/gateway/time_test.go) | 133 |
 | [internal/gateway/timestamp_test.go](../internal/gateway/timestamp_test.go) | 86 |
 | [internal/gateway/transaction_add_column_test.go](../internal/gateway/transaction_add_column_test.go) | 123 |
+| [internal/gateway/transaction_auto_increment_test.go](../internal/gateway/transaction_auto_increment_test.go) | 205 |
 | [internal/gateway/typed_streaming_test.go](../internal/gateway/typed_streaming_test.go) | 411 |
 | [internal/gateway/unicode_identifiers_test.go](../internal/gateway/unicode_identifiers_test.go) | 54 |
 | [internal/gateway/unsigned_bigint_test.go](../internal/gateway/unsigned_bigint_test.go) | 30 |
@@ -618,6 +619,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 611 个代码文件，354449 行。
+合计 612 个代码文件，354741 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

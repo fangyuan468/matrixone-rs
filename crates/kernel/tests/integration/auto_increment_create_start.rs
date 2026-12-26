@@ -1,5 +1,5 @@
 use crate::common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine};
+use mors_kernel::engine::{Cell, Engine, TransactionIsolation};
 
 fn assert_exhausted(
     session: &mut mors_kernel::engine::Session,
@@ -164,4 +164,93 @@ fn out_of_range_start_is_accepted_at_create_for_persistent_and_temporary_tables(
             .rows
             .is_empty()
     );
+}
+
+#[test]
+fn transactional_create_start_follows_sequence_and_catalog_lifetimes() {
+    for isolation in [
+        TransactionIsolation::ReadCommitted,
+        TransactionIsolation::Snapshot,
+    ] {
+        let mut fixture = Fixture::new_with_isolation(isolation);
+        let mut writer = fixture.session();
+        let mut reader = fixture.session();
+        for (table, option, first) in [
+            ("default_start", "", 1),
+            ("session_start", "", 23),
+            ("zero_start", "AUTO_INCREMENT=0", 23),
+            ("small_start", "AUTO_INCREMENT=3", 3),
+            ("wide_start", "AUTO_INCREMENT=4294967296", 4294967296),
+        ] {
+            if table != "default_start" {
+                sql(&mut writer, "SET auto_increment_offset=23");
+            }
+            let create = format!(
+                "CREATE TABLE IF NOT EXISTS {table}(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) {option}"
+            );
+            for end in ["ROLLBACK", "COMMIT"] {
+                sql(&mut writer, "BEGIN");
+                sql(&mut writer, &create);
+                let insert = format!("INSERT INTO {table} VALUES()");
+                let read = format!("SELECT id FROM {table} ORDER BY id");
+                assert_eq!(sql(&mut writer, &insert).insert_id, first);
+                sql(
+                    &mut writer,
+                    &format!(
+                        "CREATE TABLE IF NOT EXISTS {table}(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=99"
+                    ),
+                );
+                assert_eq!(sql(&mut writer, &insert).insert_id, first + 1);
+                let expected = vec![vec![Cell::UInt(first)], vec![Cell::UInt(first + 1)]];
+                assert_eq!(sql(&mut writer, &read).rows, expected);
+                let missing = reader.execute(&read, &[], false).unwrap_err();
+                assert_eq!((missing.code, missing.state), (1146, "42S02"));
+                sql(&mut writer, end);
+                if end == "COMMIT" {
+                    assert_eq!(sql(&mut reader, &read).rows, expected);
+                } else {
+                    let missing = reader.execute(&read, &[], false).unwrap_err();
+                    assert_eq!((missing.code, missing.state), (1146, "42S02"));
+                }
+            }
+        }
+
+        sql(&mut writer, "BEGIN");
+        sql(
+            &mut writer,
+            "CREATE TABLE narrow(id TINYINT AUTO_INCREMENT PRIMARY KEY, v INT, KEY ix(v)) AUTO_INCREMENT=127",
+        );
+        assert_exhausted(
+            &mut writer,
+            "INSERT INTO narrow(v) VALUES(7),(8)",
+            "tinyint",
+            "128",
+        );
+        assert!(
+            sql(&mut writer, "SELECT id FROM narrow WHERE v=7")
+                .rows
+                .is_empty()
+        );
+        assert_eq!(
+            sql(&mut writer, "SELECT LAST_INSERT_ID()").rows,
+            vec![vec![Cell::UInt(4294967297)]]
+        );
+        sql(&mut writer, "COMMIT");
+        assert!(sql(&mut reader, "SELECT id FROM narrow").rows.is_empty());
+        drop(writer);
+        drop(reader);
+        fixture.engine.take();
+        fixture.engine = Some(Engine::open_with_isolation(&fixture.path, isolation).unwrap());
+        let mut writer = fixture.session();
+        assert_eq!(
+            sql(&mut writer, "INSERT INTO wide_start VALUES()").insert_id,
+            4294967298
+        );
+        assert_exhausted(
+            &mut writer,
+            "INSERT INTO narrow(v) VALUES(9)",
+            "tinyint",
+            "129",
+        );
+    }
 }

@@ -14,7 +14,7 @@
 - [E-14.4 工作区列表共享锁定读](compatibility.md#e14-for-share)已通过独立验收。原版 MOI 能在系统升级时列出工作区并提交升级记录。主仓同级 `matrixone-rs-evidence/e14-for-share-review/acceptance.md` 保留复验材料。
 - [E-14.5 用户中心建表](compatibility.md#e14-charset)已通过独立验收。47 张表首建和重开均成功，合成账号可登录、修改资料并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-charset-review/acceptance.md` 保留复验材料。
 - [E-14.6 工作流恢复短期读点](compatibility.md#e14-recovery)已通过独立验收。原版 MOI 已能启动、登录 Studio 和读取工作区列表，重启后复验通过。主仓同级 `matrixone-rs-evidence/e14-recovery-review/acceptance.md` 保留复验材料。
-- **下一项 E-14.7 解决租户显式事务建表的自增起点。** 原版 MOI 创建工作区时，`init_tenant_db` 在 `workflow_template` 指定起点 2^40 失败。核验普通和宽起点、可见性、失败回滚、重开续号及原版工作区创建。对照见主仓同级 `matrixone-rs-evidence/e14-moi/tenant-start/acceptance.md`。
+- **当前 E-14.7 [租户显式事务建表的自增起点](compatibility.md#e14-tenant-start)候选待独立验收。** 原版 MOI 创建工作区时，`init_tenant_db` 在 `workflow_template` 指定起点 2^40 失败。主 Agent 接续验收原版系统与租户建表、数据访问、真实工作区创建和重启回读。修前对照见主仓同级 `matrixone-rs-evidence/e14-moi/tenant-start/acceptance.md`。
 - 随后按[空库验收](compatibility.md#e14-moi)的实际阻断顺序推进。目录发现的 JSON 转文本错误已独立复现。另跟进管理员角色探测、启动时死锁、示例数据源和 GORM 外键重连。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
