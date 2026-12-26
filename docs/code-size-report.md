@@ -52,7 +52,7 @@
 | [crates/kernel/src/engine/cancellation_tests.rs](../crates/kernel/src/engine/cancellation_tests.rs) | 681 |
 | [crates/kernel/src/engine/column_concurrency_tests.rs](../crates/kernel/src/engine/column_concurrency_tests.rs) | 1556 |
 | [crates/kernel/src/engine/column_maintenance.rs](../crates/kernel/src/engine/column_maintenance.rs) | 813 |
-| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 14377 |
+| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 14609 |
 | [crates/kernel/src/engine/data_branch_tests.rs](../crates/kernel/src/engine/data_branch_tests.rs) | 438 |
 | [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 1279 |
 | [crates/kernel/src/engine/lifecycle.rs](../crates/kernel/src/engine/lifecycle.rs) | 509 |
@@ -77,13 +77,13 @@
 | [crates/kernel/src/engine/role_rules.rs](../crates/kernel/src/engine/role_rules.rs) | 688 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 1259 |
 | [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 3212 |
-| [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 2347 |
+| [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 2350 |
 | [crates/kernel/src/engine/row_locks.rs](../crates/kernel/src/engine/row_locks.rs) | 2089 |
 | [crates/kernel/src/engine/select_lock.rs](../crates/kernel/src/engine/select_lock.rs) | 169 |
 | [crates/kernel/src/engine/select_source.rs](../crates/kernel/src/engine/select_source.rs) | 153 |
 | [crates/kernel/src/engine/select_source_tests.rs](../crates/kernel/src/engine/select_source_tests.rs) | 563 |
 | [crates/kernel/src/engine/service_initialization_tests.rs](../crates/kernel/src/engine/service_initialization_tests.rs) | 1121 |
-| [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2167 |
+| [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2256 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 408 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 97 |
 | [crates/kernel/src/engine/session_transaction.rs](../crates/kernel/src/engine/session_transaction.rs) | 795 |
@@ -539,6 +539,7 @@
 | [internal/gateway/vector_ops_test.go](../internal/gateway/vector_ops_test.go) | 74 |
 | [internal/gateway/vector_slice_test.go](../internal/gateway/vector_slice_test.go) | 53 |
 | [internal/gateway/vector_unary_test.go](../internal/gateway/vector_unary_test.go) | 59 |
+| [internal/gateway/write_admission_test.go](../internal/gateway/write_admission_test.go) | 255 |
 | [internal/kernel/account_test.go](../internal/kernel/account_test.go) | 53 |
 | [internal/kernel/c09_binary_batch_baseline_cgo.go](../internal/kernel/c09_binary_batch_baseline_cgo.go) | 44 |
 | [internal/kernel/c09_binary_batch_baseline_test.go](../internal/kernel/c09_binary_batch_baseline_test.go) | 586 |
@@ -613,6 +614,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 606 个代码文件，351670 行。
+合计 607 个代码文件，352249 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

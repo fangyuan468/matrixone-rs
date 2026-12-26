@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-27 — E-14.3 跨表写准入候选
+
+- 读已提交下，合格的自动提交单表 UPSERT 使用目标表的行和唯一索引范围。单目标缺表 `DROP TABLE IF EXISTS` 与普通已有表 `CREATE TABLE IF NOT EXISTS` 在当前事务视图确认可空操作后完成。三种 MySQL 入口自测覆盖异表行锁、同表冲突、事务回读、回滚和撤权。返修后的独立应用验收待进行。[ADR 0174](docs/adr/0174-local-row-locks.md#e-143-已有表的幂等建表)
+
 ### 2026-12-27 — E-14.2 本地提交可见进度
 
 - [本地水位](docs/adr/0212-local-logtail-admission.md)支持 MOI 提交后采样和跨连接读前等待。三种 MySQL 入口、会话变量、回滚、未知提交与重启复验通过。固定 MO 未提供此函数，本项按增强登记。

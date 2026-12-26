@@ -641,6 +641,15 @@ impl Session {
                 self.ensure_write_transaction(false)?;
             }
             if !prepare && !temporary {
+                if self.transaction_isolation() == TransactionIsolation::ReadCommitted
+                    && !matches!(&self.transaction, Some(Transaction::Write(_)))
+                    && self.table_ddl_noop(&command)?
+                {
+                    return Ok(Reply {
+                        in_transaction: self.transaction.is_some(),
+                        ..Reply::default()
+                    });
+                }
                 let staged_dml = matches!(self.transaction, Some(Transaction::Staged(_)))
                     && self.supports_staged_dml(&command)?;
                 if matches!(self.transaction, Some(Transaction::Staged(_))) && !staged_dml {
@@ -2163,5 +2172,85 @@ impl Session {
             reply.in_transaction = self.transaction.is_some();
         }
         result
+    }
+
+    fn table_ddl_noop(&self, command: &crate::sql::Command) -> Result<bool> {
+        use crate::sql::Command;
+        let object = match command {
+            Command::Drop(object, true) => object,
+            Command::Create(create, _, None, None, _)
+                if create.if_not_exists
+                    && !self.session_transaction_read_only
+                    && !create.temporary
+                    && create.query.is_none()
+                    && create.like.is_none()
+                    && create.clone.is_none()
+                    && create.auto_increment_offset.is_none()
+                    && !create.constraints.iter().any(|constraint| {
+                        matches!(
+                            constraint,
+                            sqlparser::ast::TableConstraint::ForeignKey { .. }
+                        )
+                    }) =>
+            {
+                &create.name
+            }
+            _ => return Ok(false),
+        };
+        let name = crate::schema::table_name(object, &self.database)?;
+        self.with_view(|view| {
+            // Resolve the target and authorize against the same statement view.
+            if temporary::target(command, &view, &self.database)?
+                || view.temporary(&name)?.is_some()
+                || view.read_key(&name)? != view.key(&name)
+                || self
+                    .active_relation_rules(&view)?
+                    .is_some_and(|rules| rules.contains_key(&name))
+            {
+                return Ok(false);
+            }
+            let _access = view.column_access();
+            let lookup = match command {
+                Command::Create(create, options, ..) => view.column_table(&name).map(|table| {
+                    table.is_some_and(|(tenant, schema)| tenant == self.tenant && !schema.view)
+                        && crate::schema::schema(create, true, options).is_ok_and(|schema| {
+                            schema.indexes.iter().all(|index| index.is_regular())
+                                && crate::write::validate_column_schema(&schema).is_ok()
+                        })
+                }),
+                _ => view.schema(&name).map(|_| false),
+            };
+            match lookup {
+                Ok(true) => (),
+                Err(error)
+                    if matches!(command, Command::Drop(..))
+                        && error.code == 1146
+                        && !error.fatal => {}
+                Ok(false) => return Ok(false),
+                Err(error) if matches!(error.code, 1049 | 1146) && !error.fatal => {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            }
+            if let Some(principal) = &self.principal {
+                roles::check(&view, principal, false, self.secondary_roles, &self.cancel)?;
+                roles::authorize(
+                    &view,
+                    principal,
+                    command,
+                    &self.database,
+                    self.secondary_roles,
+                    &self.cancel,
+                )?;
+            }
+            crate::write::protect_system_table(&view, &name)?;
+            check_cancel(&self.cancel)?;
+            if self.engine.stopped.load(Ordering::Acquire) {
+                return Err(storage(
+                    "engine stopped; reopen and reconcile after storage failure",
+                ));
+            }
+            Ok(true)
+        })
     }
 }

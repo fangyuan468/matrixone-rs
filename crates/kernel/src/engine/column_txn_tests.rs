@@ -1208,6 +1208,238 @@ fn upsert_locks_both_branches_without_blocking_another_table() {
 }
 
 #[test]
+fn missing_drop_keeps_rc_workspace_and_rr_snapshot() {
+    let path = r17b_test_path("missing-drop-admission");
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, true)
+                .unwrap();
+        let mut a = engine.session();
+        let mut b = engine.session();
+        sql(&mut a, "CREATE TABLE guard_row(id INT PRIMARY KEY)");
+        sql(&mut a, "INSERT INTO guard_row VALUES(1)");
+        sql(&mut a, "CREATE TABLE private_rows(id INT PRIMARY KEY)");
+        sql(&mut a, "BEGIN");
+        sql(&mut a, "SELECT id FROM guard_row WHERE id=1 FOR UPDATE");
+        sql(&mut b, "SET lock_wait_timeout=1");
+        sql(&mut b, "BEGIN");
+        sql(&mut b, "INSERT INTO private_rows VALUES(1)");
+        let before = engine.write_epoch.load(Ordering::Acquire);
+        let drop = "DROP TABLE IF EXISTS missing_table";
+        assert!(sql(&mut b, drop).in_transaction);
+        assert_eq!(engine.write_epoch.load(Ordering::Acquire), before);
+        assert!(matches!(b.transaction, Some(Transaction::Staged(_))));
+        assert!(b.permit.is_none());
+        assert_eq!(sql(&mut b, "SELECT id FROM private_rows").rows.len(), 1);
+        assert!(sql(&mut a, "SELECT id FROM private_rows").rows.is_empty());
+        b.cancel.store(true, Ordering::Release);
+        let error = b.execute(drop, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1317, "70100"));
+        b.cancel.store(false, Ordering::Release);
+        sql(&mut b, "ROLLBACK");
+        sql(
+            &mut b,
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        );
+        sql(&mut b, "BEGIN");
+        assert_eq!(b.execute(drop, &[], false).unwrap_err().code, 1205);
+        assert!(matches!(b.transaction, Some(Transaction::Staged(_))));
+        sql(&mut a, "ROLLBACK");
+        sql(&mut a, "CREATE TABLE missing_table(id INT PRIMARY KEY)");
+        assert_eq!(b.execute(drop, &[], false).unwrap_err().code, 1235);
+        sql(&mut b, "ROLLBACK");
+        assert_eq!(
+            sql(&mut a, "SHOW TABLES LIKE 'missing_table'").rows.len(),
+            1
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn existing_create_noop_preserves_catalog_admission_boundaries() {
+    let path = r17b_test_path("existing-create-admission");
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, true)
+                .unwrap();
+        let mut a = engine.session();
+        let mut b = engine.session();
+        for statement in [
+            "CREATE TABLE guard_row(id INT PRIMARY KEY)",
+            "INSERT INTO guard_row VALUES(1)",
+            "CREATE TABLE live_row(id INT PRIMARY KEY)",
+            "INSERT INTO live_row VALUES(10)",
+            "CREATE VIEW live_view AS SELECT id FROM live_row",
+        ] {
+            sql(&mut a, statement);
+        }
+        sql(&mut b, "SET lock_wait_timeout=1");
+        sql(
+            &mut b,
+            "CREATE TEMPORARY TABLE live_row(id INT PRIMARY KEY)",
+        );
+        sql(&mut a, "BEGIN");
+        sql(&mut a, "SELECT id FROM guard_row WHERE id=1 FOR UPDATE");
+        let existing = "CREATE TABLE IF NOT EXISTS live_row(id INT PRIMARY KEY)";
+        for statement in [
+            existing,
+            "CREATE TABLE IF NOT EXISTS live_view(id INT PRIMARY KEY)",
+            "CREATE TABLE IF NOT EXISTS guard_row LIKE live_row",
+            "CREATE TABLE IF NOT EXISTS guard_row AS SELECT id FROM live_row",
+        ] {
+            assert_eq!(b.execute(statement, &[], false).unwrap_err().code, 1205);
+        }
+        drop(b);
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=1");
+        sql(&mut b, "BEGIN");
+        let before = engine.write_epoch.load(Ordering::Acquire);
+        assert!(sql(&mut b, existing).in_transaction);
+        assert!(matches!(b.transaction, Some(Transaction::Staged(_))));
+        assert!(b.permit.is_none());
+        assert_eq!(engine.write_epoch.load(Ordering::Acquire), before);
+        sql(&mut b, "SAVEPOINT s");
+        assert_eq!(b.execute(existing, &[], false).unwrap_err().code, 1235);
+        sql(&mut b, "ROLLBACK");
+        b.cancel.store(true, Ordering::Release);
+        assert_eq!(b.execute(existing, &[], false).unwrap_err().code, 1317);
+        b.cancel.store(false, Ordering::Release);
+
+        sql(
+            &mut b,
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        );
+        sql(&mut b, "BEGIN");
+        assert_eq!(b.execute(existing, &[], false).unwrap_err().code, 1205);
+        sql(&mut a, "ROLLBACK");
+        sql(&mut a, "DROP TABLE live_row");
+        assert_eq!(b.execute(existing, &[], false).unwrap_err().code, 1235);
+        sql(&mut b, "ROLLBACK");
+        sql(
+            &mut b,
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        );
+        sql(&mut b, existing);
+        assert!(sql(&mut a, "SELECT id FROM live_row").rows.is_empty());
+        assert_eq!(
+            b.execute(
+                "CREATE TABLE IF NOT EXISTS unknown_db.t(id INT)",
+                &[],
+                false
+            )
+            .unwrap_err()
+            .code,
+            1049
+        );
+        assert_eq!(
+            b.execute(
+                "CREATE TABLE IF NOT EXISTS mo_catalog.mo_user(id INT)",
+                &[],
+                false
+            )
+            .unwrap_err()
+            .code,
+            20101
+        );
+        assert_eq!(
+            b.execute(
+                "CREATE TABLE IF NOT EXISTS live_row(id INT CHECK(id>0))",
+                &[],
+                false
+            )
+            .unwrap_err()
+            .code,
+            1235
+        );
+        let consumer = engine
+            .create_internal_account("consumer", "owner", [4; 20])
+            .unwrap();
+        sql(&mut a, "CREATE DATABASE owned_data");
+        sql(
+            &mut a,
+            "CREATE TABLE owned_data.published(id INT PRIMARY KEY)",
+        );
+        sql(
+            &mut a,
+            "CREATE PUBLICATION shared_data DATABASE owned_data ACCOUNT consumer",
+        );
+        let mut reader = engine.session_for_tenant(consumer).unwrap();
+        sql(
+            &mut reader,
+            "CREATE DATABASE subscribed FROM sys PUBLICATION shared_data",
+        );
+        let error = reader
+            .execute(
+                "CREATE TABLE IF NOT EXISTS subscribed.published(id INT)",
+                &[],
+                false,
+            )
+            .unwrap_err();
+        assert!(error.message.contains("subscription"), "{error:?}");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn autocommit_upsert_obeys_unique_range_and_conservative_targets() {
+    let path = r17b_test_path("auto-upsert-range");
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, true)
+                .unwrap();
+        let mut a = engine.session();
+        let mut b = engine.session();
+        sql(
+            &mut a,
+            "CREATE TABLE independent(id INT PRIMARY KEY, v INT)",
+        );
+        sql(&mut a, "INSERT INTO independent VALUES(1,100)");
+        sql(
+            &mut a,
+            "CREATE TABLE parent_row(id INT PRIMARY KEY, u INT UNIQUE, v INT)",
+        );
+        sql(&mut a, "INSERT INTO parent_row VALUES(1,10,7)");
+        sql(&mut b, "SET lock_wait_timeout=1");
+        let statement = "INSERT INTO parent_row VALUES(2,10,8) ON DUPLICATE KEY UPDATE v=VALUES(v)";
+        let command = crate::sql::compile(statement, &[], false).unwrap();
+        let candidate = row_lock_sql::candidate(&b, &command).unwrap().unwrap();
+        let ranges = candidate.filtered_rows.unwrap();
+        assert_eq!(ranges.len(), 2);
+        // Isolate the unique-index namespace from primary-row conflicts.
+        let index = a
+            .acquire_logical_lock(ranges[1].clone(), Duration::from_secs(1))
+            .unwrap();
+        let independent =
+            "INSERT INTO independent VALUES(1,200) ON DUPLICATE KEY UPDATE v=VALUES(v)";
+        assert_eq!(sql(&mut b, independent).affected, 1);
+        assert_eq!(b.execute(statement, &[], false).unwrap_err().code, 1205);
+        drop(index);
+        assert_eq!(sql(&mut b, statement).affected, 1);
+        assert_eq!(
+            sql(&mut a, "SELECT v FROM parent_row").rows,
+            vec![vec![Cell::Int(8)]]
+        );
+
+        sql(&mut a, "BEGIN");
+        sql(&mut a, "SELECT id FROM independent WHERE id=1 FOR UPDATE");
+        let cross_table = "INSERT INTO parent_row VALUES(1,10,9) ON DUPLICATE KEY UPDATE v=(SELECT v FROM independent WHERE id=1)";
+        assert_eq!(b.execute(cross_table, &[], false).unwrap_err().code, 1205);
+        sql(&mut a, "ROLLBACK");
+        sql(
+            &mut a,
+            "CREATE TABLE child_row(id INT PRIMARY KEY, p INT, FOREIGN KEY(p) REFERENCES parent_row(id))",
+        );
+        sql(&mut a, "BEGIN");
+        sql(&mut a, "SELECT id FROM independent WHERE id=1 FOR UPDATE");
+        assert_eq!(b.execute(statement, &[], false).unwrap_err().code, 1205);
+        sql(&mut a, "ROLLBACK");
+        assert_eq!(sql(&mut b, statement).affected, 1);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn secondary_text_locking_read_protects_all_matches_and_releases_on_rollback() {
     let path = std::env::temp_dir().join(format!("mors-text-lookup-{}", std::process::id()));
     {

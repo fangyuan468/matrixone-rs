@@ -504,7 +504,10 @@ fn classify_in_context(
     let upsert = match insert.and_then(|insert| insert.on.as_ref()) {
         None => false,
         Some(sqlparser::ast::OnInsert::DuplicateKeyUpdate(_))
-            if matches!(&self_.transaction, Some(Transaction::Staged(_))) =>
+            if matches!(&self_.transaction, Some(Transaction::Staged(_)))
+                || (self_.transaction.is_none()
+                    && self_.autocommit
+                    && self_.transaction_isolation() == TransactionIsolation::ReadCommitted) =>
         {
             true
         }

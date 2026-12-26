@@ -10,8 +10,8 @@
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
 - [E-14.1 多列量化比较](compatibility.md#e14-row-any) 已通过独立验收。四份原例的 19 条差异降至 8 条，未增加回归，UPDATE 量化子查询仍不支持。主仓同级 `matrixone-rs-evidence/e14-row-any-review/acceptance.md` 保留定版复验。
 - [E-14.2 本地提交可见进度](compatibility.md#e14-logtail)已通过独立验收。MOI 已能采样提交位置并跨连接等待。固定 MO 没有此函数，按增强登记。[空库验收](compatibility.md#e14-moi)仍受阻。主仓同级 `matrixone-rs-evidence/e14-logtail-review/acceptance.md` 保留定版复验。
-- **下一项 E-14.3 先解决 MOI 初始化时的跨表锁等待。** 持有版本行锁时，另一连接自动提交 UPSERT 以及系统核对中对缺表执行 `DROP TABLE IF EXISTS` 都会报 1205。须保护同键冲突、真实删表和权限。复现见主仓同级 `matrixone-rs-evidence/e14-moi/locks/acceptance.md`。
-- 随后复验用户中心的文本列字符集与二进制排序声明、租户事务自增起点和 GORM 外键重连。按实际业务阻断调整优先级。
+- [E-14.3 跨表写准入](compatibility.md#e14-upsert-lock)首版在原应用通过升级状态发布与缺表 DROP，随后卡在已有工作区清理表的幂等建表。主 Agent 用返修候选复验三个步骤与 MOI、UC 实际启动。修前复现见主仓同级 `matrixone-rs-evidence/e14-moi/locks/acceptance.md`。
+- 随后按实测阻断选题。暂定用户中心的文本列字符集与二进制排序声明、租户事务自增起点、GORM 外键重连。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。
