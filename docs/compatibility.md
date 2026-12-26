@@ -8,6 +8,12 @@
 
 三种 MySQL 入口通过 96 组多列、48 组标量、18 组含 NULL 的投影和 4 组混合符号查询。固定 MO 四份子查询原例共 1,333 条，匹配从 1,276 增至 1,287，含 8 条合法查询和 3 条宽度错误的修正。余下 8 条差异、38 条忽略保持不变。前后回放均退出 1，定版无异常，未见新增回归。
 
+<a id="e14-logtail"></a>
+
+**E-14.2 本地提交可见进度（应用增强候选，待独立验收）。** `mo_logtail_applied_time()` 返回适配 MOI 的零参 VARCHAR。在同一数据库历史中，普通查询、SQL PREPARE 和二进制预处理按执行时的本地发布位置采样。未知提交或辅助写同步结果不明时返回存储错误。既有 RR 的表读点保持原语义。函数不提供跨实例位置或墙钟值。[ADR 0212](adr/0212-local-logtail-admission.md)记录契约和证据边界。
+
+固定 MO f964de9b 无该函数原例，三入口实测 20105/HY000。本项计为应用增强，固定 MO 匹配增量为零。相邻 `set/set_transaction.sql` 回放与原始探针记录随候选留证，应用启动和用户操作继续由主 Agent 独立验收。
+
 <a id="e14-moi"></a>
 
 **MOI 本机隔离空库（受阻）。** 在 `0e84457c` 上用合成账号和全新配置启动应用 `0ca93b2a`，系统库初始化及 45 项配置校验、写入成功。MOI 读取 `mo_logtail_applied_time()` 和用户中心创建 `CHARACTER SET ascii COLLATE ascii_bin` 列均因 1235/0A000 退出。固定 MO 4.2.9 三入口均拒绝该函数（20105/HY000），但接受该列定义。水位语义参考[较新 MO](https://github.com/matrixorigin/matrixone/blob/c0f7bb585ed529edec74f980caf1fda477926557/pkg/vm/engine/types.go#L1937-L1942)，不变更兼容基线。

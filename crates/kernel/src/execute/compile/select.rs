@@ -1250,7 +1250,7 @@ fn validate_where_literals(
                 for bound in [low, high] {
                     if !expr_has_column_or_subquery(bound)
                         && !contains_aggregate(bound)
-                        && !crate::expr::contains_sleep(bound)
+                        && !crate::expr::contains_volatile_scalar(bound)
                     {
                         crate::expr::eval(bound, None, &[], eval_ctx)?;
                     }

@@ -240,7 +240,7 @@ fn evaluate_constant(
         && (matches!(scope, ConstantFold::Bounded)
             || expr_has_column_or_subquery(expr)
             || contains_aggregate(expr)
-            || crate::expr::contains_sleep(expr))
+            || crate::expr::contains_volatile_scalar(expr))
     {
         return None;
     }

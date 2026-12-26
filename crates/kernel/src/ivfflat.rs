@@ -1508,7 +1508,7 @@ fn plan_search(
         .and_then(|selection| distance_ranges(selection, &expression, &mut ranges));
     // A filtered query previously evaluated the distance only in SQL. Avoid
     // evaluating arbitrary or volatile expressions an extra time in planning.
-    if crate::expr::contains_sleep(parameter)
+    if crate::expr::contains_volatile_scalar(parameter)
         || (select.selection.is_some()
             && !matches!(crate::bind::unparenthesized(parameter), Expr::Value(_)))
     {

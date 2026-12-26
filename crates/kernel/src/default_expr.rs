@@ -33,6 +33,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             current_role: "",
             tenant: 0,
             last_insert_id: 0,
+            published_read_sequence: None,
             autocommit: true,
             transaction_isolation: "REPEATABLE-READ",
             global_transaction_isolation: "REPEATABLE-READ",

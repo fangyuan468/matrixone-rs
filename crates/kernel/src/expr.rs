@@ -5,23 +5,29 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::{any::Any, cell::RefCell, cmp::Ordering, rc::Rc};
 
-pub(crate) fn contains_sleep(ast: &impl Visit) -> bool {
+pub(crate) fn contains_volatile_scalar(ast: &impl Visit) -> bool {
     use std::ops::ControlFlow;
 
-    struct Sleep;
-    impl Visitor for Sleep {
+    struct VolatileScalar;
+    impl Visitor for VolatileScalar {
         type Break = ();
 
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
             match expr {
-                Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("sleep") => {
+                Expr::Function(f)
+                    if f.name.0.len() == 1
+                        && f.name.0[0].quote_style.is_none()
+                        && ["sleep", "mo_logtail_applied_time"]
+                            .iter()
+                            .any(|name| f.name.0[0].value.eq_ignore_ascii_case(name)) =>
+                {
                     ControlFlow::Break(())
                 }
                 _ => ControlFlow::Continue(()),
             }
         }
     }
-    ast.visit(&mut Sleep).is_break()
+    ast.visit(&mut VolatileScalar).is_break()
 }
 
 #[cfg(test)]
@@ -3632,6 +3638,20 @@ fn eval_uncached(
                 }
                 "last_query_id" | "last_uuid" => Err(bad("invalid function arguments")),
                 "database" => Ok(Cell::Text(context.database.into())),
+                "mo_logtail_applied_time" if values.is_empty() => {
+                    let published = context.published_read_sequence.ok_or_else(|| {
+                        Error::unsupported("mo_logtail_applied_time requires a live execution")
+                    })?;
+                    check_cancel(context.cancel)?;
+                    let sequence = published().map_err(storage)?;
+                    check_cancel(context.cancel)?;
+                    let position = i64::try_from(sequence)
+                        .ok()
+                        .and_then(|value| value.checked_add(1))
+                        .ok_or_else(|| Error::new(1264, "22003", "local read position overflow"))?;
+                    Ok(Cell::Text(format!("{position}-0")))
+                }
+                "mo_logtail_applied_time" => Err(bad("invalid function arguments")),
                 "current_account_id" if values.is_empty() => {
                     let tenant = u32::try_from(context.tenant)
                         .map_err(|_| bad("current account ID exceeds uint32"))?;
@@ -3806,7 +3826,7 @@ pub(crate) fn primary_key_prefix(
                     continue;
                 };
                 if crate::schema::name_eq(&name.value, &schema.fields[primary].name)
-                    && !contains_sleep(expression)
+                    && !contains_volatile_scalar(expression)
                 {
                     value = eval(expression, None, &[], context).ok().and_then(|value| {
                         crate::schema::coerce(value, &schema.fields[primary]).ok()
@@ -4029,6 +4049,7 @@ mod compact_filter_tests {
             current_role: "moadmin",
             tenant: 0,
             last_insert_id: 0,
+            published_read_sequence: None,
             autocommit: true,
             transaction_isolation: "REPEATABLE-READ",
             global_transaction_isolation: "REPEATABLE-READ",

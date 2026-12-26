@@ -744,6 +744,7 @@ impl Session {
             secondary_roles: self.secondary_roles,
             cancel: &self.cancel,
         };
+        let published_read_sequence = || self.engine.db.published_read_sequence();
         let context = EvalContext {
             database: &self.database,
             current_role: self.principal.as_ref().map_or(
@@ -756,6 +757,7 @@ impl Session {
             ),
             tenant: self.tenant,
             last_insert_id: self.last_insert_id,
+            published_read_sequence: Some(&published_read_sequence),
             autocommit: self.autocommit,
             transaction_isolation: self.isolation.name(),
             global_transaction_isolation: self.global_isolation().name(),

@@ -1991,6 +1991,8 @@ fn validate_expr_uncached(
                     Ok(Kind::Int)
                 }
                 "version" | "database" if values.is_empty() => Ok(Kind::Text),
+                "mo_logtail_applied_time" if values.is_empty() => Ok(Kind::Varchar(21)),
+                "mo_logtail_applied_time" => Err(bad("invalid function arguments")),
                 "current_account_id" if values.is_empty() => Ok(Kind::Uint32),
                 "current_account_id" => Err(bad("invalid function arguments")),
                 "current_role" | "current_role_name" if values.is_empty() => {

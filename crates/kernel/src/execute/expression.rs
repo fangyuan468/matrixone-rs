@@ -2103,6 +2103,7 @@ mod differential_tests {
             current_role: "moadmin",
             tenant: 0,
             last_insert_id: 0,
+            published_read_sequence: None,
             autocommit: true,
             transaction_isolation: "REPEATABLE-READ",
             global_transaction_isolation: "REPEATABLE-READ",

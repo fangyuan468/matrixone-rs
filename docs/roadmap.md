@@ -9,8 +9,8 @@
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
 - [E-14.1 多列量化比较](compatibility.md#e14-row-any) 已通过独立验收。四份原例的 19 条差异降至 8 条，未增加回归，UPDATE 量化子查询仍不支持。主仓同级 `matrixone-rs-evidence/e14-row-any-review/acceptance.md` 保留定版复验。
-- **下一项 E-14.2 先解决 MOI 启动时的提交可见性检查。** [空库验收](compatibility.md#e14-moi)发现较新应用要求 `mo_logtail_applied_time()`。以已发布给新事务的本机读点为准，验证提交后采样、跨连接等待、回滚与重启。固定 MO 未提供此函数，增强单列。原始复现见主仓同级 `matrixone-rs-evidence/e14-moi/acceptance.md`。
-- 随后复验用户中心建表的列字符集与排序规则、工作区初始化事务中的自增起点，再处理 GORM 重连后的外键重复初始化。每次从真实入口重试，先处理仍然阻断用户操作的共同原因。
+- **E-14.2 本地提交可见进度候选。** [应用增强](compatibility.md#e14-logtail)以已发布给新事务的本机读点支持 MOI 采样。候选留在 e14-logtail，主 Agent 独立复验并重跑原始业务启动。[空库复现](compatibility.md#e14-moi)详见主仓同级 `matrixone-rs-evidence/e14-moi/acceptance.md`。
+- **下一项 E-14.3** 先处理不相关行锁阻断自动提交 UPSERT，以及系统核对对缺表执行 `DROP TABLE IF EXISTS` 时同样报 1205。复现见主仓同级 `matrixone-rs-evidence/e14-moi/locks/acceptance.md`。随后处理用户中心 `ascii_bin` 列声明和租户事务自增起点，GORM 重连后外键重复初始化暂缓。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。

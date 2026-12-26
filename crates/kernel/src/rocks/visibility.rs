@@ -675,6 +675,52 @@ mod tests {
     }
 
     #[test]
+    fn logtail_watermark_waits_for_confirmed_publication() -> Result<()> {
+        for durable in [true, false] {
+            let (db, path) = database("logtail-watermark")?;
+            let before = db.published_read_sequence()?;
+            let owner = db.0.clone();
+            let mut gate = owner.visibility.close_readers()?;
+            gate.before_native_commit();
+            native_commit(&db, &[(b"k", b"new")], false)?;
+
+            let (started, starting) = mpsc::channel();
+            let (sampled, samples) = mpsc::channel();
+            let sampler = Database(owner.clone());
+            let worker = std::thread::spawn(move || {
+                started.send(()).unwrap();
+                sampled.send(sampler.published_read_sequence()).unwrap();
+            });
+            starting.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                samples
+                    .recv_timeout(Duration::from_millis(100))
+                    .unwrap_err(),
+                mpsc::RecvTimeoutError::Timeout
+            );
+            if durable {
+                owner.db.flush_wal(true).map_err(io::Error::other)?;
+                gate.durable();
+            } else {
+                drop(gate);
+            }
+            let result = samples.recv_timeout(Duration::from_secs(2)).unwrap();
+            worker.join().unwrap();
+            if durable {
+                assert!(result? > before);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("visibility fault"));
+                assert!(db.published_read_sequence().is_err());
+            }
+            assert!(owner.column_protection.lock().unwrap().snapshots.is_empty());
+            drop(owner);
+            drop(db);
+            std::fs::remove_dir_all(path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn close_readers_fences_blocked_reader_while_allowing_shared_try_read() -> Result<()> {
         let (db, path) = database("close-readers")?;
         native_commit(&db, &[(b"k", b"old")], true)?;

@@ -113,6 +113,7 @@ fn constant_format(expr: &Expr) -> bool {
                         | "current_role"
                         | "current_role_name"
                         | "current_account_id"
+                        | "mo_logtail_applied_time"
                         | "mo_table_rows"
                         | "mo_table_size"
                         | "rand"

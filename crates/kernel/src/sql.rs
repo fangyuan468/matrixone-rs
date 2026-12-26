@@ -208,7 +208,9 @@ fn rewrite_relations(
             let Some(rule) = self.rules.get(&qualified) else {
                 return ControlFlow::Continue(());
             };
-            if crate::expr::contains_sleep(rule) || crate::aggregate::requires_group_plan(rule) {
+            if crate::expr::contains_volatile_scalar(rule)
+                || crate::aggregate::requires_group_plan(rule)
+            {
                 return ControlFlow::Break(Error::unsupported("function is not implemented"));
             }
             let alias = alias.clone().or_else(|| {

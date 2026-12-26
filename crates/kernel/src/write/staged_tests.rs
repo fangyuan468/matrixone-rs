@@ -29,6 +29,7 @@ fn staged_dml(column: bool) {
         current_role: "moadmin",
         tenant: 0,
         last_insert_id: 0,
+        published_read_sequence: None,
         autocommit: false,
         transaction_isolation: "READ-COMMITTED",
         global_transaction_isolation: "READ-COMMITTED",

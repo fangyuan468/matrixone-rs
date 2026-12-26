@@ -267,6 +267,7 @@ fn evaluate_in_view(
         secondary_roles: session.secondary_roles,
         cancel: &session.cancel,
     };
+    let published_read_sequence = || session.engine.db.published_read_sequence();
     let context = EvalContext {
         database: &session.database,
         current_role: session.principal.as_ref().map_or(
@@ -279,6 +280,7 @@ fn evaluate_in_view(
         ),
         tenant: session.tenant,
         last_insert_id: session.last_insert_id,
+        published_read_sequence: Some(&published_read_sequence),
         autocommit: session.autocommit,
         transaction_isolation: session.isolation.name(),
         global_transaction_isolation: session.global_isolation().name(),

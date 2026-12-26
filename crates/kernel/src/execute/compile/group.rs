@@ -59,7 +59,7 @@ pub(super) fn bind_references<'a>(
         // An expression in GROUP BY can be referenced by repeating it.
         // For a volatile key selected by alias or ordinal, only references to
         // that particular projection share its evaluation.
-        if explicit_key[index] || !crate::expr::contains_sleep(key) {
+        if explicit_key[index] || !crate::expr::contains_volatile_scalar(key) {
             identities.push((index, binder.identity(key, &[&root])?));
         }
     }

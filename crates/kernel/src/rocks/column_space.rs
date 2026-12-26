@@ -43,6 +43,26 @@ pub(crate) fn take_column_borrow_cursor_count() -> usize {
 }
 
 impl super::Database {
+    /// Latest physical read point that is safe to advertise to new transactions.
+    pub(crate) fn published_read_sequence(&self) -> Result<u64> {
+        let _visible = self.0.visibility.read()?;
+        // Auxiliary batches share the physical sequence space but have their own
+        // sync fence. Wait for them too before exposing a position.
+        let aux = self
+            .0
+            .column_aux
+            .lock()
+            .map_err(|_| io::Error::other("column auxiliary gate poisoned"))?;
+        if aux.uncertain {
+            return Err(io::Error::other(
+                "column sync outcome unknown; reopen required",
+            ));
+        }
+        let snapshot = self.0.db.snapshot();
+        self.0.visibility.check_open()?;
+        Ok(snapshot.sequence_number())
+    }
+
     /// Only the SQL spill namespace is ownerless after a process restart.
     pub(crate) fn reclaim_sql_private_fragments(&self) -> Result<()> {
         const PAGE: usize = 256;
@@ -1334,6 +1354,13 @@ mod identity_window_tests {
                 if operation == "after-sync" { 64 } else { 32 }
             );
             assert_eq!(high_water(&db, 2), 32);
+            assert!(
+                db.published_read_sequence()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("column sync outcome unknown"),
+                "{operation}"
+            );
             for kind in [0, 2] {
                 assert!(
                     tx.column_reserve_ids(kind, 1)

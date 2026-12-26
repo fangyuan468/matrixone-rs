@@ -294,6 +294,7 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
         secondary_roles: self_.secondary_roles,
         cancel: &self_.cancel,
     };
+    let published_read_sequence = || self_.engine.db.published_read_sequence();
     let context = EvalContext {
         database: &self_.database,
         current_role: self_.principal.as_ref().map_or(
@@ -306,6 +307,7 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
         ),
         tenant: self_.tenant,
         last_insert_id: self_.last_insert_id,
+        published_read_sequence: Some(&published_read_sequence),
         autocommit: self_.autocommit,
         transaction_isolation: self_.isolation.name(),
         global_transaction_isolation: self_.global_isolation().name(),
@@ -1980,6 +1982,7 @@ pub(super) fn pin_autocommit_update(
         secondary_roles: session.secondary_roles,
         cancel: &session.cancel,
     };
+    let published_read_sequence = || session.engine.db.published_read_sequence();
     let context = EvalContext {
         database: &session.database,
         current_role: session.principal.as_ref().map_or(
@@ -1992,6 +1995,7 @@ pub(super) fn pin_autocommit_update(
         ),
         tenant: session.tenant,
         last_insert_id: session.last_insert_id,
+        published_read_sequence: Some(&published_read_sequence),
         autocommit: session.autocommit,
         transaction_isolation: session.isolation.name(),
         global_transaction_isolation: session.global_isolation().name(),

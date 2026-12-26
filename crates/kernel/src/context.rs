@@ -544,6 +544,7 @@ pub(crate) struct EvalContext<'a> {
     pub current_role: &'a str,
     pub tenant: u64,
     pub last_insert_id: u64,
+    pub published_read_sequence: Option<&'a dyn Fn() -> std::io::Result<u64>>,
     pub autocommit: bool,
     pub transaction_isolation: &'a str,
     pub global_transaction_isolation: &'a str,
