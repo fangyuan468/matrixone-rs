@@ -9,25 +9,26 @@ use super::{
 };
 use crate::{
     batch::SlotId,
+    conditional::null_literal,
     context::EvalContext,
     execute::{
         expression::BoundExpr,
         physical::{LimitOp, PhysicalOp, PhysicalPlan, SortOp},
-        set::{SetBranch, SetCast, SetOp, union_column_expressions, union_kind},
+        set::{SetBranch, SetCast, SetOp, union_kind},
     },
     sort::SortDirection,
     storage::View,
     types::{Error, Kind, Result, Schema},
 };
 
-fn casts(input: &mut Schema, expressions: &[Option<&Expr>]) -> Result<Vec<SetCast>> {
+fn casts(input: &mut Schema, expressions: &[Option<Expr>]) -> Result<Vec<SetCast>> {
     input
         .fields
         .iter_mut()
         .zip(expressions)
         .map(|(field, expression)| {
             let exact_literal = if field.kind == Kind::Float
-                && let Some(expression) = expression
+                && let Some(expression) = expression.as_ref()
                 && let Some(kind) = crate::decimal::arithmetic_literal(expression)?
             {
                 field.kind = kind;
@@ -87,8 +88,8 @@ pub(super) fn compile(
     })();
     shared.set_branch = previous;
     let Some((
-        (left_plan, mut left_schema, _, left_rows),
-        (right_plan, mut right_schema, _, right_rows),
+        (left_plan, mut left_schema, _, left_rows, left_exprs),
+        (right_plan, mut right_schema, _, right_rows, right_exprs),
     )) = branches?
     else {
         return Ok(None);
@@ -99,15 +100,13 @@ pub(super) fn compile(
             "SELECT statements have different number of columns",
         ));
     }
-    let left_exprs = union_column_expressions(left, width);
-    let right_exprs = union_column_expressions(right, width);
     let mut left_casts = casts(&mut left_schema, &left_exprs)?;
     let mut right_casts = casts(&mut right_schema, &right_exprs)?;
     for index in 0..width {
         let field = &mut left_schema.fields[index];
         let right = &right_schema.fields[index];
-        let left_expr = left_exprs[index];
-        let right_expr = right_exprs[index];
+        let left_expr = left_exprs[index].as_ref();
+        let right_expr = right_exprs[index].as_ref();
         let target = union_kind(&field.kind, left_expr, &right.kind, right_expr)?;
         if !all || *op != SetOperator::Union {
             crate::aggregate::core::scalar_key(&target)?;
@@ -147,6 +146,15 @@ pub(super) fn compile(
         .iter()
         .map(|field| crate::query::projection_column(field, None, false))
         .collect();
+    // A set column is untyped NULL only if both inputs prove it. Branch
+    // expressions otherwise describe only one input, not the set result.
+    let projections = left_exprs
+        .into_iter()
+        .zip(right_exprs)
+        .map(|(left, right)| {
+            left.filter(|expr| null_literal(expr) && right.as_ref().is_some_and(null_literal))
+        })
+        .collect();
     Ok(Some((
         PhysicalPlan {
             root,
@@ -157,6 +165,7 @@ pub(super) fn compile(
         left_schema,
         columns,
         left_rows.saturating_add(right_rows),
+        projections,
     )))
 }
 

@@ -8,7 +8,8 @@
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
-- 下一项 E-14 先复现多列 ANY/ALL 的列数、类型和比较语义缺口。固定版 MO 有 775 份 SQL 和 234 份 test 原例。C-08.3 子查询回放的 19 条差异中至少 11 条涉及行值量化比较。核对三入口、NULL、空集和字典序，逐句复验四份子查询原例。盘点与反例见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。其他领域、协议、事务、权限、历史和工具仍需盘点，正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
+- E-14 下一项候选为 GORM 重连后外键重复初始化。复现与范围线索见主仓同级 `matrixone-rs-evidence/e14-row-any-review/orm/acceptance.md`，待当前候选独立验收后接续。
+- E-14.1 多列 ANY/ALL 候选待独立验收。接续从 `e14-row-any` 的 `target/e14-row-any/acceptance.md` 及[能力矩阵](compatibility.md#e14-row-any)开始，基线为 `13500ef4`。主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md` 保留初始盘点。验收后在固定版 MO 的 775 份 SQL 与 234 份 test 原例上继续按共同根因划分，单列剩余子查询差异及其他领域、协议、事务、权限、历史和工具缺口。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。
 

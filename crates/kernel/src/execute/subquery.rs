@@ -278,10 +278,14 @@ fn compare_rows(
     right: &[ComparisonValue<Cell>],
     op: &BinaryOperator,
 ) -> Result<Option<bool>> {
+    let equality = matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq);
     let mut unknown = false;
     for (a, b) in left.iter().zip(right) {
         let order = match (a.cell, &b.cell) {
             (Cell::Null, _) | (_, Cell::Null) => {
+                if !equality {
+                    return Ok(None);
+                }
                 unknown = true;
                 continue;
             }
@@ -293,11 +297,19 @@ fn compare_rows(
             }
             (a, b) => crate::expr::compare(a, b)?,
         };
-        if !crate::expr::comparison_matches(order, op)? {
-            return Ok(Some(false));
+        // An unequal pair decides equality even after a NULL, and decides
+        // ordering before any later columns are examined.
+        if !order.is_eq() {
+            return Ok(Some(crate::expr::comparison_matches(order, op)?));
         }
     }
-    Ok((!unknown).then_some(true))
+    if unknown {
+        return Ok(None);
+    }
+    Ok(Some(crate::expr::comparison_matches(
+        std::cmp::Ordering::Equal,
+        op,
+    )?))
 }
 
 impl Group {

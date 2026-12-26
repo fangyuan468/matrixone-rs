@@ -2,8 +2,8 @@
 use super::*;
 
 use crate::context::{
-    OuterColumn, OuterScope, RelationStatistics, Subqueries, ViewBinder, ViewIdentity, ViewScope,
-    scope_frames,
+    OuterColumn, OuterScope, RelationStatistics, Subqueries, SubquerySchema, ViewBinder,
+    ViewIdentity, ViewScope, scope_frames,
 };
 use crate::execute::route::{BoundRowSubquery, RowSubqueryBudget};
 use crate::types::{Cell, Schema, bad};
@@ -31,15 +31,21 @@ const MAX_ALTERNATIVE_SCOPE_BYTES: usize = 64 * 1024;
 #[derive(PartialEq, Eq)]
 enum RowSubqueryMode {
     Scalar,
-    In { integer_column: bool },
+    In {
+        integer_column: bool,
+    },
     Exists,
-    Quantified { op: BinaryOperator, all: bool },
+    Quantified {
+        op: BinaryOperator,
+        all: bool,
+        width: usize,
+    },
 }
 
 struct Entry {
     query: Query,
     scope: Rc<ScopeKey>,
-    schema: Rc<Schema>,
+    output: Rc<SubquerySchema>,
     correlated: bool,
     cross_scope_eligible: bool,
     row_plans: Vec<(RowSubqueryMode, Rc<BoundRowSubquery>)>,
@@ -285,7 +291,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         query: &Query,
         caller: EvalContext<'_>,
         source: Option<&Schema>,
-    ) -> Result<(Reply, Schema, bool)> {
+    ) -> Result<(SubquerySchema, bool)> {
         let _depth = self.enter()?;
         let query = crate::sql::subquery_body(query);
         crate::sql::validate_subquery(query)?;
@@ -300,7 +306,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         if let Some((schema, correlated)) =
             crate::execute::route::Route::describe_subquery(query, source, self.view, context)?
         {
-            return Ok((Reply::default(), schema, correlated));
+            return Ok((schema, correlated));
         }
         let correlated = Counter::new(false);
         let outer = OuterScope {
@@ -317,8 +323,13 @@ impl<'a, 'v> Execution<'a, 'v> {
 
             ..caller
         };
-        let (reply, schema) = select_source::select(self.session, query, self.view, context, true)?;
-        Ok((reply, schema, correlated.get()))
+        let (_, output) = crate::execute::route::Route::describe_projection(
+            query,
+            self.view,
+            context,
+            &self.session.cancel,
+        )?;
+        Ok((output, correlated.get()))
     }
 
     fn integer_mark_column(
@@ -369,7 +380,8 @@ impl<'a, 'v> Execution<'a, 'v> {
         }) {
             return Ok(cached);
         }
-        let (expected, correlated) = self.prepare_shared(query, context, source)?;
+        let (output, correlated) = self.prepare_shared(query, context, source)?;
+        let expected = &output.schema;
         if (mode == RowSubqueryMode::Scalar && expected.fields.len() != 1)
             || (matches!(mode, RowSubqueryMode::In { .. }) && expected.fields.is_empty())
         {
@@ -404,8 +416,15 @@ impl<'a, 'v> Execution<'a, 'v> {
                     negated: false,
                 }
             }
-            RowSubqueryMode::Quantified { op, all } => {
-                let left = Box::new(Expr::Value(Value::Null));
+            RowSubqueryMode::Quantified { op, all, width } => {
+                if *width != expected.fields.len() {
+                    return Err(crate::bind::quantified_subquery_column_count(*width));
+                }
+                let left = Box::new(if *width == 1 {
+                    Expr::Value(Value::Null)
+                } else {
+                    Expr::Tuple(vec![Expr::Value(Value::Null); *width])
+                });
                 let right = Box::new(Expr::Subquery(Box::new(query.clone())));
                 if *all {
                     Expr::AllOp {
@@ -436,7 +455,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             source,
             self.view,
             context,
-            (mode != RowSubqueryMode::Exists).then_some(expected.as_ref()),
+            (mode != RowSubqueryMode::Exists).then_some(expected),
             hash_mark,
             budget,
         )?
@@ -484,14 +503,14 @@ impl<'a, 'v> Execution<'a, 'v> {
         query: &Query,
         caller: EvalContext<'_>,
         source: Option<&Schema>,
-    ) -> Result<(Rc<Schema>, bool)> {
+    ) -> Result<(Rc<SubquerySchema>, bool)> {
         check_cancel(&self.session.cancel)?;
         if let Some((schema, correlated)) = self
             .entries
             .borrow()
             .iter()
             .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
-            .map(|entry| (entry.schema.clone(), entry.correlated))
+            .map(|entry| (entry.output.clone(), entry.correlated))
         {
             // Correlation changes row values, not the prepared output schema.
             // Execution still rechecks the actual schema for every outer row.
@@ -507,7 +526,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             // statement's slots a second time merely to authorize this scope.
             let probe = Execution::new(self.session, self.view, caller);
             probe.depth.set(self.depth.get());
-            let (_, schema, correlated) = probe.describe(query, caller, source)?;
+            let (output, correlated) = probe.describe(query, caller, source)?;
             let entries = self.entries.borrow();
             if let Some(entry) = entries.iter().find(|entry| {
                 !correlated
@@ -515,12 +534,14 @@ impl<'a, 'v> Execution<'a, 'v> {
                     && !entry.correlated
                     && entry.query == *query
                     && entry.scope.database == caller.database
-                    && entry.schema.fields.len() == schema.fields.len()
+                    && entry.output.schema.fields.len() == output.schema.fields.len()
+                    && entry.output.literal_nulls == output.literal_nulls
                     && entry
+                        .output
                         .schema
                         .fields
                         .iter()
-                        .zip(&schema.fields)
+                        .zip(&output.schema.fields)
                         .all(|(a, b)| {
                             a.name == b.name
                                 && a.kind == b.kind
@@ -544,19 +565,19 @@ impl<'a, 'v> Execution<'a, 'v> {
                     #[cfg(test)]
                     CROSS_SCOPE_HITS.with(|hits| hits.set(hits.get() + 1));
                     entry.scope.alternatives.borrow_mut().push(alternative);
-                    return Ok((entry.schema.clone(), false));
+                    return Ok((entry.output.clone(), false));
                 }
             }
         }
-        let (_, schema, correlated) = self.describe(query, caller, source)?;
-        let schema = Rc::new(schema);
+        let (output, correlated) = self.describe(query, caller, source)?;
+        let output = Rc::new(output);
         let cross_scope_eligible = !correlated && closed;
         let mut entries = self.entries.borrow_mut();
         if let Some(entry) = entries
             .iter_mut()
             .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
         {
-            entry.schema = schema.clone();
+            entry.output = output.clone();
             entry.correlated = correlated;
             entry.cross_scope_eligible = cross_scope_eligible;
         } else {
@@ -566,13 +587,13 @@ impl<'a, 'v> Execution<'a, 'v> {
             entries.push(Entry {
                 query: query.clone(),
                 scope: Rc::new(ScopeKey::new(caller, source, cross_scope_eligible)),
-                schema: schema.clone(),
+                output: output.clone(),
                 correlated,
                 cross_scope_eligible,
                 row_plans: Vec::new(),
             });
         }
-        Ok((schema, correlated))
+        Ok((output, correlated))
     }
 
     fn closed_deterministic_query(&self, query: &Query, caller: EvalContext<'_>) -> Result<bool> {
@@ -604,7 +625,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             ..caller
         };
         match probe.describe(query, context, None) {
-            Ok((_, _, false)) => Ok(true),
+            Ok((_, false)) => Ok(true),
             Err(error) if error.code == 1317 => Err(error),
             _ => Ok(false),
         }
@@ -959,9 +980,9 @@ impl Subqueries for Execution<'_, '_> {
         query: &Query,
         context: EvalContext<'_>,
         source: Option<&Schema>,
-    ) -> Result<Schema> {
+    ) -> Result<Rc<SubquerySchema>> {
         self.prepare_shared(query, context, source)
-            .map(|(schema, _)| (*schema).clone())
+            .map(|(output, _)| output)
     }
 
     fn scalar(
@@ -980,20 +1001,12 @@ impl Subqueries for Execution<'_, '_> {
         context: EvalContext<'_>,
         source: Option<&Schema>,
         row: &[Cell],
-        value: &Cell,
+        values: &[Cell],
         op: &BinaryOperator,
         all: bool,
     ) -> Result<Cell> {
-        if !all && matches!(op, BinaryOperator::Eq) {
-            return self.in_subquery(
-                query,
-                context,
-                source,
-                row,
-                std::slice::from_ref(value),
-                false,
-                None,
-            );
+        if values.len() == 1 && !all && matches!(op, BinaryOperator::Eq) {
+            return self.in_subquery(query, context, source, row, values, false, None);
         }
         let plan = self.row_subquery_plan(
             query,
@@ -1002,9 +1015,10 @@ impl Subqueries for Execution<'_, '_> {
             RowSubqueryMode::Quantified {
                 op: op.clone(),
                 all,
+                width: values.len(),
             },
         )?;
-        self.probe_row_subquery(&plan, row, std::slice::from_ref(value), context)
+        self.probe_row_subquery(&plan, row, values, context)
     }
     fn in_subquery(
         &self,

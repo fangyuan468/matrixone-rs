@@ -1,7 +1,7 @@
 //! Type alignment and execution for binary SQL set operations.
 use std::collections::BTreeMap;
 
-use sqlparser::ast::{Expr, Ident, SelectItem, SetExpr, SetOperator};
+use sqlparser::ast::{Expr, Ident, SetOperator};
 
 use crate::{
     batch::{DataChunk, SlotId, lease::Budget},
@@ -11,59 +11,6 @@ use crate::{
 };
 
 use super::physical::{ChunkGather, ExecContext, PhysicalPlan, is_limit_stopped};
-
-pub(crate) fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> {
-    let select = match body {
-        SetExpr::Select(select) => select,
-        SetExpr::Query(query) => {
-            return union_column_expressions(query.body.as_ref(), width);
-        }
-        SetExpr::SetOperation { left, right, .. } => {
-            let left = union_column_expressions(left, width);
-            let right = union_column_expressions(right, width);
-            return left
-                .into_iter()
-                .zip(right)
-                .map(|(left, right)| {
-                    let left_null = left.is_some_and(crate::conditional::null_literal);
-                    let right_null = right.is_some_and(crate::conditional::null_literal);
-                    // The children have already been typed. Only an all-NULL
-                    // column remains untyped. No other single expression
-                    // represents every row of a nested set.
-                    if left_null && right_null { left } else { None }
-                })
-                .collect();
-        }
-        _ => return vec![None; width],
-    };
-    let wildcards = select
-        .projection
-        .iter()
-        .filter(|item| matches!(item, SelectItem::Wildcard(_)))
-        .count();
-    if wildcards > 1 {
-        return vec![None; width];
-    }
-    let direct = select.projection.len() - wildcards;
-    let wildcard_width = width.saturating_sub(direct);
-    let mut expressions = Vec::with_capacity(width);
-    for item in &select.projection {
-        match item {
-            SelectItem::Wildcard(_) => {
-                expressions.extend(std::iter::repeat_n(None, wildcard_width));
-            }
-            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                expressions.push(Some(expr));
-            }
-            _ => return vec![None; width],
-        }
-    }
-    if expressions.len() == width {
-        expressions
-    } else {
-        vec![None; width]
-    }
-}
 
 fn union_decimal_kind(kinds: &[&Kind]) -> Result<Kind> {
     let mut scale = 0usize;

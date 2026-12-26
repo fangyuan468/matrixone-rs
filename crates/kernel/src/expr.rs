@@ -2225,7 +2225,11 @@ pub(crate) fn subquery_operand(
 ) -> Result<Cell> {
     if let Some((_, value)) = crate::decimal::fixed_literal(expr)?
         && let Some(executor) = context.subqueries
-        && let Some(field) = executor.schema(query, context, schema)?.fields.get(index)
+        && let Some(field) = executor
+            .schema(query, context, schema)?
+            .schema
+            .fields
+            .get(index)
         && matches!(field.kind, Kind::Decimal(..))
     {
         return Ok(value);
@@ -2739,13 +2743,31 @@ fn eval_uncached(
             let executor = context
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-            let value = subquery_operand(left, query, 0, schema, row, context)?;
+            let values = crate::bind::row_values(crate::bind::unparenthesized(left));
+            let scalar;
+            let tuple;
+            let values = match values {
+                [value] => {
+                    scalar = [subquery_operand(value, query, 0, schema, row, context)?];
+                    &scalar[..]
+                }
+                values => {
+                    tuple = values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| {
+                            subquery_operand(value, query, index, schema, row, context)
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    &tuple
+                }
+            };
             executor.quantified_subquery(
                 query,
                 context,
                 schema,
                 row,
-                &value,
+                values,
                 compare_op,
                 matches!(expr, Expr::AllOp { .. }),
             )

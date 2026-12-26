@@ -2799,3 +2799,67 @@ fn integer_exists_index_paths_and_release() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn row_quantifiers_use_bounded_physical_marks() {
+    use crate::batch::lease::Budget;
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::route::{TEST_PARENT_BUDGET, TEST_READ_HOOK};
+    use crate::execute::subquery::{TEST_COMPARISONS, TEST_STARTS};
+    use std::sync::atomic::Ordering;
+
+    let path = std::env::temp_dir().join(format!("mors-row-quantifiers-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE rq_outer(id INT PRIMARY KEY,a INT,b INT)",
+        "CREATE TABLE rq_inner(id INT,a INT,b INT)",
+        "INSERT INTO rq_outer VALUES (1,4,0),(2,2,3),(3,NULL,4),(4,1,0)",
+        "INSERT INTO rq_inner VALUES (1,3,NULL),(1,3,NULL),(2,2,3),(3,0,4)",
+    ] {
+        exec(&mut session, sql);
+    }
+    let query = "SELECT o.id,(o.a,o.b) > ANY                  (SELECT i.a,i.b FROM rq_inner i WHERE i.id=o.id) AS v                  FROM rq_outer o ORDER BY o.id";
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Int(1)],
+        vec![Cell::Int(2), Cell::Int(0)],
+        vec![Cell::Int(3), Cell::Null],
+        vec![Cell::Int(4), Cell::Int(0)],
+    ];
+    let budget = Budget::new(16 * 1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    reset_stats();
+    TEST_COMPARISONS.set(0);
+    TEST_STARTS.set(0);
+    assert!(session.execute(query, &[], true).unwrap().rows.is_empty());
+    assert_eq!(TEST_STARTS.get(), 0);
+    assert_eq!(exec(&mut session, query).rows, expected);
+    let stats = snapshot_stats();
+    assert!(stats.subquery_probes >= 4, "{stats:?}");
+    assert_eq!(TEST_COMPARISONS.get(), 3);
+    assert!(TEST_STARTS.get() > 0);
+    assert_eq!(budget.used(), 0);
+
+    let tight = Budget::new(1);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1037);
+    assert_eq!(tight.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    let cancel = session.cancel.clone();
+    TEST_READ_HOOK.with(|hook| {
+        hook.replace(Some(Box::new(move |_| {
+            cancel.store(true, Ordering::Release)
+        })));
+    });
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    TEST_READ_HOOK.with(|hook| hook.replace(None));
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(budget.used(), 0);
+    assert_eq!(exec(&mut session, query).rows, expected);
+    assert_eq!(budget.used(), 0);
+
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

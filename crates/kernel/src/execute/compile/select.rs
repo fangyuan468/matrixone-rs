@@ -275,7 +275,7 @@ pub(super) fn compile_source_factor(
                         };
                         Ok(
                             compile_select_with_state(query, shared, view, context, cancel)?.map(
-                                |(plan, schema, _, rows)| super::super::BoundView {
+                                |(plan, schema, _, rows, _)| super::super::BoundView {
                                     plan,
                                     schema,
                                     rows,
@@ -427,7 +427,7 @@ pub(super) fn compile_source_factor(
                 let compiled =
                     compile_select_with_state(subquery, shared, view, inner_context, cancel);
                 shared.in_derived = previous;
-                let Some((plan, mut schema, _, rows)) = compiled? else {
+                let Some((plan, mut schema, _, rows, _)) = compiled? else {
                     return Ok(None);
                 };
                 let op = if share {
@@ -1115,6 +1115,7 @@ pub(super) struct BoundClauses {
     pub(super) where_range: std::ops::Range<usize>,
     pub(super) node_on_ranges: Vec<std::ops::Range<usize>>,
     pub(super) select_range: std::ops::Range<usize>,
+    pub(super) projections: Vec<Option<Expr>>,
     pub(super) select_names: Vec<String>,
     pub(super) group_range: std::ops::Range<usize>,
     pub(super) having_index: Option<usize>,
@@ -1502,7 +1503,7 @@ pub(super) fn bind_select_clauses(
         all_exprs.push(resolved);
     }
     let group_end = all_exprs.len();
-    let input_projections = select_exprs.clone();
+    let mut input_projections = select_exprs.clone();
     for (index, group) in group_projection.iter().enumerate() {
         if group.is_none() {
             continue;
@@ -1651,6 +1652,7 @@ pub(super) fn bind_select_clauses(
     }
     if let Some(bindings) = bindings.filter(|_| parameter_sources.is_some()) {
         crate::sql::materialize_group_parameters(&mut all_exprs, bindings);
+        crate::sql::materialize_group_parameters(&mut input_projections, bindings);
     }
     let (outer_ranges, outer_info) = compute_ranges_and_info(&parsed.inputs);
     let mut has_json_widths = false;
@@ -1815,8 +1817,13 @@ pub(super) fn bind_select_clauses(
         }
     }
 
+    // Positions come from the expanded SELECT list, before folding and slot
+    // rewrites. Extra lock identity slots have no SQL projection.
+    let mut projections: Vec<_> = input_projections.into_iter().map(Some).collect();
+    projections.resize_with(select_end - select_start, || None);
     Ok(Some(BoundClauses {
         all_exprs,
+        projections,
         where_range: where_start..where_end,
         node_on_ranges,
         select_range: select_start..select_end,
@@ -2425,7 +2432,7 @@ pub(super) fn build_output_pipeline(
     Ok(Some((plan, out_schema, columns)))
 }
 
-pub(super) type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64);
+pub(super) type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64, Vec<Option<Expr>>);
 
 pub(super) fn derived_nesting_depth(query: &Query) -> usize {
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -2698,7 +2705,7 @@ fn build_select_plan(
         else {
             return Ok(None);
         };
-        return Ok(Some((plan, schema, columns, 1)));
+        return Ok(Some((plan, schema, columns, 1, clauses.projections)));
     }
 
     let (current_op, current_globals, est_max_rows) = if let Some((table, left_schema, column)) =
@@ -3076,7 +3083,7 @@ fn build_select_plan(
         subqueries,
         cenv,
     )?
-    .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
+    .map(|(plan, schema, columns)| (plan, schema, columns, est_rows, clauses.projections)))
 }
 
 pub(in crate::execute) enum CompileMode {
@@ -3090,7 +3097,7 @@ pub(in crate::execute) fn compile_select(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     mode: CompileMode,
-) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
+) -> Result<Option<CompiledSelectPlan>> {
     let bind_only = !matches!(mode, CompileMode::Execute);
     // Both protocol paths compile the same plain SELECT and admit the
     // same scoped subqueries before either can open a physical plan.
@@ -3114,8 +3121,5 @@ pub(in crate::execute) fn compile_select(
         ..context
     };
     shared.count_in_query(query);
-    Ok(
-        compile_select_with_state(query, &mut shared, view, context, cancel)?
-            .map(|(plan, schema, columns, _)| (plan, schema, columns)),
-    )
+    compile_select_with_state(query, &mut shared, view, context, cancel)
 }

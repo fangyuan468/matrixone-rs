@@ -265,11 +265,15 @@ pub(crate) fn quantified_left_subquery() -> Error {
     )
 }
 
-pub(crate) fn quantified_subquery_column_count() -> Error {
+pub(crate) fn quantified_subquery_column_count(width: usize) -> Error {
     Error::new(
         20301,
         "HY000",
-        "invalid input: subquery should return 1 column",
+        if width == 1 {
+            "invalid input: subquery should return 1 column".to_owned()
+        } else {
+            format!("invalid input: subquery should return {width} columns")
+        },
     )
 }
 
@@ -840,11 +844,6 @@ pub(crate) fn validate_in_subquery_pair(
     Ok(())
 }
 
-pub(crate) fn subquery_null_projection(query: &sqlparser::ast::Query, index: usize) -> bool {
-    matches!(query.body.as_ref(), SetExpr::Select(select)
-        if matches!(select.projection.get(index), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)))
-}
-
 pub(crate) fn validate_quantified_pair(
     left_expr: &Expr,
     left: &Kind,
@@ -1352,7 +1351,7 @@ fn validate_expr_uncached(
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(query, context, schema)?;
-            let [field] = output.fields.as_slice() else {
+            let [field] = output.schema.fields.as_slice() else {
                 return Err(scalar_subquery_column_count());
             };
             Ok(field.kind.clone())
@@ -1390,7 +1389,11 @@ fn validate_expr_uncached(
                     "ANY comparison operator is not implemented",
                 ));
             }
-            let left = validate_expr_with(left_expr, schema, validation)?;
+            let left = row_values(unparenthesized(left_expr));
+            let kinds = left
+                .iter()
+                .map(|value| validate_expr_with(value, schema, validation))
+                .collect::<Result<Vec<_>>>()?;
             let Expr::Subquery(subquery) = unparenthesized(right) else {
                 return Err(Error::unsupported("ANY requires a subquery"));
             };
@@ -1400,18 +1403,25 @@ fn validate_expr_uncached(
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery, context, schema)?;
-            let [field] = output.fields.as_slice() else {
-                return Err(quantified_subquery_column_count());
-            };
+            if left.len() != output.schema.fields.len() {
+                return Err(quantified_subquery_column_count(left.len()));
+            }
             if contains_subquery(left_expr) {
                 return Err(quantified_left_subquery());
             }
-            validate_quantified_pair(
-                left_expr,
-                &probe_kind(left_expr, left, &field.kind)?,
-                &field.kind,
-                subquery_null_projection(subquery, 0),
-            )?;
+            for (((expr, kind), field), &literal_null) in left
+                .iter()
+                .zip(kinds)
+                .zip(&output.schema.fields)
+                .zip(&output.literal_nulls)
+            {
+                validate_quantified_pair(
+                    expr,
+                    &probe_kind(expr, kind, &field.kind)?,
+                    &field.kind,
+                    literal_null,
+                )?;
+            }
             Ok(Kind::Bool)
         }
         Expr::InSubquery { expr, subquery, .. } => {
@@ -1426,20 +1436,23 @@ fn validate_expr_uncached(
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery, context, schema)?;
-            if left.len() != right.fields.len() {
+            if left.len() != right.schema.fields.len() {
                 return Err(in_subquery_row_width(left.len()));
             }
             if contains_subquery(expr) {
                 return Err(quantified_left_subquery());
             }
-            for (index, ((left_expr, left_kind), field)) in
-                left.iter().zip(kinds).zip(&right.fields).enumerate()
+            for (((left_expr, left_kind), field), &literal_null) in left
+                .iter()
+                .zip(kinds)
+                .zip(&right.schema.fields)
+                .zip(&right.literal_nulls)
             {
                 validate_in_subquery_pair(
                     left_expr,
                     &probe_kind(left_expr, left_kind, &field.kind)?,
                     &field.kind,
-                    subquery_null_projection(subquery, index),
+                    literal_null,
                     left.len() > 1,
                 )?;
             }

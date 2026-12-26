@@ -26,7 +26,7 @@ use super::{
 use crate::{
     batch::SlotId,
     bind::columns::ColumnLookup,
-    context::{EvalContext, GroupBindings, GroupExpressions},
+    context::{EvalContext, GroupBindings, GroupExpressions, SubquerySchema},
     execute::{
         expression::{BoundExpr, BoundPredicate, FallbackSource},
         join::KeyLayout,
@@ -246,14 +246,14 @@ fn detach_subquery(
                     all: all && *compare_op != BinaryOperator::NotEq,
                     negated: all && *compare_op == BinaryOperator::NotEq,
                 },
-                vec![left.as_ref().clone()],
+                crate::bind::row_values(crate::bind::unparenthesized(left)).to_vec(),
             )
         }
         _ => return Ok(Some(Vec::new())),
     };
     let query = crate::sql::subquery_body(query);
     crate::sql::validate_subquery(query)?;
-    let Some((mut plan, fields, keys, slots, partition_slice, dependent)) =
+    let Some((mut plan, fields, keys, slots, partition_slice, dependent, mut literal_nulls)) =
         bind_subquery_query(query, inputs, scope, &mode)?
     else {
         // The independent attempt deliberately hides the outer frame.
@@ -300,7 +300,7 @@ fn detach_subquery(
             return Err(if is_in {
                 crate::bind::in_subquery_row_width(left.len())
             } else {
-                crate::bind::quantified_subquery_column_count()
+                crate::bind::quantified_subquery_column_count(left.len())
             });
         }
         SubqueryMode::Exists { .. } => {
@@ -310,13 +310,11 @@ fn detach_subquery(
                 plan.discard_existence_projection();
             }
             values.clear();
+            literal_nulls.clear();
         }
         _ => {}
     }
     scope.admit_scoped_subquery(query, inputs)?;
-    let literal_nulls = (0..values.len())
-        .map(|n| crate::bind::subquery_null_projection(query, n))
-        .collect();
     let dependency_width = slots.len();
     let mut args = Vec::with_capacity(dependency_width + left.len());
     if !slots.is_empty() {
@@ -618,6 +616,7 @@ type BoundSubqueryQuery = (
     Vec<usize>,
     Option<PartitionSlice>,
     Option<Box<DependentPlan>>,
+    Vec<bool>,
 );
 
 fn bind_subquery_query(
@@ -626,7 +625,7 @@ fn bind_subquery_query(
     scope: &mut SubqueryScope<'_>,
     mode: &SubqueryMode,
 ) -> Result<Option<BoundSubqueryQuery>> {
-    if let Some((plan, schema, _, _)) = scope.bind_independent(query)? {
+    if let Some((plan, schema, _, _, projections)) = scope.bind_independent(query)? {
         return Ok(Some((
             plan,
             schema.fields,
@@ -634,12 +633,13 @@ fn bind_subquery_query(
             Vec::new(),
             None,
             None,
+            projection_nulls(&projections),
         )));
     }
     if let Some(correlation) = simple_correlation(query, inputs, scope, mode)? {
-        return Ok(scope
-            .bind_independent(&correlation.query)?
-            .map(|(plan, schema, _, _)| {
+        return Ok(scope.bind_independent(&correlation.query)?.map(
+            |(plan, schema, _, _, projections)| {
+                let literal_nulls = projection_nulls(&projections[correlation.keys.len()..]);
                 (
                     plan,
                     schema.fields,
@@ -647,15 +647,17 @@ fn bind_subquery_query(
                     correlation.slots,
                     correlation.slice,
                     None,
+                    literal_nulls,
                 )
-            }));
+            },
+        ));
     }
     let correlation = match dependent_correlation(query, inputs, scope, mode)? {
         Some(plan) => Some(plan),
         None => parameterized_query(query, inputs, scope)?,
     };
-    Ok(
-        correlation.map(|((plan, schema, _, _), keys, slots, dependent)| {
+    Ok(correlation.map(
+        |((plan, schema, _, _, projections), keys, slots, dependent)| {
             (
                 plan,
                 schema.fields,
@@ -663,9 +665,17 @@ fn bind_subquery_query(
                 slots,
                 None,
                 Some(Box::new(dependent)),
+                projection_nulls(&projections),
             )
-        }),
-    )
+        },
+    ))
+}
+
+pub(in crate::execute) fn projection_nulls(projections: &[Option<Expr>]) -> Vec<bool> {
+    projections
+        .iter()
+        .map(|expr| expr.as_ref().is_some_and(crate::conditional::null_literal))
+        .collect()
 }
 
 fn row_sources(
@@ -725,7 +735,7 @@ pub(in crate::execute) fn describe_subquery_for_row(
     outer: Option<&crate::types::Schema>,
     view: &View<'_>,
     context: EvalContext<'_>,
-) -> Result<Option<(crate::types::Schema, bool)>> {
+) -> Result<Option<(SubquerySchema, bool)>> {
     let Some((inputs, _)) = row_sources(outer, context) else {
         return Ok(None);
     };
@@ -747,13 +757,19 @@ pub(in crate::execute) fn describe_subquery_for_row(
         negated: false,
     };
     Ok(bind_subquery_query(query, &inputs, &mut scope, &mode)?.map(
-        |(_, fields, keys, slots, _, dependent)| {
+        |(_, fields, keys, slots, _, dependent, literal_nulls)| {
             let mut schema = crate::execute::schema(Vec::new());
             schema.fields = fields
                 .into_iter()
                 .skip(if dependent.is_some() { 0 } else { keys.len() })
                 .collect();
-            (schema, !slots.is_empty())
+            (
+                SubquerySchema {
+                    schema,
+                    literal_nulls,
+                },
+                !slots.is_empty(),
+            )
         },
     ))
 }
@@ -2026,7 +2042,7 @@ fn dependent_correlation(
             .push(SelectItem::UnnamedExpr(expression));
         (slot, dependency)
     });
-    let Some((right, right_schema, _, _)) = scope.bind_independent(&right)? else {
+    let Some((right, right_schema, _, _, _)) = scope.bind_independent(&right)? else {
         return Ok(None);
     };
     let keys: Vec<_> = outer_slots
@@ -3026,6 +3042,7 @@ pub(super) fn compile_correlated_subquery(
         where_range: 0..0,
         node_on_ranges: Vec::new(),
         select_range: 0..0,
+        projections: Vec::new(),
         select_names: Vec::new(),
         group_range: 0..0,
         having_index: None,

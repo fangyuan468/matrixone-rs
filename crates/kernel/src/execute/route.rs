@@ -14,7 +14,7 @@ use crate::batch::{
     BatchValue, DataChunk, SelectionVector, SlotId,
     lease::{Budget, Reservation},
 };
-use crate::context::EvalContext;
+use crate::context::{EvalContext, SubquerySchema};
 use crate::query::ParallelPredicate;
 use crate::storage::{
     View,
@@ -542,7 +542,7 @@ impl Route {
         prepare: bool,
     ) -> Result<Option<Reply>> {
         check_cancel(cancel)?;
-        let (plan, _, _) = match super::compile::compile_select(
+        let (plan, _, _, _, _) = match super::compile::compile_select(
             query,
             view,
             context,
@@ -613,7 +613,7 @@ impl Route {
         } else {
             (None, None)
         };
-        let (plan, schema, columns) = match super::compile::compile_select(
+        let (plan, schema, columns, _, _) = match super::compile::compile_select(
             unbounded.as_ref().unwrap_or(query),
             view,
             context,
@@ -755,7 +755,7 @@ impl Route {
             cancel,
             super::compile::CompileMode::Describe,
         )?
-        .map(|(_, schema, _)| schema)
+        .map(|(_, schema, _, _, _)| schema)
         .ok_or_else(|| unsupported_shape(query))
     }
 
@@ -764,7 +764,7 @@ impl Route {
         source: Option<&Schema>,
         view: &View<'_>,
         context: EvalContext<'_>,
-    ) -> Result<Option<(Schema, bool)>> {
+    ) -> Result<Option<(SubquerySchema, bool)>> {
         super::compile::describe_subquery_for_row(query, source, view, context)
     }
 
@@ -774,8 +774,18 @@ impl Route {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<(Reply, Schema)> {
+        Self::describe_projection(query, view, context, cancel)
+            .map(|(reply, description)| (reply, description.schema))
+    }
+
+    pub(crate) fn describe_projection(
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<(Reply, SubquerySchema)> {
         check_cancel(cancel)?;
-        let (_, schema, columns) = super::compile::compile_select(
+        let (_, schema, columns, _, projections) = super::compile::compile_select(
             query,
             view,
             context,
@@ -789,7 +799,10 @@ impl Route {
                 result_schema: Some(schema.clone()),
                 ..Reply::default()
             },
-            schema,
+            SubquerySchema {
+                schema,
+                literal_nulls: super::compile::projection_nulls(&projections),
+            },
         ))
     }
 

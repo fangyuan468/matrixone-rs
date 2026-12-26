@@ -1423,7 +1423,7 @@ fn subquery_locks(
             Some(schema),
             view,
             context,
-            expected.as_ref(),
+            expected.as_ref().map(|output| &output.schema),
             false,
             &budget,
         )? {

@@ -277,6 +277,11 @@ pub(crate) type ViewBinder<'a> = dyn FnMut(
     ) -> Result<Option<crate::execute::BoundView>>
     + 'a;
 
+pub(crate) struct SubquerySchema {
+    pub(crate) schema: Schema,
+    pub(crate) literal_nulls: Vec<bool>,
+}
+
 pub(crate) trait Subqueries: RelationStatistics {
     fn is_view_definition(&self) -> bool;
     fn bind_view(
@@ -298,7 +303,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         query: &Query,
         context: EvalContext<'_>,
         schema: Option<&Schema>,
-    ) -> Result<Schema>;
+    ) -> Result<Rc<SubquerySchema>>;
     fn scalar(
         &self,
         query: &Query,
@@ -362,7 +367,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         schema: Option<&Schema>,
         row: &[Cell],
-        value: &Cell,
+        values: &[Cell],
         op: &BinaryOperator,
         all: bool,
     ) -> Result<Cell>;

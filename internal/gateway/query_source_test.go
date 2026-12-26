@@ -1469,3 +1469,132 @@ func TestMixedNumericSubqueriesOverMySQL(t *testing.T) {
 		joinExec(t, c, "DEALLOCATE PREPARE mp")
 	}
 }
+
+func TestRowQuantifiersOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	joinExec(t, c, "CREATE TABLE rq (id INT PRIMARY KEY, a INT, b INT, d DATE)")
+	joinExec(t, c, "INSERT INTO rq VALUES (1,2,9,'2000-01-01'),(2,2,9,NULL),(3,3,NULL,NULL),(4,NULL,8,NULL)")
+	joinExec(t, c, "CREATE TABLE rq_key (k INT)")
+	joinExec(t, c, "INSERT INTO rq_key VALUES (1)")
+	joinExec(t, c, "SET @rq_value=9")
+	for _, tc := range []struct {
+		name, expr string
+		want       any
+	}{
+		{"eq-any", "((2,9)) = ANY (SELECT a,b FROM rq)", int64(1)},
+		{"eq-all", "(2,9) = ALL (SELECT a,b FROM rq WHERE id<=2)", int64(1)},
+		{"ne-any", "(2,8) <> ANY (SELECT a,b FROM rq WHERE id=1)", int64(1)},
+		{"ne-all-known", "(NULL,7) <> ALL (SELECT a,b FROM rq WHERE id=1)", int64(1)},
+		{"ne-all-null", "(2,8) <> ALL (SELECT a,b FROM rq)", nil},
+		{"lt-any", "(2,99) < ANY (SELECT a,b FROM rq WHERE id=3)", int64(1)},
+		{"le-all", "(2,9) <= ALL (SELECT a,b FROM rq WHERE id<=3)", int64(1)},
+		{"gt-some", "(3,-9) > SOME (SELECT a,b FROM rq WHERE id<=2)", int64(1)},
+		{"ge-all", "(2,9) >= ALL (SELECT a,b FROM rq WHERE id<=2)", int64(1)},
+		{"equal-prefix-null", "(3,9) >= ANY (SELECT a,b FROM rq WHERE id=3)", nil},
+		{"null-prefix", "(5,9) > ANY (SELECT a,b FROM rq WHERE id=4)", nil},
+		{"false-order", "(1,99) >= ANY (SELECT a,b FROM rq WHERE id<=3)", int64(0)},
+		{"not-unknown", "NOT ((NULL,9) = ANY (SELECT a,b FROM rq WHERE id<=2))", nil},
+		{"empty-any", "(NULL,9) = ANY (SELECT a,b FROM rq WHERE id=0)", int64(0)},
+		{"empty-all", "(NULL,9) < ALL (SELECT a,b FROM rq WHERE id=0)", int64(1)},
+		{"aggregate", "(2,9) = ANY (SELECT MIN(a),MAX(b) FROM rq)", int64(1)},
+		{"union", "(3,0) > ALL (SELECT a,b FROM rq WHERE id=1 UNION SELECT a,b FROM rq WHERE id=2)", int64(1)},
+		{"union-null", "(2,2.5) = ANY (SELECT 2,NULL UNION ALL SELECT 2,NULL)", nil},
+		{"signed-unsigned", "(CAST(-1 AS SIGNED),7) < ANY (SELECT CAST(1 AS UNSIGNED),NULL)", int64(1)},
+		{"parameter", "(2,?) = ANY (SELECT a,b FROM rq)", int64(1)},
+		{"where-correlated", "(SELECT COUNT(*) FROM rq o WHERE (o.a,o.b) <= ANY (SELECT i.a,i.b FROM rq i WHERE i.id=o.id))", int64(2)},
+		{"row-in", "(2,9) IN (SELECT a,b FROM rq)", int64(1)},
+		{"row-in-null-before-qualified-star", "(2.5,2,2,9,NULL) IN (SELECT NULL,i.* FROM rq i WHERE id=2)", nil},
+		{"row-in-null-after-qualified-star", "(2,2,9,NULL,2.5) IN (SELECT i.*,NULL FROM rq i WHERE id=2)", nil},
+		{"any-null-after-star", "(2,2,9,NULL,2.5) = ANY (SELECT *,NULL AS n FROM rq WHERE id=2)", nil},
+		{"all-null-between-stars", "(2,2,9,NULL,2.5,1) <> ALL (SELECT i.*,NULL AS n,k.* FROM rq i CROSS JOIN rq_key k WHERE id=2)", nil},
+		{"any-before-null-between-stars", "(1,2,9,NULL,2.5,1) < ANY (SELECT i.*,NULL,k.* FROM rq i CROSS JOIN rq_key k WHERE id=2)", int64(1)},
+		{"row-in-union-null-between-stars", "(2,2,9,NULL,2.5,1) IN (SELECT i.*,NULL,k.* FROM rq i CROSS JOIN rq_key k WHERE id=2 UNION ALL SELECT id,a,b,d,NULL,1 FROM rq WHERE id=2)", nil},
+		{"correlated-null-before-qualified-star", "(SELECT COUNT(*) FROM rq o WHERE ((2.5,o.id,o.a,o.b,o.d) = ANY (SELECT NULL,i.* FROM rq i WHERE i.id=o.id)) IS NULL)", int64(4)},
+		{"scalar-any", "9 = ANY (SELECT b FROM rq)", int64(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := "SELECT " + tc.expr + " AS v"
+			prepared := strings.Contains(query, "?")
+			var field []byte
+			check := func(result *mysql.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer result.Close()
+				if result.RowNumber() != 1 || result.ColumnNumber() != 1 {
+					t.Fatalf("result shape = %v, fields %v", result.Values, result.Fields)
+				}
+				got, err := result.GetValue(0, 0)
+				if err == nil && got != nil {
+					got, err = result.GetInt(0, 0)
+				}
+				if err != nil || !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("value = %#v (%v), want %#v", got, err, tc.want)
+				}
+				if wire := result.Fields[0].Dump(); field == nil {
+					field = append([]byte(nil), wire...)
+				} else if !reflect.DeepEqual(wire, field) {
+					t.Fatalf("column metadata = %x, want %x", wire, field)
+				}
+			}
+			check(c.Execute(strings.ReplaceAll(query, "?", "9")))
+			joinExec(t, c, "PREPARE rq_stmt FROM '"+query+"'")
+			defer joinExec(t, c, "DEALLOCATE PREPARE rq_stmt")
+			stmt, err := c.Prepare(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			if fields, err := stmt.GetColumnFields(); err != nil || len(fields) != 1 ||
+				!reflect.DeepEqual(fields[0].Dump(), field) {
+				t.Fatalf("binary prepare fields = %v (%v), want %x", fields, err, field)
+			}
+			if prepared {
+				check(c.Execute("EXECUTE rq_stmt USING @rq_value"))
+				check(stmt.Execute(int64(9)))
+			} else {
+				check(c.Execute("EXECUTE rq_stmt"))
+				check(stmt.Execute())
+			}
+		})
+	}
+	for _, tc := range []struct {
+		query, message, state string
+		code                  uint16
+	}{
+		{"SELECT (1,2) > ANY (SELECT a FROM rq)", "subquery should return 2 columns", "HY000", 20301},
+		{"SELECT (1,2) <= ALL (SELECT id,a,b FROM rq)", "subquery should return 2 columns", "HY000", 20301},
+		{"SELECT 1 = ANY (SELECT a,b FROM rq)", "subquery should return 1 column", "HY000", 20301},
+		{"SELECT (a,d) = ANY (SELECT 0,2.5 FROM rq WHERE id=0) FROM rq", "mixed DECIMAL comparison", "0A000", 1235},
+		{"SELECT (2,2,9,2.5,NULL,1) IN (SELECT i.*,NULL,k.* FROM rq i CROSS JOIN rq_key k WHERE id=0)", "IN subquery comparison between these types", "0A000", 1235},
+		{"SELECT (2,2,9,2.5,NULL,1) = ANY (SELECT i.*,NULL,k.* FROM rq i CROSS JOIN rq_key k WHERE id=0)", "ANY subquery comparison between these types", "0A000", 1235},
+		{"SELECT (2,2,9,NULL,2.5) <> ALL (SELECT i.*,NULL FROM rq i WHERE id=0 UNION ALL SELECT id,a,b,d,d FROM rq WHERE id=0)", "ANY subquery comparison between these types", "0A000", 1235},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			check := func(entry string, err error) {
+				t.Helper()
+				var native *mysql.MyError
+				if !errors.As(err, &native) || native.Code != tc.code || native.State != tc.state ||
+					!strings.Contains(native.Message, tc.message) {
+					t.Errorf("%s: got %v, want %d/%s (%s)", entry, err, tc.code, tc.state, tc.message)
+				}
+			}
+			result, err := c.Execute(tc.query)
+			if result != nil {
+				result.Close()
+			}
+			check("text execute", err)
+			result, err = c.Execute("PREPARE rq_error FROM '" + tc.query + "'")
+			if result != nil {
+				result.Close()
+			}
+			check("SQL prepare", err)
+			stmt, err := c.Prepare(tc.query)
+			if stmt != nil {
+				stmt.Close()
+			}
+			check("binary prepare", err)
+		})
+	}
+}

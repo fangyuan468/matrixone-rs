@@ -10,6 +10,14 @@
 
 隔离的固定 MO 客户端在 REPEATABLE-READ 下复现两条官方 ALL 反例，并在普通表、视图和派生表上确认 C09 为 NULL、NULL、0、1、1、NULL、NULL。第 7 行左值是 8，候选值是 4 和 NULL。对 4 的比较为真，NULL 使 ALL 结果保持未知。标量多行在执行期返回 20101/HY000，即便 CASE 未选择该分支。过滤后无外层输入时标量多行查询可返回空结果。EXISTS 仍校验投影中的列名，运行时允许跳过投影。量词左侧含另一子查询、非法量词右侧宽度分别得到 20105/HY000 和 20301/HY000。合成例还揭示固定 MO 的 COUNT+1、关联 LIMIT 和派生来源非等值聚合与本库已有行为有差异。它们属于已交付能力的回归保护范围，通用改写留给下一阶段。
 
+## 多列量化比较（E-14.1）
+
+固定 MO 的 [base_binder](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L1055) 校验左右宽度并将 SOME 映射到 ANY。[generateRowComparison](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L418-L488) 分别用合取、析取和 [unwindTupleComparison](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/utils.go#L1514) 表达等值、不等和字典序。[PostgreSQL 行构造器比较](https://www.postgresql.org/docs/17/functions-comparisons.html#ROW-WISE-COMPARISON) 也规定有序比较在首个不等或 NULL 列停止。固定 MO 的合成查询实测同样覆盖两种停止顺序。
+
+绑定按位置检查每对字段。列批使用同一个 MARK 计划，向量化探测逐列调用已有单值比较。等值和不等可由任一不等列决定。排序由第一个不等列决定，若先遇到 NULL 则结果未知。ANY 在遇到真时结束，ALL 在遇到假时结束，未遇到决定值时保留未知。空集分别返回假、真。已有的等值哈希路径、相关键、预算和取消机制继续用于同一标记生命周期。
+
+SELECT 编译器按实际来源展开限定和非限定星号，再将投影位置传给集合及子查询绑定。只有显式 NULL，或集合两侧都可证为显式 NULL 的列，才允许跳过该列的类型比较。相关计划补入的关联键在对齐 SQL 输出时剔除。SELECT 的行 IN 和量化比较共用这份位置信息。
+
 ## 分组子查询补修
 
 74158735 的真实服务在普通表上直接执行关联 HAVING 可以求得正确结果。SQL PREPARE 和 COM_STMT_PREPARE 在进入旧有序查询绑定后报 1235。旧绑定在这个阶段无法表达分组后的关联输入。限定含分组子查询的普通 SELECT 与直接执行共用列批编译器。准备接口只返回模式和列定义，真实绑定错误保留。历史读、映射和已有专用路由仍沿各自的入口。
