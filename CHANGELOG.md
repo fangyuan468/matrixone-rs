@@ -1,11 +1,9 @@
 # Changelog
 
-### 2026-12-26 — E-14.2 本地提交可见进度候选
+### 2026-12-27 — E-14.2 本地提交可见进度
 
-- [本地水位](docs/adr/0212-local-logtail-admission.md)支持 MOI 提交后采样与读前等待。三种 MySQL 入口可执行零参 `mo_logtail_applied_time()`，按现有同步门取本地发布位置。原有 RR 表读点继续按事务固定。
-- [能力矩阵](docs/compatibility.md#e14-logtail)单列本项应用增强。专项覆盖空库、租户、预处理复用、提交和回滚、重开及未知提交。应用原始启动由主 Agent 独立复验。
-
-- 会话变量赋值在运行期也可采样本地水位，覆盖直接 SET、标量子查询、失败原子性和三种回读入口。
+- [本地水位](docs/adr/0212-local-logtail-admission.md)支持 MOI 提交后采样和跨连接读前等待。三种 MySQL 入口、会话变量、回滚、未知提交与重启复验通过。固定 MO 未提供此函数，本项按增强登记。
+- `make check-docker` 退出 0。相邻事务原例保留 3 条既有差异，未见新增回归。[空库验收](docs/compatibility.md#e14-moi)仍受跨表锁等待、用户中心列排序规则和租户自增起点阻断。
 
 ### 2026-12-26 — E-14.1 多列行值 ANY/ALL
 
