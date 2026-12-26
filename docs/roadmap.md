@@ -15,7 +15,7 @@
 - [E-14.5 用户中心建表](compatibility.md#e14-charset)已通过独立验收。47 张表首建和重开均成功，合成账号可登录、修改资料并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-charset-review/acceptance.md` 保留复验材料。
 - [E-14.6 工作流恢复短期读点](compatibility.md#e14-recovery)已通过独立验收。原版 MOI 已能启动、登录 Studio 和读取工作区列表，重启后复验通过。主仓同级 `matrixone-rs-evidence/e14-recovery-review/acceptance.md` 保留复验材料。
 - [E-14.7 租户显式事务建表的自增起点](compatibility.md#e14-tenant-start)已通过独立验收。原版 MOI 已能创建工作区、保存工作流并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-tenant-start-review/acceptance.md` 保留复验材料。
-- **下一项 E-14.8 解决模型列表查询所需的 JSON 列去重。** 创建空知识库时，原版系统默认模型查询对包含 JSON 的多列结果做 `SELECT DISTINCT`。同一数据访问代码在固定 MO 上 8 组通过，mors 均报 `1235/0A000`。核验通用去重语义、连接重复、三入口、资源边界和真实创建流程。对照见主仓同级 `matrixone-rs-evidence/e14-moi/json-distinct/acceptance.md`。
+- **[E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)候选待独立验收。** 系统默认模型查询通过多列 `SELECT DISTINCT` 合并在线端点产生的重复。修前同一 DAO 在固定 MO 上 8 组通过，mors 均报 `1235/0A000`。主仓同级 `matrixone-rs-evidence/e14-moi/json-distinct/acceptance.md` 记录修前对照，任务树 `target/e14-json-distinct/run.md` 记录候选自验和再入条件。继续独立核对原 DAO、三入口、真实 MOI 创建知识库及重启回读。
 - 继续按[空库验收](compatibility.md#e14-moi)实际阻断顺序验证知识库、语义规则及重启回读。目录发现的 JSON 转文本错误已独立复现。另跟进管理员角色探测、启动时死锁、示例数据源、GORM 外键重连、引导文件和资源列表。核对工作流节点目录及运行条件。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 

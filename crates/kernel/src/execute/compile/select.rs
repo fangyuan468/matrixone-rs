@@ -2121,6 +2121,7 @@ pub(super) fn build_output_pipeline(
             group_by: bound_groups,
             aggregates: aggregates.specs,
             output_schema: crate::execute::schema(post_agg_kinds.clone()),
+            json_distinct: false,
         });
         if let Some(having_rewritten) = rewritten_having {
             let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
@@ -2304,8 +2305,13 @@ pub(super) fn build_output_pipeline(
 
     if distinct {
         let mut dedup_groups = Vec::with_capacity(select_ast.len());
+        let mut json_distinct = false;
         for (i, kind) in post_kinds[..select_ast.len()].iter().enumerate() {
-            crate::aggregate::core::scalar_key(kind)?;
+            if *kind == Kind::Json {
+                json_distinct = true;
+            } else {
+                crate::aggregate::core::scalar_key(kind)?;
+            }
             dedup_groups.push(BoundExpr::Slot {
                 slot: SlotId(i as u16),
                 kind: kind.clone(),
@@ -2329,6 +2335,7 @@ pub(super) fn build_output_pipeline(
             group_by: dedup_groups,
             aggregates,
             output_schema: crate::execute::schema(post_kinds.clone()),
+            json_distinct,
         });
     }
 

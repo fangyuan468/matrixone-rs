@@ -3141,6 +3141,7 @@ pub(super) fn compile_correlated_subquery(
                 group_by: bound_groups,
                 aggregates: aggregate.specs,
                 output_schema: crate::execute::schema(post_agg_kinds.clone()),
+                json_distinct: false,
             });
             let (final_op, agg_kind) = if agg_slot_index(&rewritten_proj)
                 == Some(group_globals.len())

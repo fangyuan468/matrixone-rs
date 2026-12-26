@@ -2,9 +2,18 @@
 
 ## 决定
 
-在共享的 SELECT 投影执行路径加入有界去重，作用于已有单表、普通表连接、聚合和单来源派生表查询。去重位于投影之后、排序和 LIMIT 之前；复用分组的类型化键，NULL 相等，浮点正负零归为同一键。去重状态单独限制为 4 MiB，继承既有扫描、排序、物化和取消限制；它不是进程 RSS 的严格上限，也不提供 spill。准备和 `LIMIT 0` 仍执行绑定和类型检查。
+在共享的 SELECT 投影执行路径加入有界去重，作用于已有单表、普通表连接、聚合和单来源派生表查询。去重位于投影之后、排序和 LIMIT 之前，复用分组的类型化键，NULL 相等，浮点正负零归为同一键。初版去重状态限 4 MiB，当前统一执行器使用[列批哈希聚合](0200-single-query-executor.md#a-4-全文评分去重和关系读取)及其共享预算和溢写机制。准备和 `LIMIT 0` 仍执行绑定和类型检查。
 
-排序表达式必须与投影表达式或别名相匹配，有限支持正整数列位置；括号内的别名先按固定 MO `order_binder.go::BindExpr` 展开为当前查询层投影，再做匹配，不进入子查询作用域。不匹配时显式拒绝。`ORDER BY NULL`（包括括号包裹的 NULL）不产生排序键。排序名与多个输出列重名时保守拒绝，避免错误选择第一列；这也拒绝 MO 可以接受的部分重复投影。向量和 JSON 去重、完整 collation、类型转换、复杂排序表达式和持久化 DISTINCT 视图仍未实现；持久视图先拒绝以避免旧读取器无法执行新定义。无新增外部依赖、ABI 或存储格式。
+排序表达式必须与投影表达式或别名相匹配，有限支持正整数列位置；括号内的别名先按固定 MO `order_binder.go::BindExpr` 展开为当前查询层投影，再做匹配，不进入子查询作用域。不匹配时显式拒绝。`ORDER BY NULL`（包括括号包裹的 NULL）不产生排序键。排序名与多个输出列重名时保守拒绝，避免错误选择第一列；这也拒绝 MO 可以接受的部分重复投影。向量去重、完整 collation、类型转换、复杂排序表达式和持久化 DISTINCT 视图仍未实现；持久视图先拒绝以避免旧读取器无法执行新定义。无新增外部依赖、ABI 或存储格式。
+
+## E-14.8 SELECT DISTINCT 的非数字 JSON 键
+
+仅最终投影的 `SELECT DISTINCT` 可用 JSON 做键。列批哈希聚合用解码后规范化的 JSON 内容比较，保留首个输入值及 JSON 类型。对象按解码后的键排序，数组保留顺序，字符串保留大小写与尾空格。SQL NULL、JSON null 和 JSON 字符串 `"null"` 是三个不同值。赋值、JSON 构造与提取等入口通常生成规范化文本，列块解码只保证合法 JSON，因此在键边界处理转义及对象顺序。
+
+存储文本无法可靠区分原数值类型。实际输入键中的 JSON 数字（包括嵌套数字）在执行时报 `1235/0A000`。准备期仍绑定类型和列，过滤掉的行和 `LIMIT 0` 不读取 JSON 键。非零 LIMIT 在去重之后应用。采用当前列批哈希聚合的共享预算、取消、分区溢写及回收机制。写入溢写分区前校验 JSON 键，回读使用同样的规范化及相等规则。GROUP BY、聚合 DISTINCT、JSON 极值、排序以及集合运算继续由各自入口检查类型。
+
+- 固定 MO 的 [分组执行](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/group/exec2.go)保留首次命中的列值，[字符串哈希](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/common/hashmap/strhashmap.go#L110)读取列字节，[ByteJSON](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/container/bytejson/bytejson.go#L988)对解码后的对象键排序并保留数值类型。固定版探针显示 `1` 与 `1.0`、`[1]` 与 `[1.0]` 分别保留。
+- DuckDB 固定提交的 [DISTINCT 计划](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/execution/physical_plan/plan_distinct.cpp)复用物理哈希聚合。其 [JSON 类型](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/common/types.cpp#L2058)是 VARCHAR 别名。mors 复用哈希聚合，键相等以固定 MO 的 JSON 内容为依据。
 
 ## 参考
 

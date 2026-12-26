@@ -48,6 +48,7 @@ impl Drop for S2aTestGuards {
         spill::TEST_SPILL_CAP.set(None);
         aggregate::FORCE_DISTINCT_COLLISIONS.set(false);
         aggregate::CUT_DISTINCT_BYTES.set(0);
+        aggregate::CANCEL_AGG_SPILL_REPLAY.set(false);
         spill::TEST_SPILL_ROOT.with(|slot| slot.replace(None));
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -398,6 +399,102 @@ fn count_distinct_integer_boundary_and_having() {
 }
 
 #[test]
+fn select_distinct_json_batches_spill_and_release() {
+    let (guard, parent) = S2aTestGuards::new("json-distinct", 32 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    exec(
+        &mut session,
+        "CREATE TABLE docs(id INT PRIMARY KEY, j JSON)",
+    );
+    exec(
+        &mut session,
+        r#"INSERT INTO docs SELECT result,
+            CASE WHEN result%3=0 THEN NULL WHEN result%3=1 THEN 'null' ELSE '"null"' END
+            FROM generate_series(1,2048) g"#,
+    );
+    exec(
+        &mut session,
+        r#"INSERT INTO docs VALUES (2049,'{"a":[true,{"1":"a2"}]}'),(2050,'[1.0]')"#,
+    );
+    seal_blocks(&engine, "default.docs", 64);
+    let dir = guard.dir.join("spill");
+    std::fs::create_dir(&dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(dir.clone())));
+    let query = "SELECT DISTINCT id%3 AS bucket,j FROM docs WHERE id<=2048 ORDER BY bucket";
+    let expected = vec![
+        vec![Cell::Int(0), Cell::Null],
+        vec![Cell::Int(1), Cell::Json("null".into())],
+        vec![Cell::Int(2), Cell::Json(r#""null""#.into())],
+    ];
+    let released = || {
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    };
+    crate::exec_guard::reset_stats();
+    assert_eq!(exec(&mut session, query).rows, expected);
+    let stats = crate::exec_guard::snapshot_stats();
+    assert_eq!(stats.physical_selects, 1);
+    assert!(stats.batch_agg_batches > 1);
+    assert_eq!(crate::aggregate::core::GROUP_BATCH_TRACE.get().1, 2048);
+    released();
+
+    spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(1));
+    assert_eq!(exec(&mut session, query).rows, expected);
+    let (parts, bytes, _, _) = crate::execute::route::LAST_STATS.get();
+    assert!(parts > 0 && bytes > 0);
+    eprintln!(
+        "JSON DISTINCT batches={} spill={parts}/{bytes}",
+        stats.batch_agg_batches
+    );
+    released();
+    let prefix = "SELECT DISTINCT j FROM docs WHERE id<=2048 LIMIT 1";
+    assert_eq!(exec(&mut session, prefix).rows.len(), 1);
+    released();
+
+    let invalid = "SELECT DISTINCT j FROM docs LIMIT 1";
+    let err = session.execute(invalid, &[], false).unwrap_err();
+    assert_eq!((err.code, err.state), (1235, "0A000"));
+    released();
+    let empty = "SELECT DISTINCT j FROM docs LIMIT 0";
+    crate::aggregate::core::GROUP_BATCH_TRACE.set((0, 0));
+    assert!(exec(&mut session, empty).rows.is_empty());
+    assert_eq!(crate::aggregate::core::GROUP_BATCH_TRACE.get(), (0, 0));
+    released();
+
+    aggregate::CANCEL_AGG_SPILL_REPLAY.set(true);
+    let err = session.execute(query, &[], false).unwrap_err();
+    assert_eq!(err.code, 1317);
+    assert!(!aggregate::CANCEL_AGG_SPILL_REPLAY.get());
+    session.cancel.store(false, AtomicOrdering::Release);
+    released();
+
+    spill::TEST_SPILL_CAP.set(Some(1));
+    let err = session.execute(query, &[], false).unwrap_err();
+    assert_eq!(err.code, 1037);
+    released();
+    spill::TEST_SPILL_CAP.set(None);
+
+    let tiny = Budget::new(128 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tiny.clone())));
+    let err = session
+        .execute("SELECT DISTINCT JSON_ARRAY(REPEAT('x',50000))", &[], false)
+        .unwrap_err();
+    assert_eq!(err.code, 1037);
+    assert_eq!(tiny.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(parent.clone())));
+    assert_eq!(exec(&mut session, query).rows, expected);
+    released();
+    drop(session);
+    drop(engine);
+    let reopened = Engine::open(&guard.dir).unwrap();
+    assert_eq!(exec(&mut reopened.session(), query).rows, expected);
+    released();
+}
+
+#[test]
 fn count_distinct_spill_mixed_cancel_and_release() {
     let (guard, parent) = S2aTestGuards::new("count-distinct", 32 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
@@ -465,7 +562,7 @@ fn count_distinct_spill_mixed_cancel_and_release() {
     spill::TEST_SPILL_CAP.set(None);
     assert_eq!(parent.used(), 0);
     assert_eq!(spill::spill_used_bytes(), 0);
-    aggregate::CANCEL_DISTINCT_REPLAY.set(true);
+    aggregate::CANCEL_AGG_SPILL_REPLAY.set(true);
     let err = session.execute(scalar, &[], false).unwrap_err();
     assert_eq!(err.code, 1317);
     session.cancel.store(false, AtomicOrdering::Release);

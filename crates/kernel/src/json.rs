@@ -3,6 +3,47 @@ use crate::types::{Cell, Error, Kind, MAX_RESULT, Result, check_cancel};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
+pub(crate) fn distinct_key(
+    text: &str,
+    cancel: &AtomicBool,
+    budget: &crate::batch::lease::Budget,
+) -> Result<(String, crate::batch::lease::Reservation)> {
+    check_cancel(cancel)?;
+    if text.len() > MAX_RESULT {
+        return Err(Error::resource("DISTINCT JSON input exceeds 4 MiB"));
+    }
+    // The persisted text cannot distinguish integer and floating-point tokens.
+    // Digits and signs inside quoted strings (including object keys) are data.
+    let mut quoted = false;
+    let mut escaped = false;
+    for chunk in text.as_bytes().chunks(4096) {
+        check_cancel(cancel)?;
+        for &byte in chunk {
+            if escaped {
+                escaped = false;
+            } else if quoted && byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = !quoted;
+            } else if !quoted && matches!(byte, b'-' | b'0'..=b'9') {
+                return Err(Error::unsupported(
+                    "DISTINCT numeric JSON keys are not implemented",
+                ));
+            }
+        }
+    }
+    let mut ticket = budget.reserve(assignment_scratch(text))?;
+    let value: Value = serde_json::from_str(text)
+        .map_err(|_| Error::unsupported("DISTINCT JSON key cannot be decoded"))?;
+    validate_keys(&value)?;
+    let key = render_value(&value)?;
+    drop(value);
+    check_cancel(cancel)?;
+    // The borrowed probe overlaps its owned key and the first input cell.
+    ticket.resize(key.capacity() + key.len() + text.len())?;
+    Ok((key, ticket))
+}
+
 // ByteJSON layout follows MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
 // pkg/container/bytejson (Apache-2.0, Copyright Matrix Origin; see NOTICE).
 // Our persisted JSON text loses integer/float provenance, so numeric documents
@@ -1054,6 +1095,41 @@ fn render(value: &Value, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_distinct_json_canonical_key_and_budget() {
+        let budget = crate::batch::lease::Budget::new(MAX_RESULT);
+        let cancel = AtomicBool::new(false);
+        let first = r#" { "z" : ["\\\"2", true], "\u0031": {"k":"\u0061"} } "#;
+        let second = r#"{"1": {"k": "a"}, "z": ["\\\"2", true]}"#;
+        {
+            let (first_key, _first_memory) = distinct_key(first, &cancel, &budget).unwrap();
+            let (second_key, _second_memory) = distinct_key(second, &cancel, &budget).unwrap();
+            assert_eq!(first_key, second_key);
+            assert_eq!(second_key, second);
+            assert_ne!(first, second);
+            assert!(budget.used() > 0);
+        }
+        assert_eq!(budget.used(), 0);
+        let crossing = format!(r#"["{}\"2",{{"9":false}}]"#, "x".repeat(4093));
+        assert!(distinct_key(&crossing, &cancel, &budget).is_ok());
+        for text in ["1", "1.0", "-0", "2e-3", r#"{"k":[[false,1]]}"#] {
+            let err = distinct_key(text, &cancel, &budget).err().unwrap();
+            assert_eq!((err.code, err.state), (1235, "0A000"), "{text}");
+        }
+        let tiny = crate::batch::lease::Budget::new(1);
+        assert_eq!(
+            distinct_key(first, &cancel, &tiny).err().unwrap().code,
+            1037
+        );
+        assert_eq!(tiny.used(), 0);
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(
+            distinct_key(first, &cancel, &budget).err().unwrap().code,
+            1317
+        );
+        assert_eq!(budget.used(), 0);
+    }
 
     #[test]
     fn modification_bounds_depth_paths_values_and_cancellation() {

@@ -18,6 +18,7 @@ pub(super) enum KeyAtom {
     Int(i128),
     Float(u64),
     Text(String),
+    Json(String),
     Binary(Vec<u8>),
     Decimal(i128, usize),
     WideDecimal(String),
@@ -32,6 +33,7 @@ impl KeyAtom {
         size_of::<Self>()
             + match self {
                 Self::Text(s)
+                | Self::Json(s)
                 | Self::WideDecimal(s)
                 | Self::Date(s)
                 | Self::DateTime(s)
@@ -87,6 +89,10 @@ impl Hash for KeyAtom {
                 10u8.hash(state);
                 t.hash(state);
             }
+            Self::Json(s) => {
+                11u8.hash(state);
+                s.as_str().hash(state);
+            }
         }
     }
 }
@@ -96,6 +102,7 @@ pub(super) enum KeyRef<'a> {
     Int(i128),
     Float(u64),
     Text(&'a str),
+    Json(Cow<'a, str>),
     Binary(&'a [u8]),
     Decimal(i128, usize),
     WideDecimal(&'a str),
@@ -149,6 +156,10 @@ impl Hash for KeyRef<'_> {
             Self::Time(t) => {
                 10u8.hash(state);
                 t.hash(state);
+            }
+            Self::Json(s) => {
+                11u8.hash(state);
+                s.as_ref().hash(state);
             }
         }
     }
@@ -229,6 +240,7 @@ impl<'a> KeyRef<'a> {
             (Self::Int(a), KeyAtom::Int(b)) => a == b,
             (Self::Float(a), KeyAtom::Float(b)) => a == b,
             (Self::Text(a), KeyAtom::Text(b)) => *a == b.as_str(),
+            (Self::Json(a), KeyAtom::Json(b)) => a.as_ref() == b.as_str(),
             (Self::Binary(a), KeyAtom::Binary(b)) => *a == b.as_slice(),
             (Self::Decimal(c1, s1), KeyAtom::Decimal(c2, s2)) => c1 == c2 && s1 == s2,
             (Self::WideDecimal(a), KeyAtom::WideDecimal(b)) => *a == b.as_str(),
@@ -246,6 +258,7 @@ impl<'a> KeyRef<'a> {
             KeyAtom::Int(v) => Self::Int(*v),
             KeyAtom::Float(b) => Self::Float(*b),
             KeyAtom::Text(s) => Self::Text(s.as_str()),
+            KeyAtom::Json(s) => Self::Json(Cow::Borrowed(s.as_str())),
             KeyAtom::Binary(b) => Self::Binary(b.as_slice()),
             KeyAtom::Decimal(c, sc) => Self::Decimal(*c, *sc),
             KeyAtom::WideDecimal(s) => Self::WideDecimal(s.as_str()),
@@ -262,6 +275,7 @@ impl<'a> KeyRef<'a> {
             Self::Int(v) => KeyAtom::Int(*v),
             Self::Float(b) => KeyAtom::Float(*b),
             Self::Text(s) => KeyAtom::Text((*s).to_owned()),
+            Self::Json(s) => KeyAtom::Json(s.as_ref().to_owned()),
             Self::Binary(b) => KeyAtom::Binary((*b).to_vec()),
             Self::Decimal(c, s) => KeyAtom::Decimal(*c, *s),
             Self::WideDecimal(s) => KeyAtom::WideDecimal((*s).to_owned()),
