@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-26 — C-08.3 单整数等值关联
+
+- [EXISTS 和 NOT EXISTS](docs/adr/0210-correlated-exists.md)在内侧过滤后只保存不同整数键，扩容预留新旧表峰值。复合键、带残余条件或分区切片的子查询沿用原路径。新增实际构建、探测、取消和预算回归测试。三种 MySQL 入口一致，官方子查询原例仍有 19 条既有差异、38 条忽略。详见[SF1 对照](docs/benchmarks/c083-correlated-exists.md)。
+
 ### 2026-12-26 — M-01 单组 COUNT(DISTINCT) 溢写
 
 - [向量化分组](docs/adr/0078-bounded-grouped-aggregation.md)按组内聚合槽位和参数去重，驻留键达到阈值后写入分区，修复第 32,769 个不同整数触发的 1037。验证边界、混合聚合、空集、事务、取消、资源释放和 MySQL 三入口。[两份原例](docs/compatibility.md)新增 4 条匹配，仍有 6 条既有差异、1 条上游忽略。其他 DISTINCT 聚合限制不变。

@@ -111,7 +111,7 @@
 | [crates/kernel/src/execute/compile/select.rs](../crates/kernel/src/execute/compile/select.rs) | 3121 |
 | [crates/kernel/src/execute/compile/set.rs](../crates/kernel/src/execute/compile/set.rs) | 276 |
 | [crates/kernel/src/execute/compile/subquery.rs](../crates/kernel/src/execute/compile/subquery.rs) | 3447 |
-| [crates/kernel/src/execute/compile/tests.rs](../crates/kernel/src/execute/compile/tests.rs) | 2681 |
+| [crates/kernel/src/execute/compile/tests.rs](../crates/kernel/src/execute/compile/tests.rs) | 2801 |
 | [crates/kernel/src/execute/expression.rs](../crates/kernel/src/execute/expression.rs) | 2454 |
 | [crates/kernel/src/execute/join.rs](../crates/kernel/src/execute/join.rs) | 2875 |
 | [crates/kernel/src/execute/join/cascade_tests.rs](../crates/kernel/src/execute/join/cascade_tests.rs) | 944 |
@@ -133,7 +133,7 @@
 | [crates/kernel/src/execute/scheduler.rs](../crates/kernel/src/execute/scheduler.rs) | 1896 |
 | [crates/kernel/src/execute/set.rs](../crates/kernel/src/execute/set.rs) | 424 |
 | [crates/kernel/src/execute/spill.rs](../crates/kernel/src/execute/spill.rs) | 798 |
-| [crates/kernel/src/execute/subquery.rs](../crates/kernel/src/execute/subquery.rs) | 1027 |
+| [crates/kernel/src/execute/subquery.rs](../crates/kernel/src/execute/subquery.rs) | 1135 |
 | [crates/kernel/src/execute/tests.rs](../crates/kernel/src/execute/tests.rs) | 736 |
 | [crates/kernel/src/execute/window.rs](../crates/kernel/src/execute/window.rs) | 1127 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 4473 |
@@ -612,6 +612,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 605 个代码文件，350594 行。
+合计 605 个代码文件，350822 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

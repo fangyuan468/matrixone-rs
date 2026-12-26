@@ -9,7 +9,7 @@ use std::sync::{
 use sqlparser::ast::BinaryOperator;
 
 use super::{
-    expression::{BoundExpr, KeyAtom, canonical_atom},
+    expression::{BoundExpr, KeyAtom, KeyRef, canonical_atom},
     physical::{ChunkGather, ExecContext, PhysicalPlan, RuntimeFilterTable, ScanLookup},
 };
 use crate::{
@@ -73,7 +73,7 @@ pub(super) struct SubqueryPlan {
 }
 
 #[derive(Default)]
-pub(super) struct SharedBuild(Mutex<[Option<Build>; 2]>);
+pub(super) struct SharedBuild(Mutex<[Option<SubqueryIndex>; 2]>);
 
 pub(super) fn same_hash_domain(a: &Kind, b: &Kind) -> bool {
     a == b
@@ -99,6 +99,41 @@ struct Group {
     nullable: Vec<Vec<ComparisonValue<Cell>>>,
 }
 
+enum SubqueryIndex {
+    Grouped(Build),
+    Exists { set: IntegerSet, negated: bool },
+}
+
+struct IntegerSet {
+    keys: HashSet<i128, ahash::RandomState>,
+    ticket: Reservation,
+}
+
+impl IntegerSet {
+    fn insert(&mut self, key: i128) -> Result<()> {
+        let cap = self.keys.capacity();
+        if self.keys.len() == cap {
+            if self.keys.contains(&key) {
+                return Ok(());
+            }
+            // Insert-only std HashSet on the pinned toolchain: power-of-two
+            // buckets, one control byte each plus a trailing control group.
+            // Hold both allocations while rehashing. Never grow on duplicates.
+            let buckets = if cap == 0 { 0 } else { cap.next_power_of_two() };
+            let bytes = |n: usize| n.saturating_mul(size_of::<i128>() + 1).saturating_add(32);
+            let old = if cap == 0 { 0 } else { bytes(buckets) };
+            let new = bytes(buckets.saturating_mul(2).max(4));
+            self.ticket.resize(old.saturating_add(new))?;
+            self.keys
+                .try_reserve(1)
+                .map_err(|_| Error::resource("cannot grow integer subquery set"))?;
+            self.ticket.resize(new)?;
+        }
+        self.keys.insert(key);
+        Ok(())
+    }
+}
+
 struct Build {
     groups: HashMap<Vec<KeyAtom>, Group>,
     bytes: usize,
@@ -114,6 +149,8 @@ impl Build {
         row: usize,
         key_width: usize,
     ) -> Result<()> {
+        #[cfg(test)]
+        TEST_GROUP_ROWS.set(TEST_GROUP_ROWS.get() + 1);
         let keys = (0..key_width)
             .map(|pos| chunk.value(SlotId(pos as u16), row).map(|v| v.into_cell()))
             .collect::<Result<Row>>()?;
@@ -613,7 +650,7 @@ pub(super) trait SubqueryResults {
 }
 
 pub(super) struct SubqueryState {
-    builds: Vec<OnceCell<Build>>,
+    builds: Vec<OnceCell<SubqueryIndex>>,
     comparisons: Counter<usize>,
     dependent: Vec<OnceCell<DependentRuntime>>,
     _slots: Reservation,
@@ -622,7 +659,7 @@ pub(super) struct SubqueryState {
 impl SubqueryState {
     pub(super) fn new(budget: &crate::batch::lease::Budget, count: usize) -> Result<Self> {
         let slots = budget.reserve(count.saturating_mul(
-            size_of::<OnceCell<Build>>() + size_of::<OnceCell<DependentRuntime>>(),
+            size_of::<OnceCell<SubqueryIndex>>() + size_of::<OnceCell<DependentRuntime>>(),
         ))?;
         Ok(Self {
             builds: (0..count).map(|_| OnceCell::new()).collect(),
@@ -879,16 +916,30 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
         Ok(result)
     }
 
-    fn build(&self, plan: &SubqueryPlan, hashed: bool) -> Result<Build> {
+    fn build(&self, plan: &SubqueryPlan, hashed: bool) -> Result<SubqueryIndex> {
         #[cfg(test)]
         {
             TEST_STARTS.set(TEST_STARTS.get() + 1);
             crate::exec_guard::record_vector_subquery_build();
         }
-        let mut build = Build {
-            groups: HashMap::new(),
-            bytes: 0,
-            ticket: self.exec.budget.reserve(0)?,
+        let ticket = self.exec.budget.reserve(0)?;
+        let mut build = match (&plan.binding.mode, plan.binding.keys.as_slice()) {
+            (SubqueryMode::Exists { negated }, [kind])
+                if kind.is_integer() && plan.binding.partition_slice.is_none() =>
+            {
+                SubqueryIndex::Exists {
+                    set: IntegerSet {
+                        keys: HashSet::default(),
+                        ticket,
+                    },
+                    negated: *negated,
+                }
+            }
+            _ => SubqueryIndex::Grouped(Build {
+                groups: HashMap::new(),
+                bytes: 0,
+                ticket,
+            }),
         };
         super::scheduler::CpuPool::shared().run_nested(self.exec.cancel, |coordinator| {
             let filters = RuntimeFilterTable::new();
@@ -912,7 +963,30 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
                     TEST_BUILD_ROWS.set(TEST_BUILD_ROWS.get() + 1);
                     #[cfg(test)]
                     crate::exec_guard::record_subquery_build_rows(1);
-                    build.insert(&plan.binding, hashed, &chunk, row, plan.binding.keys.len())?;
+                    match &mut build {
+                        SubqueryIndex::Exists { set, .. } => {
+                            match KeyRef::from_batch_value(chunk.value(SlotId(0), row)?)? {
+                                KeyRef::Null => continue,
+                                KeyRef::Int(key) => set.insert(key)?,
+                                _ => return Err(bad("invalid integer correlation key")),
+                            }
+                            #[cfg(test)]
+                            {
+                                TEST_EXISTS_KEYS.set(set.keys.len());
+                                if TEST_CANCEL_EXISTS.replace(false) {
+                                    exec.cancel.store(true, Ordering::Release);
+                                }
+                            }
+                            continue;
+                        }
+                        SubqueryIndex::Grouped(groups) => groups.insert(
+                            &plan.binding,
+                            hashed,
+                            &chunk,
+                            row,
+                            plan.binding.keys.len(),
+                        )?,
+                    }
                     rows = rows.saturating_add(1);
                     if independent && rows >= stop_after {
                         return Ok(false);
@@ -929,7 +1003,7 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
         index: usize,
         plan: &SubqueryPlan,
         hashed: bool,
-        probe: impl FnOnce(&Build) -> Result<T>,
+        probe: impl FnOnce(&SubqueryIndex) -> Result<T>,
     ) -> Result<T> {
         if let Some(shared) = &plan.shared {
             // Shared only by closed, deterministic RHS plans in this statement.
@@ -997,11 +1071,22 @@ impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
                 &self.state.comparisons,
             );
         }
-        let key = keys
-            .iter()
-            .map(canonical_atom)
-            .collect::<Result<Vec<_>>>()?;
-        let probe = |build: &Build| {
+        self.with_build(index, plan, hashed, |index| {
+            let build = match index {
+                SubqueryIndex::Exists { set, negated } => {
+                    let KeyRef::Int(key) = KeyRef::from_cell(&keys[0])? else {
+                        return Err(bad("invalid integer correlation probe"));
+                    };
+                    #[cfg(test)]
+                    TEST_EXISTS_PROBES.set(TEST_EXISTS_PROBES.get() + 1);
+                    return Ok(sql_bool(set.keys.contains(&key) ^ negated));
+                }
+                SubqueryIndex::Grouped(build) => build,
+            };
+            let key = keys
+                .iter()
+                .map(canonical_atom)
+                .collect::<Result<Vec<_>>>()?;
             let empty = Group::default();
             build.groups.get(&key).unwrap_or(&empty).probe(
                 &plan.binding.mode,
@@ -1010,13 +1095,16 @@ impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
                 self.exec.cancel,
                 &self.state.comparisons,
             )
-        };
-        self.with_build(index, plan, hashed, probe)
+        })
     }
 }
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static TEST_GROUP_ROWS: Counter<usize> = const { Counter::new(0) };
+    pub(super) static TEST_EXISTS_KEYS: Counter<usize> = const { Counter::new(0) };
+    pub(super) static TEST_EXISTS_PROBES: Counter<usize> = const { Counter::new(0) };
+    pub(super) static TEST_CANCEL_EXISTS: Counter<bool> = const { Counter::new(false) };
     pub(super) static TEST_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_BUILD_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_PREFIX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1024,4 +1112,24 @@ thread_local! {
     pub(super) static TEST_CANDIDATE_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_PARTITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn integer_exists_growth_charges_both_tables_and_releases() {
+    use crate::batch::lease::Budget;
+    let parent = Budget::new(200);
+    let budget = Budget::with_parent(1024, &parent);
+    let mut set = IntegerSet {
+        keys: HashSet::default(),
+        ticket: budget.reserve(0).unwrap(),
+    };
+    for k in [0, 1, 2, 2] {
+        set.insert(k).unwrap();
+    }
+    assert_eq!(set.keys.len(), 3);
+    assert_eq!(set.insert(3).unwrap_err().code, 1037);
+    assert_eq!(set.keys.len(), 3);
+    assert_eq!(budget.used(), parent.used());
+    drop(set);
+    assert_eq!((budget.used(), parent.used()), (0, 0));
 }

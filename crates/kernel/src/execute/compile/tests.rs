@@ -2679,3 +2679,123 @@ fn joined_row_membership_uses_physical_candidates_in_both_outer_routes() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn integer_exists_index_paths_and_release() {
+    use crate::batch::lease::Budget;
+    use crate::execute::{
+        route::TEST_PARENT_BUDGET,
+        subquery::{
+            TEST_BUILD_ROWS, TEST_CANCEL_EXISTS, TEST_EXISTS_KEYS, TEST_EXISTS_PROBES,
+            TEST_GROUP_ROWS,
+        },
+    };
+    use std::sync::atomic::Ordering;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PARENT_BUDGET.with(|s| s.replace(None));
+            TEST_CANCEL_EXISTS.set(false);
+        }
+    }
+    let _guard = Reset;
+    let path = std::env::temp_dir().join(format!("mors-exists-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut s = engine.session();
+    for stmt in [
+        "CREATE TABLE src(id INT, k BIGINT, t VARCHAR(8))",
+        "CREATE TABLE hits(k BIGINT UNSIGNED,v INT,t VARCHAR(8))",
+        "INSERT INTO src VALUES (1,7,'a'),(2,7,'a'),(3,NULL,NULL),(4,-1,'b'),(5,8,'c')",
+        "INSERT INTO hits VALUES (7,1,'a'),(7,2,'a'),(NULL,1,NULL),(8,0,'c'),(18446744073709551615,1,'z')",
+    ] {
+        exec(&mut s, stmt);
+    }
+    let budget = Budget::new(64 << 20);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    let reset = || {
+        TEST_GROUP_ROWS.set(0);
+        TEST_EXISTS_KEYS.set(0);
+        TEST_EXISTS_PROBES.set(0);
+        TEST_BUILD_ROWS.set(0);
+    };
+    let sql = |op: &str, filter: &str| {
+        format!(
+            "SELECT id FROM src o WHERE {op} EXISTS (SELECT 1 FROM hits i WHERE {filter}) ORDER BY id"
+        )
+    };
+    let positive = sql("", "i.k=o.k AND i.v>0");
+    for (q, ids) in [
+        (&positive, vec![1, 2]),
+        (&sql("NOT", "o.k=i.k AND i.v>0"), vec![3, 4, 5]),
+    ] {
+        reset();
+        assert_eq!(
+            exec(&mut s, q).rows,
+            ids.into_iter()
+                .map(|id| vec![Cell::Int(id)])
+                .collect::<Vec<_>>()
+        );
+        eprintln!(
+            "keys={} probes={} grouped={} input={}",
+            TEST_EXISTS_KEYS.get(),
+            TEST_EXISTS_PROBES.get(),
+            TEST_GROUP_ROWS.get(),
+            TEST_BUILD_ROWS.get()
+        );
+        assert_eq!(
+            (
+                TEST_EXISTS_KEYS.get(),
+                TEST_EXISTS_PROBES.get(),
+                TEST_GROUP_ROWS.get(),
+                TEST_BUILD_ROWS.get()
+            ),
+            (2, 4, 0, 4)
+        );
+        assert_eq!(budget.used(), 0);
+    }
+    for (filter, ids) in [
+        ("i.k=o.k AND i.t=o.t", vec![1, 2, 5]),
+        ("i.t=o.t", vec![1, 2, 5]),
+        ("i.k=o.k LIMIT 1 OFFSET 1", vec![1, 2]),
+        ("i.k=o.k AND i.v>o.id", vec![1]),
+        ("i.v=0", vec![1, 2, 3, 4, 5]),
+    ] {
+        reset();
+        assert_eq!(
+            exec(&mut s, &sql("", filter)).rows,
+            ids.into_iter()
+                .map(|id| vec![Cell::Int(id)])
+                .collect::<Vec<_>>(),
+            "{filter}"
+        );
+        assert_eq!(
+            (TEST_EXISTS_KEYS.get(), TEST_EXISTS_PROBES.get()),
+            (0, 0),
+            "{filter}"
+        );
+        assert!(TEST_GROUP_ROWS.get() > 0, "{filter}");
+        assert_eq!(budget.used(), 0);
+    }
+    reset();
+    assert!(
+        exec(
+            &mut s,
+            "SELECT id FROM src o WHERE o.k IS NULL AND EXISTS (SELECT 1 FROM hits i WHERE i.k=o.k)"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(TEST_BUILD_ROWS.get(), 0);
+    TEST_CANCEL_EXISTS.set(true);
+    let err = s.execute(&positive, &[], false).unwrap_err();
+    s.cancel.store(false, Ordering::Release);
+    assert_eq!(err.code, 1317);
+    assert_eq!(TEST_EXISTS_KEYS.get(), 1);
+    assert_eq!(budget.used(), 0);
+    assert_eq!(exec(&mut s, &positive).rows.len(), 2);
+    assert_eq!(budget.used(), 0);
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
