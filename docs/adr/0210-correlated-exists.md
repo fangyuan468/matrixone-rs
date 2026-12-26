@@ -1,6 +1,6 @@
 # 0210 单整数等值关联的存在性集合
 
-C-08.3 工作树候选，待独立验收。沿用 [0198 的依赖域](0198-unify-vector-executor-p3c2.md)。外部 SQL、权限、事务和存储契约不变。
+C-08.3 已通过独立验收。沿用 [0198 的依赖域](0198-unify-vector-executor-p3c2.md)。外部 SQL、权限、事务和存储契约不变。
 
 [MatrixOne 的关联改写](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L226-L256)用标记连接表达存在性及取反。[DuckDB 规划](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/query_node/plan_subquery.cpp#L519-L558)结合依赖键去重，[哈希表](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/execution/join_hashtable.cpp#L150-L175)在无额外条件的 SEMI、ANTI、MARK 中可丢弃重复键。额外条件可能区分相同键的两行。
 

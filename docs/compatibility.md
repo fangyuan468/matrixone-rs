@@ -2,7 +2,7 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
-**C-08.3 单整数等值关联（2026-12-26，未合入）。** [存在性集合](adr/0210-correlated-exists.md)沿用原 SQL 范围。Verified 限于[专项报告](benchmarks/c083-correlated-exists.md)的正反例和 SF1。真实 MySQL 直查、SQL PREPARE 和二进制预处理覆盖重复、NULL、有符号边界、事务自读、回滚和授权。缺少内表权限时直查和两种准备均返回 20101/HY000。
+**C-08.3 单整数等值关联（2026-12-26，独立验收通过）。** [存在性集合](adr/0210-correlated-exists.md)沿用原 SQL 范围。Verified 限于[专项报告](benchmarks/c083-correlated-exists.md)的正反例和 SF1。真实 MySQL 直查、SQL PREPARE 和二进制预处理覆盖重复、NULL、有符号边界、事务自读、回滚和授权。缺少内表权限时直查和两种准备均返回 20101/HY000。
 
 固定 MO f964de9b 的 subquery 目录四份原例在修前和候选均为 1,276 匹配、19 差异、38 忽略、0 异常。无新增匹配、增强、缺陷修正或回归。Gap 包含 subquery-with-exists.sql 第 210 行分组 HAVING 关联和第 275 行 DECIMAL 与 BOOL 乘法的错误差异。两项均未转为成功，忽略项未验证。
 
