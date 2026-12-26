@@ -1,9 +1,9 @@
 # Changelog
 
-### 2026-12-27 — E-14.5 显式文本列字符集与二进制排序配对（候选）
+### 2026-12-27 — E-14.5 显式文本列字符集与二进制排序配对
 
 - CREATE TABLE 的文本列支持 ascii/ascii_bin、utf8/utf8_bin、utf8mb4/utf8mb4_bin。声明使用现有 UTF-8 存储、字节比较及 utf8/utf8_bin 目录表示。[ADR 0213](docs/adr/0213-binary-column-declarations.md)
-- 保留单项、冲突、重复、未知及非文本声明的拒绝。三种 MySQL 入口用同一空库条件验证。真实用户中心、47 表及分页仍待独立验收。[能力矩阵](docs/compatibility.md#e14-charset)
+- `make check-docker` 退出 0，三入口读写通过，固定原例未见新增回归。[用户中心](docs/compatibility.md#e14-moi)已能启动、登录并在重启后回读资料。Studio 仍受工作流恢复取快照失败阻断。
 
 ### 2026-12-27 — E-14.4 工作区列表共享锁定读
 
