@@ -1,8 +1,9 @@
 # Changelog
 
-### 2026-12-27 — E-14.4 工作区列表共享锁定读候选
+### 2026-12-27 — E-14.4 工作区列表共享锁定读
 
-- 读已提交支持顶层持久单表 FOR SHARE。按已绑定的物理主键获取共享锁，冲突释放后重新授权并刷新结果。锁升级、事务释放、预算和明确拒绝的边界见 [ADR 0203](docs/adr/0203-service-repeatable-read.md#rc-的-select-for-share)。原版应用待独立验收。
+- 读已提交下，带主键的持久单表可在[限定范围](docs/adr/0203-service-repeatable-read.md#rc-的-select-for-share)使用 FOR SHARE。多个读者可同时持锁，冲突写入等待，唤醒后重新检查权限和可见结果。
+- `make check-docker` 退出 0，三份固定 MO 原例未见新增回归。原版 MOI 已完成系统升级提交，[空库验收](docs/compatibility.md#e14-moi)仍受用户中心列排序声明和 Astra 系统包初始化阻断。
 
 ### 2026-12-27 — E-14.3 跨表写准入
 

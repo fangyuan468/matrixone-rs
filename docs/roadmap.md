@@ -4,15 +4,16 @@
 
 ## 阶段接续
 
-2026-12-27　E-14.3 的开发基点为本地 main 的 `ce9e7d78`，独立验收通过的提交为 `b3360321`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
+2026-12-27　E-14.4 的开发基点为本地 main 的 `6fe44d11`，独立验收通过的提交为 `6bad68a7`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
 - [E-14.1 多列量化比较](compatibility.md#e14-row-any) 已通过独立验收。四份原例的 19 条差异降至 8 条，未增加回归，UPDATE 量化子查询仍不支持。主仓同级 `matrixone-rs-evidence/e14-row-any-review/acceptance.md` 保留定版复验。
 - [E-14.2 本地提交可见进度](compatibility.md#e14-logtail)已通过独立验收。MOI 已能采样提交位置并跨连接等待。固定 MO 没有此函数，按增强登记。[空库验收](compatibility.md#e14-moi)仍受阻。主仓同级 `matrixone-rs-evidence/e14-logtail-review/acceptance.md` 保留定版复验。
 - [E-14.3 跨表写准入](compatibility.md#e14-upsert-lock)已通过独立验收。原版 MOI 能在持有版本行锁时发布升级状态并完成系统表核对。主仓同级 `matrixone-rs-evidence/e14-upsert-lock-review/acceptance.md` 保留复验材料。
-- [E-14.4 工作区列表共享锁定读](compatibility.md#e14-for-share)在基点 `6fe44d11` 上留候选。按 [开发接续流程](../DEVELOPMENT.md#验收与收尾)由主 Agent 独立复验和集成，核对原版 MOI 能否跨过[空库启动](compatibility.md#e14-moi)的工作区列表。
-- 随后复验用户中心的文本列字符集与二进制排序声明、租户事务自增起点和 GORM 外键重连。按实际业务阻断调整优先级。
+- [E-14.4 工作区列表共享锁定读](compatibility.md#e14-for-share)已通过独立验收。原版 MOI 能在系统升级时列出工作区并提交升级记录。主仓同级 `matrixone-rs-evidence/e14-for-share-review/acceptance.md` 保留复验材料。
+- **下一项 E-14.5 解决用户中心建表阻断。** [空库启动](compatibility.md#e14-moi)在文本列的 `CHARACTER SET ascii COLLATE ascii_bin` 声明报 1235。核对合法配对、非法声明、二进制排序和唯一性，复验原始 47 张表、分页和重启回读。对照见主仓同级 `matrixone-rs-evidence/e14-moi/charset/acceptance.md`。
+- 另核对隔离环境的 Astra 注册依赖。随后根据实际业务阻断复验租户事务自增起点、GORM 外键重连和管理员角色探测。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。
