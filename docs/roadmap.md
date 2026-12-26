@@ -4,11 +4,11 @@
 
 ## 阶段接续
 
-2026-12-26 本地集成基线为 `a656b4e8` 与 C-08.3 受测提交 `3612996f`。每次合入由主 Agent 刷新本节，按[恢复检查](../DEVELOPMENT.md#恢复现场)核对实际状态。
+2026-12-26 本地集成基线为 `e140d13d` 与 D-13a 受测提交 `caf5f91f`。每次合入由主 Agent 刷新本节，按[恢复检查](../DEVELOPMENT.md#恢复现场)核对实际状态。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
-- D-13a 已从 `d8ec17c6` 接回到以 `e140d13d` 为基线的候选差异。极端有限向量的精算、IVFFlat 打分与训练边界见 [ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)。待主 Agent 独立验收，再从 E-14 选取下一项功能阻断。
-- E-14 从固定 MO 原例和现有报告盘点阻断，按共同根因挑一项可独立验收的缺口。用当前回放证据决定优先级，正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
+- D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
+- 下一项 E-14 先复现多列 ANY/ALL 的列数、类型和比较语义缺口。固定版 MO 有 775 份 SQL 和 234 份 test 原例。C-08.3 子查询回放的 19 条差异中至少 11 条涉及行值量化比较。核对三入口、NULL、空集和字典序，逐句复验四份子查询原例。盘点与反例见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。其他领域、协议、事务、权限、历史和工具仍需盘点，正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。
 
