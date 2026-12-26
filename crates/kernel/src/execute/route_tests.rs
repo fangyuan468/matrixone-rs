@@ -1747,3 +1747,131 @@ fn fulltext_distinct_releases_budget_and_view_checks_source_privileges() {
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     assert_eq!(sql(&mut session, query).rows, [vec![Cell::Int(2)]]);
 }
+
+#[test]
+fn extreme_cosine_ranking() {
+    use crate::ivfflat::DECODED_ENTRIES;
+    let path = test_path("cosine-rank");
+    let engine = Engine::open(&path).unwrap();
+    let mut s = engine.session();
+    for (width, x) in [
+        (32, "1e20"),
+        (32, "1e-30"),
+        (64, "1e200"),
+        (64, "1e-200"),
+        (32, "1"),
+        (64, "1"),
+    ] {
+        sql(
+            &mut s,
+            &format!(
+                "create table v(id int primary key, a vecf{width}(2) not null, key vi using ivfflat(a) lists=1 op_type 'vector_cosine_ops')"
+            ),
+        );
+        sql(
+            &mut s,
+            &format!("insert into v values (1,'[1,1]'),(2,'[{x},0]')"),
+        );
+        for (suffix, entries) in [("", 2), (" by rank with option 'mode=force'", 0)] {
+            let q = format!(
+                "select id,cosine_distance(a,'[1,0]') as d from v order by d limit 1{suffix}"
+            );
+            DECODED_ENTRIES.set(0);
+            let rows = sql(&mut s, &q).rows;
+            assert_eq!(DECODED_ENTRIES.get(), entries, "{q}");
+            assert_eq!(rows, vec![vec![Cell::Int(2), Cell::Float(0.0)]], "{x}");
+        }
+        sql(&mut s, "drop table v");
+    }
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn extreme_cosine_trained_writes() {
+    use crate::ivfflat::DECODED_ENTRIES;
+    let path = test_path("cosine-write");
+    let engine = Engine::open(&path).unwrap();
+    let mut s = engine.session();
+    for (width, huge, tiny, offset) in [
+        (32, "3e38", "1e-30", "1e38"),
+        (64, "1e308", "1e-200", "3e307"),
+    ] {
+        sql(
+            &mut s,
+            &format!("create table v(id int primary key, a vecf{width}(2))"),
+        );
+        sql(
+            &mut s,
+            &format!(
+                "insert into v values (1,'[{huge},0]'),(2,'[{huge},0]'),(3,'[0,{tiny}]'),(4,NULL)"
+            ),
+        );
+        sql(
+            &mut s,
+            "create index vi using ivfflat on v(a) lists=2 op_type 'vector_cosine_ops'",
+        );
+        sql(&mut s, "set probe_limit=1");
+        let query = format!(
+            "select id from v where cosine_distance(a,'[0,{huge}]') < 0.1 order by cosine_distance(a,'[0,{huge}]') limit 4"
+        );
+        for (statement, ids) in [
+            ("begin".to_string(), vec![3]),
+            (
+                format!("update v set a='[{offset},{huge}]' where id=1"),
+                vec![3, 1],
+            ),
+            ("insert into v values(5,'[1,4]')".to_string(), vec![3, 5, 1]),
+            ("rollback".to_string(), vec![3]),
+        ] {
+            sql(&mut s, &statement);
+            DECODED_ENTRIES.set(0);
+            let rows = sql(&mut s, &query).rows;
+            assert_eq!(DECODED_ENTRIES.get(), ids.len(), "{statement}");
+            assert_eq!(
+                rows,
+                ids.into_iter()
+                    .map(|id| vec![Cell::Int(id)])
+                    .collect::<Vec<_>>()
+            );
+        }
+        sql(&mut s, "drop table v");
+    }
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn extreme_cosine_checks_access_before_probing() {
+    use crate::ivfflat::DECODED_ENTRIES;
+    let path = test_path("cosine-access");
+    let engine = Engine::open(&path).unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "create table v(id int primary key, a vecf64(2) not null, key vi using ivfflat(a) lists=1 op_type 'vector_cosine_ops')",
+        "insert into v values (1,'[1,1]'),(2,'[1e200,0]')",
+        "create role v_reader",
+        "create user v_user identified by 'synthetic' default role v_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "v_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    let query = "select id from v order by cosine_distance(a,'[1e-200,0]') limit 1";
+    DECODED_ENTRIES.set(0);
+    assert_eq!(reader.execute(query, &[], false).unwrap_err().code, 20101);
+    assert_eq!(DECODED_ENTRIES.get(), 0);
+    sql(&mut admin, "grant select on table default.v to v_reader");
+    assert_eq!(sql(&mut reader, query).rows, [vec![Cell::Int(2)]]);
+    assert_eq!(DECODED_ENTRIES.get(), 2);
+    drop(reader);
+    drop(admin);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

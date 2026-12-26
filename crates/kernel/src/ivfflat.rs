@@ -101,7 +101,7 @@ impl Metric {
                 crate::vector::l2_distance_values(a, b, wide, self == Self::L2Squared)
             }
             Self::InnerProduct => dot(a, b, wide),
-            Self::Cosine => cosine(a, b, wide),
+            Self::Cosine => return crate::vector_metrics::cosine(a, b, wide, true),
             Self::L1 => l1(a, b, wide),
         };
         if value.is_finite() {
@@ -157,57 +157,6 @@ fn dot(a: &[f64], b: &[f64], wide: bool) -> f64 {
         }
         f64::from(-sum)
     }
-}
-
-fn cosine(a: &[f64], b: &[f64], wide: bool) -> f64 {
-    if a.is_empty() {
-        return 0.0;
-    }
-    let mut dot = 0.0;
-    let mut aa = 0.0;
-    let mut bb = 0.0;
-    if wide {
-        let mut i = 0;
-        while i + 4 <= a.len() {
-            let product = |x: &[f64], y: &[f64], j| x[i + j] * y[i + j];
-            dot += product(a, b, 0) + product(a, b, 1) + product(a, b, 2) + product(a, b, 3);
-            aa += product(a, a, 0) + product(a, a, 1) + product(a, a, 2) + product(a, a, 3);
-            bb += product(b, b, 0) + product(b, b, 1) + product(b, b, 2) + product(b, b, 3);
-            i += 4;
-        }
-        while i < a.len() {
-            dot += a[i] * b[i];
-            aa += a[i] * a[i];
-            bb += b[i] * b[i];
-            i += 1;
-        }
-    } else {
-        let (mut dot32, mut aa32, mut bb32) = (0.0f32, 0.0f32, 0.0f32);
-        let mut i = 0;
-        while i + 4 <= a.len() {
-            let product = |x: &[f64], y: &[f64], j| (x[i + j] as f32) * (y[i + j] as f32);
-            dot32 += product(a, b, 0) + product(a, b, 1) + product(a, b, 2) + product(a, b, 3);
-            aa32 += product(a, a, 0) + product(a, a, 1) + product(a, a, 2) + product(a, a, 3);
-            bb32 += product(b, b, 0) + product(b, b, 1) + product(b, b, 2) + product(b, b, 3);
-            i += 4;
-        }
-        while i < a.len() {
-            dot32 += (a[i] as f32) * (b[i] as f32);
-            aa32 += (a[i] as f32) * (a[i] as f32);
-            bb32 += (b[i] as f32) * (b[i] as f32);
-            i += 1;
-        }
-        dot = f64::from(dot32);
-        aa = f64::from(aa32);
-        bb = f64::from(bb32);
-    }
-    let denominator = aa.sqrt() * bb.sqrt();
-    let value = if denominator == 0.0 {
-        1.0
-    } else {
-        1.0 - dot / denominator
-    };
-    if wide { value } else { f64::from(value as f32) }
 }
 
 fn l1(a: &[f64], b: &[f64], wide: bool) -> f64 {
@@ -664,6 +613,9 @@ pub(crate) fn prepare_backfill(
     change.clear_entries = true;
     let mut centers = writes.reserve(0).map_err(storage)?;
     let centroids = if samples.len() >= index.lists as usize {
+        if metric == Metric::Cosine && samples.len() > index.lists as usize {
+            prepare_cosine_samples(&mut samples, cancel)?;
+        }
         let (wide, values) = train(
             &samples,
             index.lists as usize,
@@ -842,6 +794,47 @@ impl GoPcg {
     }
 }
 
+// K-means++ sums squared distances in f32 even for f64 columns. Bound
+// the sum by 4 * n * max_norm^2. Only change the training copies when
+// that bound or a tiny norm puts the weights at risk (ADR 0211).
+fn prepare_cosine_samples(samples: &mut [Vec<f64>], cancel: &AtomicBool) -> Result<()> {
+    let limit = f64::from(f32::MAX) / (4.0 * samples.len() as f64);
+    for (i, sample) in samples.iter().enumerate() {
+        check_batch(i, cancel)?;
+        let squares: f64 = sample.iter().map(|x| x * x).sum();
+        if squares > limit
+            || (squares < f64::from(f32::MIN_POSITIVE)
+                && crate::vector_metrics::max_abs(sample) != 0.0)
+        {
+            return normalize_cosine_samples(samples, cancel);
+        }
+    }
+    Ok(())
+}
+
+fn normalize_cosine_samples(samples: &mut [Vec<f64>], cancel: &AtomicBool) -> Result<()> {
+    for (i, row) in samples.iter_mut().enumerate() {
+        check_batch(i, cancel)?;
+        let scale = crate::vector_metrics::max_abs(row);
+        if scale != 0.0 {
+            for x in row.iter_mut() {
+                *x /= scale;
+            }
+            normalize_centroid(row);
+        }
+    }
+    Ok(())
+}
+
+fn normalize_centroid(values: &mut [f64]) {
+    let norm = values.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm != 0.0 {
+        for x in values {
+            *x /= norm;
+        }
+    }
+}
+
 fn train(
     samples: &[Vec<f64>],
     lists: usize,
@@ -970,16 +963,7 @@ fn train(
                 }
             }
             if metric == Metric::Cosine {
-                let norm = centroid
-                    .iter()
-                    .map(|value| value * value)
-                    .sum::<f64>()
-                    .sqrt();
-                if norm != 0.0 {
-                    for value in centroid.iter_mut() {
-                        *value /= norm;
-                    }
-                }
+                normalize_centroid(centroid);
             }
         }
         if !changed {

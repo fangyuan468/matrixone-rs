@@ -10,7 +10,7 @@
 | 事务与并发 | [0122 单机事务](0122-single-node-transaction-evolution.md) · [0125 RC](0125-read-committed-snapshot-and-writer-wait.md) · [0174 行锁](0174-local-row-locks.md) · [0203 服务可重复读](0203-service-repeatable-read.md) | [0184 分布式前置契约](0184-distributed-readiness-prerequisites.md)中格式原型已撤下。同号的[会话空闲超时](0184-mysql-session-idle-timeout.md)是独立议题 |
 | 关联子查询 | [0210 整数等值存在性集合](0210-correlated-exists.md) | C-08.3 在现有语句预算内去重，保留分区和残余条件路径 |
 | 单机多核执行 | [0204 多核 morsel 调度](0204-multicore-morsel-scheduler.md) | C-08 已完成固定 fixture 的 lane 命中、并发取消、资源归还和 cancel-and-drain 证据。冷块扫描与 ORDER BY 输入扫描可命中 worker lane，Hash Join、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。没有同输入修前修后基线，不宣称性能收益 |
-| 向量检索 | [0153 事务性 IVFFlat](0153-transactional-ivfflat.md) · [0207 训练与发布边界](0207-ivfflat-training-publication.md) | 保留显式训练。事务内替换仍阻塞其他写者，在线重建未交付 |
+| 向量检索 | [0153 事务性 IVFFlat](0153-transactional-ivfflat.md) · [0207 训练与发布边界](0207-ivfflat-training-publication.md) · [0211 余弦距离](0211-scaled-cosine.md) | 保留显式训练。事务内替换仍阻塞其他写者，在线重建未交付 |
 
 ## 设计参考
 

@@ -248,3 +248,44 @@ fn normalization_preserves_vector_types_metadata_and_composition() {
         "22003"
     );
 }
+
+#[test]
+fn extreme_cosine_scales_each_operand_and_preserves_zero() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    for (width, large, small, subnormal_square, ordinary) in [
+        (32, "1e20", "1e-30", "4e-23", 0.2928932309150696),
+        (64, "1e200", "1e-200", "3e-162", 0.29289321881345254),
+    ] {
+        let v = |x: &str| format!("cast('[{x},0]' as vecf{width}(2))");
+        for x in [large, small, subnormal_square, "1"] {
+            let a = v(x);
+            let b = v(small);
+            let q = format!(
+                "select cosine_distance({a},{b}),cosine_similarity({b},{a}),cosine_distance({a},'[-1,0]'),cosine_distance('[0,1]',{a}),cosine_distance({a},'[0,0]'),cosine_distance({a},NULL),cosine_distance({a},'[1,1]')"
+            );
+            assert_eq!(
+                sql(&mut s, &q).rows,
+                vec![vec![
+                    Cell::Float(0.0),
+                    Cell::Float(1.0),
+                    Cell::Float(2.0),
+                    Cell::Float(1.0),
+                    Cell::Float(1.0),
+                    Cell::Null,
+                    Cell::Float(ordinary)
+                ]],
+                "{q}"
+            );
+            for expr in [
+                format!("cosine_similarity({a},'[0,0]')"),
+                format!("cosine_distance({a},'[1]')"),
+            ] {
+                let err = s
+                    .execute(&format!("select {expr}"), &[], false)
+                    .unwrap_err();
+                assert_eq!((err.code, err.state), (20101, "HY000"));
+            }
+        }
+    }
+}

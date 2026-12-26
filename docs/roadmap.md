@@ -7,7 +7,7 @@
 2026-12-26 本地集成基线为 `a656b4e8` 与 C-08.3 受测提交 `3612996f`。每次合入由主 Agent 刷新本节，按[恢复检查](../DEVELOPMENT.md#恢复现场)核对实际状态。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
-- 下一项先复验 D-13a 的极值向量正确性，再按 E-14 选取功能阻断。D-13a 的归档提交 `d8ec17c6` 尚未合入。找到原验收证据，对照最新 `main` 复验极值向量和检索路径。两单分别用了 `0210-correlated-exists.md` 和 `0210-scaled-cosine.md`，集成时查 ADR 清单，给后合入项分配未用编号并同步引用，涉及变化的证据定向补验。
+- D-13a 已从 `d8ec17c6` 接回到以 `e140d13d` 为基线的候选差异。极端有限向量的精算、IVFFlat 打分与训练边界见 [ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)。待主 Agent 独立验收，再从 E-14 选取下一项功能阻断。
 - E-14 从固定 MO 原例和现有报告盘点阻断，按共同根因挑一项可独立验收的缺口。用当前回放证据决定优先级，正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。

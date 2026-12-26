@@ -153,20 +153,48 @@ pub(crate) fn binary(name: &str, a: Cell, b: Cell) -> Result<f64> {
             "internal error: vector dimension not matched",
         ));
     }
-    if a.is_empty() && matches!(name, "cosine_similarity" | "cosine_distance") {
-        return Ok(0.0);
-    }
     if name == "inner_product" {
         return finite(if wide { dot64(&a, &b) } else { dot32(&a, &b) });
     }
-    let (dot, aa, bb) = if wide {
-        cosine64(&a, &b)
+    cosine(&a, &b, wide, name == "cosine_distance")
+}
+
+pub(crate) fn max_abs(values: &[f64]) -> f64 {
+    values.iter().fold(0.0, |max, x| max.max(x.abs()))
+}
+
+// Inputs are finite, decoded at column precision and dimension-checked by the caller.
+pub(crate) fn cosine(a: &[f64], b: &[f64], wide: bool, distance: bool) -> Result<f64> {
+    if a.is_empty() {
+        return Ok(0.0);
+    }
+    let (mut dot, aa, bb) = if wide { cosine64(a, b) } else { cosine32(a, b) };
+    let mut denominator = aa.sqrt() * bb.sqrt();
+    // Subnormal sums can lose direction even if they haven't rounded to zero.
+    let min = if wide {
+        f64::MIN_POSITIVE
     } else {
-        cosine32(&a, &b)
+        f64::from(f32::MIN_POSITIVE)
     };
-    let denominator = finite(finite(aa)?.sqrt() * finite(bb)?.sqrt())?;
+    if !dot.is_finite() || !denominator.is_finite() || aa < min || bb < min {
+        let (left, right) = (max_abs(a), max_abs(b));
+        if left == 0.0 || right == 0.0 {
+            denominator = 0.0;
+        } else {
+            // Divide directly: the reciprocal of a subnormal can overflow.
+            let (mut xx, mut yy) = (0.0, 0.0);
+            dot = 0.0;
+            for (&x, &y) in a.iter().zip(b) {
+                let (x, y) = (x / left, y / right);
+                dot += x * y;
+                xx += x * x;
+                yy += y * y;
+            }
+            denominator = xx.sqrt() * yy.sqrt();
+        }
+    }
     if denominator == 0.0 {
-        return if name == "cosine_distance" {
+        return if distance {
             Ok(1.0)
         } else {
             Err(Error::new(
@@ -177,14 +205,14 @@ pub(crate) fn binary(name: &str, a: Cell, b: Cell) -> Result<f64> {
         };
     }
     let similarity = (finite(dot)? / denominator).clamp(-1.0, 1.0);
-    let value = if name == "cosine_distance" {
+    let value = if distance {
         1.0 - similarity
     } else {
         similarity
     };
     let value = if wide { value } else { f64::from(value as f32) };
     // MO snaps similarities sufficiently close to ±1 after an f32 cast.
-    if name == "cosine_similarity" && (value as f32).abs() == 1.0 {
+    if !distance && (value as f32).abs() == 1.0 {
         Ok(value.signum())
     } else {
         finite(value)
