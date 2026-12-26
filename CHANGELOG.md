@@ -1,8 +1,9 @@
 # Changelog
 
-### 2026-12-27 — E-14.3 跨表写准入候选
+### 2026-12-27 — E-14.3 跨表写准入
 
-- 读已提交下，合格的自动提交单表 UPSERT 使用目标表的行和唯一索引范围。单目标缺表 `DROP TABLE IF EXISTS` 与普通已有表 `CREATE TABLE IF NOT EXISTS` 在当前事务视图确认可空操作后完成。三种 MySQL 入口自测覆盖异表行锁、同表冲突、事务回读、回滚和撤权。返修后的独立应用验收待进行。[ADR 0174](docs/adr/0174-local-row-locks.md#e-143-已有表的幂等建表)
+- 读已提交下，符合[锁范围条件](docs/adr/0174-local-row-locks.md#e-143-自动提交-upsert-与缺表-drop)的自动提交单表 VALUES UPSERT 可与异表行锁并存。缺表删除和已有表幂等建表仅在[语句、对象和事务条件](docs/adr/0174-local-row-locks.md#e-143-已有表的幂等建表)满足并复核权限后免去全局写等待。
+- `make check-docker` 退出 0，五份固定 MO 原例未见新增回归。原版 MOI 已能完成系统核对。[空库启动](docs/compatibility.md#e14-moi)仍受工作区共享锁定读和用户中心列排序声明阻断。另行调用租户建表流程时，自增起点仍受限。
 
 ### 2026-12-27 — E-14.2 本地提交可见进度
 
