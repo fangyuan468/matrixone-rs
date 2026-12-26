@@ -52,15 +52,21 @@ READ COMMITTED 和 REPEATABLE READ 下，三入口的四种起点共 24 组均�
 
 <a id="e14-json-distinct"></a>
 
-**E-14.8 非数字 JSON 的 SELECT DISTINCT（候选，待独立验收）。** 在现有单表、普通连接、聚合和派生来源的投影去重范围内，支持 SQL NULL 和非数字 JSON 键。对象键序与等价转义按内容归一，保留首个输入值、JSON 类型、数组顺序、字符串大小写与尾空格。键中含数字（含嵌套）在执行期报 `1235/0A000`。准备和 `LIMIT 0` 仍检查列和类型。按已有规则拒绝 JSON 的 GROUP BY、聚合 DISTINCT、排序、极值和集合去重。[ADR 0104](adr/0104-select-distinct.md#e-148-select-distinct-的非数字-json-键)
+**E-14.8 非数字 JSON 的 SELECT DISTINCT（2026-12-27，独立验收通过）。** 在现有单表、普通连接、聚合和派生来源的投影去重范围内，支持 SQL NULL 和非数字 JSON 键。对象键序与等价转义按内容归一，保留首个输入值、JSON 类型、数组顺序、字符串大小写与尾空格。键中含数字（含嵌套）在执行期报 `1235/0A000`。准备和 `LIMIT 0` 仍检查列和类型。按已有规则拒绝 JSON 的 GROUP BY、聚合 DISTINCT、排序、极值和集合去重。[ADR 0104](adr/0104-select-distinct.md#e-148-select-distinct-的非数字-json-键)
+
+原版默认模型列表在固定 MO 和 `b95977c8` 上 8 组结果相同。三入口验证预处理参数、事务自读、回滚、撤权和失败原子性。独立跨批测试从 4,399 行中过滤掉含数字的一行，得到 2,199 个唯一值，重开后一致。内核计数另证实分区溢写、取消及资源释放。部分整数字段、COUNT 宽度和标志、JSON_EXTRACT 字符集与固定 MO 有既有差异。重复主键返回 `1062/HY000`，固定 MO 同例为 `1062/23000`。
+
+固定 MO 的 `distinct.sql`、`json_type.sql`、`func_json_array.sql` 修前修后均为 215 项匹配、70 项差异、1 项超时、2 项跳过。百万行写入在两边均超出 6 秒，后续连接查询均缺预期行。385 条协议命令中两条请求和一条错误回显的临时资源目录名变化，未见新增回归。
 
 <a id="e14-moi"></a>
 
-**MOI 本机隔离空库（已到工作区和工作流回读，知识库创建受阻）。** 应用固定为 `0ca93b2a`，使用临时配置和合成账号，关闭外部模型目录。通过应用自带的 Astra 注册测试夹具注册两个系统包，未验证外部服务。用户中心在 `45dd00f0` 已通过 47 张表首建和重开、注册、登录、修改中文姓名及重启回读。
+**MOI 本机隔离空库（知识库和语义规则已回读，作业运行未通过）。** 应用固定为 `0ca93b2a`，使用临时配置和合成账号，关闭外部模型目录。通过应用自带的 Astra 注册测试夹具注册两个系统包，未验证外部服务。用户中心在 `45dd00f0` 已通过 47 张表首建和重开、注册、登录、修改中文姓名及重启回读。
 
 `37e9ca7b` 上 Studio 登录和工作区列表可用，创建租户时因工作流模板的起点失败并回滚。`adfc8f25` 上独立调用原版建表流程，95 张系统表和 275 张租户表首建、重开均无缺失。应用首启和重启后用户中心与 MOI 均就绪。真实浏览器登录后，默认工作区和手动新建工作区均成功，两个工作区均跳过默认资源初始化。手动创建返回 202，工作流保存返回 200。重启后重新登录，工作区与工作流的标识分别保持一致，能打开工作流列表和编辑器。示例节点目录返回 404，工作流运行未验。
 
-知识库列表返回 200，创建空知识库返回 500，重启后列表无该项。系统默认模型查询对 JSON 列去重时报 `1235/0A000`，语义规则写入和回读未验。管理员 SET ROLE 探测仍失败，应用关闭行列权限能力。目录发现受 JSON 转文本限制。另见引导文件、资源列表、启动死锁、示例数据源及外部依赖告警。整体替代尚未放行，后续顺序见[路线图](roadmap.md#阶段接续)。
+在同一套合成模型元数据和 `embed_text` 允许名单下，`adfc8f25` 查询系统默认模型报 `1235/0A000`，空知识库创建返回 500。`b95977c8` 创建知识库和导入一条业务规则均返回 201。重启 mors、用户中心和 MOI，重新登录后工作区、知识库、语义规则、内置 JQ 工作流的标识保持一致，规则正文和编辑器节点可回读。仅使用回环端点元数据，未验外部模型推理。
+
+提交 JQ 作业返回 200。作业列表与详情两次均显示同一个作业处于就绪状态，未验证完成及输出。此时工作流列表因全零时间比较报 `20301/HY000`，HTTP 500。管理员 SET ROLE 探测仍失败，应用关闭行列权限能力。目录发现受 JSON 转文本限制。另见引导文件、资源列表、启动死锁、示例数据源及外部依赖告警。整体替代尚未放行，后续顺序见[路线图](roadmap.md#阶段接续)。
 
 **C-08.3 单整数等值关联（2026-12-26，独立验收通过）。** [存在性集合](adr/0210-correlated-exists.md)沿用原 SQL 范围。Verified 限于[专项报告](benchmarks/c083-correlated-exists.md)的正反例和 SF1。真实 MySQL 直查、SQL PREPARE 和二进制预处理覆盖重复、NULL、有符号边界、事务自读、回滚和授权。缺少内表权限时直查和两种准备均返回 20101/HY000。
 
@@ -2864,7 +2870,7 @@ SELECT 中独立及相关的 `EXISTS` / `NOT EXISTS`、单列和行值 `IN` / `N
 | 会话当前角色函数子集 | `session_roles.rs`、`expr.rs`；[原始回归](mo-regression.md#会话当前角色阶段复测)、[ADR 0077](adr/0077-current-role.md) | 普通查询和有限视图支持 `current_role()`/`current_role_name()`；视图保留调用会话角色。`current_role()` 的服务端预处理拒绝，驱动可能自动回退并产生与 MO 不同的角色冻结语义；`current_role_id()` 和副角色后主角色选择仍有差异；P2 |
 | 会话 SQL PREPARE/EXECUTE/DEALLOCATE 与用户变量子集 | `crates/kernel/tests/sql_prepare.rs`；[原始用例](mo-regression.md#默认角色连接子集阶段复测)；[ADR 0018](adr/0018-session-sql-prepare.md) | 字符串/直接 SQL 源、部分 `SET @var` 和 `EXECUTE ... USING`；最新原始 prepare 323/508 匹配、185 不一致、0 异常，整体失败。用户变量作为 SQL 源/查询表达式、完整类型/字段/权限及重绑定均未对齐；存在固定会话预算，不能代表完整 SQL PREPARE；P2 |
 | 标量及行值 `IN/NOT IN` 列表子集 | [MO 原始回归](mo-regression.md#in-列表阶段复测)、[ADR 0024](adr/0024-in-list.md) | 原始行值 IN 的 10 条匹配，整文件 22/167 匹配；NULL 三值、部分数值/文本及参数已支持。数字和字符串混合转换、完整类型/collation、子查询及索引优化未对齐；P2/P3 |
-| 普通 `SELECT DISTINCT` 子集 | `select_distinct.rs`、[官方原始回归](mo-regression.md#2026-11-12-select-distinct-阶段回归)、[ADR 0104](adr/0104-select-distinct.md) | 单表、普通表连接、聚合结果及单派生来源的标量投影去重，支持 NULL、有限排序和 LIMIT，使用列批哈希聚合的预算与溢写。非数字 JSON 见 [E-14.8 候选](#e14-json-distinct)。仍缺向量键、完整 collation 和复杂排序。持久视图定义、`DISTINCT ON` 和裸排序参数明确拒绝。2026-11-12 原始 DISTINCT 文件 **88 匹配、38 不一致**，P3 |
+| 普通 `SELECT DISTINCT` 子集 | `select_distinct.rs`、[官方原始回归](mo-regression.md#2026-11-12-select-distinct-阶段回归)、[ADR 0104](adr/0104-select-distinct.md) | 单表、普通表连接、聚合结果及单派生来源的标量投影去重，支持 NULL、有限排序和 LIMIT，使用列批哈希聚合的预算与溢写。非数字 JSON 见 [E-14.8](#e14-json-distinct)。仍缺向量键、完整 collation 和复杂排序。持久视图定义、`DISTINCT ON` 和裸排序参数明确拒绝。2026-11-12 原始 DISTINCT 文件 **88 匹配、38 不一致**，P3 |
 | 单来源关系别名与列限定子集 | `relation_binding.rs`；[官方原始回归](mo-regression.md#2026-11-12-单来源关系绑定阶段回归)、[ADR 0096](adr/0096-single-relation-binding.md)、[ADR 0103](adr/0103-derived-table-sources.md) | 单表 SELECT、过滤、分组、排序、UPDATE/DELETE 与有限视图支持来源别名和列限定，授权仍检查真实对象；单个派生来源的嵌套绑定、权限和事务已有子集路径。多来源支持 [ADR 0099](adr/0099-bounded-table-joins.md) 的普通表及非 LATERAL 派生来源子集；表达式/相关子查询和完整元数据/错误仍未对齐；P2/P3 |
 | 非自增单列主键更新及单表赋值 | `primary_key_update.rs`、`primary_key_update_test.go`、`write_tests.rs`；[ADR 0111](adr/0111-primary-key-update.md)、[官方原始回归](mo-regression.md#2026-11-12-非自增单列主键更新阶段回归) | BOOL、整数、DATE、DATETIME、TIMESTAMP 主键的有限更新、批量交换、主键和二级唯一索引冲突、事务回滚、预处理和重启已有所测路径；赋值从原始行求值，影响行数包含匹配但不变的行。自增列更新、复合主键、外键、UPDATE JOIN、完整转换和错误仍缺失；P2 |
 | 建库/删库/切库/SHOW、整数主键或无主键表、CRUD、过滤投影排序 LIMIT | crates/kernel/tests/local_sql.rs | DECIMAL 只有子集，日期/完整排序规则、系统目录与复杂查询仍有缺口；P2/P3 |

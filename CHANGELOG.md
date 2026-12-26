@@ -1,9 +1,10 @@
 # Changelog
 
-### 2026-12-27 — E-14.8 SELECT DISTINCT 非数字 JSON 键候选
+### 2026-12-27 — E-14.8 SELECT DISTINCT 非数字 JSON 键
 
 - 现有列批 SELECT 路径可对包含非数字 JSON 的投影去重，保留首个代表、JSON 类型及 SQL NULL。对象键序和等价转义归并，数组顺序、字符串大小写及尾空格保留。[ADR 0104](docs/adr/0104-select-distinct.md#e-148-select-distinct-的非数字-json-键)
-- 去重实际消费的 JSON 键只要含数字即报 `1235/0A000`。三入口、资源边界和固定原例按[路线图](docs/roadmap.md#阶段接续)留证，原版 MOI 创建知识库待独立验收。
+- 去重实际消费的 JSON 键只要含数字即报 `1235/0A000`。三入口、跨批、溢写、取消和撤权已独立验证。`make check-docker` 退出 0。三份固定原例保留 70 项差异、1 项超时、2 项跳过，未见新增回归。
+- [原版 MOI](docs/compatibility.md#e14-moi) 在隔离空库可创建知识库并导入业务规则，重启后可回读。工作流作业仍停在就绪，提交后的工作流列表受全零时间比较阻断。
 
 ### 2026-12-27 — E-14.7 显式事务建表的自增起点
 

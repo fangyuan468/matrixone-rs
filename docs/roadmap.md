@@ -4,7 +4,7 @@
 
 ## 阶段接续
 
-2026-12-27　E-14.7 的开发基点为本地 main 的 `15564df2`，独立验收通过的提交为 `adfc8f25`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
+2026-12-27　E-14.8 的开发基点为本地 main 的 `6320cda3`，独立验收通过的提交为 `b95977c8`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
@@ -15,8 +15,9 @@
 - [E-14.5 用户中心建表](compatibility.md#e14-charset)已通过独立验收。47 张表首建和重开均成功，合成账号可登录、修改资料并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-charset-review/acceptance.md` 保留复验材料。
 - [E-14.6 工作流恢复短期读点](compatibility.md#e14-recovery)已通过独立验收。原版 MOI 已能启动、登录 Studio 和读取工作区列表，重启后复验通过。主仓同级 `matrixone-rs-evidence/e14-recovery-review/acceptance.md` 保留复验材料。
 - [E-14.7 租户显式事务建表的自增起点](compatibility.md#e14-tenant-start)已通过独立验收。原版 MOI 已能创建工作区、保存工作流并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-tenant-start-review/acceptance.md` 保留复验材料。
-- **[E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)候选待独立验收。** 系统默认模型查询通过多列 `SELECT DISTINCT` 合并在线端点产生的重复。修前同一 DAO 在固定 MO 上 8 组通过，mors 均报 `1235/0A000`。主仓同级 `matrixone-rs-evidence/e14-moi/json-distinct/acceptance.md` 记录修前对照，任务树 `target/e14-json-distinct/run.md` 记录候选自验和再入条件。继续独立核对原 DAO、三入口、真实 MOI 创建知识库及重启回读。
-- 继续按[空库验收](compatibility.md#e14-moi)实际阻断顺序验证知识库、语义规则及重启回读。目录发现的 JSON 转文本错误已独立复现。另跟进管理员角色探测、启动时死锁、示例数据源、GORM 外键重连、引导文件和资源列表。核对工作流节点目录及运行条件。
+- [E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)已通过独立验收。原版 MOI 可以创建空知识库、导入语义规则，重启后能回读知识库、规则及工作流。主仓同级 `matrixone-rs-evidence/e14-json-distinct-review/acceptance.md` 保留三入口、固定原例和实操对照。
+- **下一项 E-14.9 修复工作流汇总所需的全零时间比较。** [空库验收](compatibility.md#e14-moi)中提交作业后，工作流列表报 500。原版 `ListSummaryFacts` 在固定 MO 上 6 组通过，mors 有作业的 4 组均报 `20301/HY000`。按通用日期时间语义处理比较中的 SQL NULL，验证普通查询、两种预处理、时区、索引过滤、写入限制及实际列表。对照见主仓同级 `matrixone-rs-evidence/e14-moi/jobs/acceptance.md`。
+- 作业详情仍为就绪。单独核查调度和状态变更，`MarkCaseRunning` 用到的带 EXISTS 的 UPDATE 已独立复现失败。继续核查管理员角色探测及行列权限、目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源及重复键 SQLSTATE 差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。
