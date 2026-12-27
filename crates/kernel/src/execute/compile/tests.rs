@@ -2863,3 +2863,93 @@ fn row_quantifiers_use_bounded_physical_marks() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn write_exists_uses_physical_probes_and_releases_resources() {
+    use crate::batch::lease::Budget;
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::{route::TEST_PARENT_BUDGET, subquery::TEST_CANCEL_EXISTS};
+    use std::sync::atomic::Ordering;
+
+    let path = std::env::temp_dir().join(format!("mors-write-exists-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE target(id INT PRIMARY KEY, k INT, v INT)",
+        "CREATE TABLE source(k INT)",
+        "INSERT INTO target VALUES(1,10,0),(2,20,0),(3,NULL,0)",
+        "INSERT INTO source VALUES(10),(10),(NULL)",
+    ] {
+        exec(&mut session, sql);
+    }
+
+    // A plain write goes through the same DML entry without physical probes.
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, "UPDATE target SET v=1 WHERE id=1").affected,
+        1
+    );
+    assert_eq!(snapshot_stats().subquery_probes, 0);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+
+    let budget = Budget::new(16 * 1024 * 1024);
+    let previous = TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    reset_stats();
+    assert_eq!(
+        exec(
+            &mut session,
+            "UPDATE target t SET v=2 WHERE EXISTS(SELECT NULL FROM source s WHERE s.k=t.k)"
+        )
+        .affected,
+        1
+    );
+    let correlated = snapshot_stats();
+    assert_eq!(correlated.subquery_probes, 3, "{correlated:?}");
+    assert_eq!(correlated.vector_subquery_builds, 1, "{correlated:?}");
+    assert_eq!(correlated.subquery_build_rows, 3, "{correlated:?}");
+    assert!(budget.peak() > 0);
+    assert_eq!(budget.used(), 0);
+
+    reset_stats();
+    assert_eq!(
+        exec(
+            &mut session,
+            "UPDATE target SET v=3 WHERE EXISTS(SELECT NULL FROM source)"
+        )
+        .affected,
+        3
+    );
+    let independent = snapshot_stats();
+    assert_eq!(independent.subquery_probes, 3, "{independent:?}");
+    assert_eq!(independent.vector_subquery_builds, 1, "{independent:?}");
+    assert_eq!(independent.subquery_build_rows, 1, "{independent:?}");
+    assert_eq!(budget.used(), 0);
+
+    let delete = "DELETE FROM target AS t WHERE NOT EXISTS(SELECT 1 FROM source s WHERE s.k=t.k)";
+    let cancel = session.cancel.clone();
+    TEST_CANCEL_EXISTS.set(true);
+    reset_stats();
+    let error = session.execute(delete, &[], false).unwrap_err();
+    assert_eq!(error.code, 1317, "{error:?}");
+    assert_eq!(snapshot_stats().vector_subquery_builds, 1);
+    assert_eq!(budget.used(), 0);
+    cancel.store(false, Ordering::Release);
+
+    let tight = Budget::new(1);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
+    let error = session.execute(delete, &[], false).unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(tight.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(previous));
+
+    let rows = session
+        .execute("SELECT v FROM target ORDER BY id", &[], false)
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Cell::Int(3)]; 3]);
+    assert_eq!(session.execute(delete, &[], false).unwrap().affected, 2);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

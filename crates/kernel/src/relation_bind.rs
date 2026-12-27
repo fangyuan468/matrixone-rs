@@ -137,14 +137,14 @@ impl Source {
         &self,
         expression: &mut Expr,
         allow_subqueries: bool,
-        in_subqueries_only: bool,
+        predicate_subqueries_only: bool,
         qualified_columns: QualifiedColumnMode,
     ) -> Result<bool> {
         struct Binder<'a> {
             source: &'a Source,
             changed: bool,
             allow_subqueries: bool,
-            in_subqueries_only: bool,
+            predicate_subqueries_only: bool,
             qualified_columns: QualifiedColumnMode,
             depth: usize,
         }
@@ -168,8 +168,8 @@ impl Source {
 
             fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Error> {
                 if self.depth == 0
-                    && self.in_subqueries_only
-                    && matches!(expression, Expr::Subquery(_) | Expr::Exists { .. })
+                    && self.predicate_subqueries_only
+                    && matches!(expression, Expr::Subquery(_))
                 {
                     return ControlFlow::Break(Error::unsupported(
                         "subqueries are not implemented",
@@ -212,7 +212,7 @@ impl Source {
             source: self,
             changed: false,
             allow_subqueries,
-            in_subqueries_only,
+            predicate_subqueries_only,
             qualified_columns,
             depth: 0,
         };

@@ -341,7 +341,6 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         "SELECT NULL IN (SELECT j FROM typed)",
         "SELECT NULL IN (SELECT v FROM typed)",
         "SELECT v IN (SELECT NULL) FROM typed",
-        "DELETE FROM a WHERE EXISTS(SELECT id FROM b)",
     ] {
         assert!(
             session.execute(statement, &[], false).is_err(),
@@ -352,6 +351,18 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
             "prepare: {statement}"
         );
     }
+
+    let delete = "DELETE FROM a WHERE EXISTS(SELECT id FROM b)";
+    let prepared = session.execute(delete, &[], true).unwrap();
+    assert_eq!(prepared.parameters, 0);
+    assert_eq!(prepared.affected, 0);
+    assert!(prepared.columns.is_empty());
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM a").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(sql(&mut session, delete).affected, 3);
+    assert!(sql(&mut session, "SELECT id FROM a").rows.is_empty());
 }
 
 #[test]

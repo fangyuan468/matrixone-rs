@@ -17,7 +17,7 @@
 - [E-14.7 租户显式事务建表的自增起点](compatibility.md#e14-tenant-start)已通过独立验收。原版 MOI 已能创建工作区、保存工作流并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-tenant-start-review/acceptance.md` 保留复验材料。
 - [E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)已通过独立验收。原版 MOI 可以创建空知识库、导入语义规则，重启后能回读知识库、规则及工作流。主仓同级 `matrixone-rs-evidence/e14-json-distinct-review/acceptance.md` 保留三入口、固定原例和实操对照。
 - [E-14.9 工作流汇总的全零时间比较](compatibility.md#e14-zero-time)已通过独立验收。原版 MOI 提交作业后，工作流列表和详情可读，重启后核对了同一作业、活跃数及更新时间。主仓同级 `matrixone-rs-evidence/e14-zero-time-review/acceptance.md` 保留两版复验。
-- **下一项 E-14.10 补齐 UPDATE 和 DELETE 条件中的 EXISTS 与 NOT EXISTS。** [空库验收](compatibility.md#e14-moi)的用户作业停在就绪，`MarkCaseRunning` 在固定 MO 上 13 组通过，mors 有 11 组受阻。复验相关及非相关条件、NULL、重复匹配、权限、锁等待后的重新判断、事务回滚和失败原子性。随后核对实际作业完成、输出及重启回读。对照见主仓同级 `matrixone-rs-evidence/e14-moi/write-exists/acceptance.md`。
+- [E-14.10 单目标 UPDATE 与 DELETE 的 EXISTS 条件](compatibility.md#e14-write-exists)进入候选验证。修前用户作业停在就绪，原 DAO 13 项中有 11 项报子查询未实现。候选由主 Agent 独立复验条件写入，再核对同一实际作业进入终态、输出与重启回读。修前业务证据见主仓同级 `matrixone-rs-evidence/e14-moi/write-exists/acceptance.md`。
 - 继续核查管理员角色探测及行列权限、目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源、重复键 SQLSTATE 和日期时间剩余差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 

@@ -500,6 +500,10 @@ fn classify_in_context(
     if selection.is_none() && insert.is_none() {
         return Ok(None);
     }
+    // A target-key bound cannot protect the sources read by a write predicate.
+    if write && selection.is_some_and(crate::bind::has_subquery) {
+        return Ok(None);
+    }
     let name = crate::schema::table_name(relation, &self_.database)?;
     let upsert = match insert.and_then(|insert| insert.on.as_ref()) {
         None => false,
@@ -2198,6 +2202,20 @@ mod tests {
             "INSERT INTO lu VALUES(1),(NULL)",
         ] {
             run(&mut holder, sql);
+        }
+        let point = "UPDATE lt SET v=0 WHERE id=1";
+        let command = crate::sql::compile(point, &[], false).unwrap();
+        assert!(candidate(&writer, &command).unwrap().unwrap().shared_write);
+        for write in [
+            "UPDATE lt SET v=0 WHERE id=1 AND EXISTS(SELECT 1 FROM lu)",
+            "DELETE FROM lt WHERE id=1 AND NOT EXISTS(SELECT 1 FROM lu WHERE lu.id=lt.id)",
+        ] {
+            let mut command = crate::sql::compile(write, &[], false).unwrap();
+            assert!(candidate(&writer, &command).unwrap().is_none());
+            assert_eq!(
+                pin_autocommit_update(&writer, &mut command).unwrap(),
+                UpdatePin::Skip
+            );
         }
         run(&mut writer, "SET lock_wait_timeout=1");
         for sql in [
