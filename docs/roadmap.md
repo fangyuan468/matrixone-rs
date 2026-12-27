@@ -4,7 +4,15 @@
 
 ## 阶段接续
 
-2026-12-27　E-14.12 的开发基点为本地 main 的 `584f206b`，独立验收通过的提交为 `84dbe279`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
+**当前停在 E-14.13，独立验收未通过，未合入。** 最近通过的是 E-14.12（`84dbe279`）。按[恢复现场](../DEVELOPMENT.md#恢复现场)核对最新指令与原任务树。以下是接续顺序，已叫停的工作须明确恢复。
+
+1. **先消除建表失败后的目录不一致。** 原树 `.claude/worktrees/e14-catalog-shared-lock`，基点 `7bc4fa83`，受测树 `a4a92c42`，详见[实测差异](compatibility.md#e14-catalog-blocked)。续原实施者，先对照固定 MO 核验 `current_role_id()`、角色切换、撤权和表归属。保留同库排他与删库保护。回到原版应用验证一次建表只产生一张表和一条匹配的登记，核对重复请求、失败后的实际状态和重启回读。
+2. **独立追查重启后租约丢失。** 对齐数据库时钟、心跳更新、锁等待和资源时间线。用原配置重启，再从页面回读同一工作区、知识库、表和作业，核对实际执行响应。健康检查成功不足以放行。
+3. **回到固定版能力清点。** 从下方未验领域及[能力矩阵](compatibility.md)选择共同缺口，按[选题与投入](../DEVELOPMENT.md#选题与投入)决定下一项。正式替代仍未放行。
+
+原任务的验收与失败记录在主仓同级 `matrixone-rs-evidence/e14-catalog-shared-lock-review/acceptance.md`。仅凭工作树的自测报告不能恢复最终结论。
+
+### 最近已验收范围
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
@@ -20,8 +28,10 @@
 - [E-14.10 单目标条件写入](compatibility.md#e14-write-exists)已通过独立验收。原版 MOI 的 JQ 作业从就绪推进到完成，重启后作业结果接口和编辑器作业抽屉均能读回同一输出。主仓同级 `matrixone-rs-evidence/e14-write-exists-review/acceptance.md` 保留复验材料。
 - [E-14.11 管理员重选当前主角色](compatibility.md#e14-admin-role)已通过独立验收。原版 MOI 的行列权限校验在重启前后都已启用。三入口查询均执行权限规则。主仓同级 `matrixone-rs-evidence/e14-admin-role-review/acceptance.md` 保留修前与修后证据。
 - [E-14.12 关联内连接过滤与系统目录读取](compatibility.md#e14-correlated-join)已通过独立验收。原版 MOI 的表和视图过滤已能执行，角色面板重启前后均可展开两个空库。非空列表和具体表授权未验。主仓同级 `matrixone-rs-evidence/e14-correlated-join-review/acceptance.md` 留存对照。
-- **下一项 E-14.13 处理 Catalog 建表的数据库共享锁与并发建表。** 表名查重成功后，原生库目录的精确共享锁定读报 1235，建表返回 500。仅持旁表投影行锁也会阻塞另一连接建表。验证同库共享、排他及删库互斥、租户隔离、取消、回滚和重检，再回原版应用建表并重启回读。固定 MO 普通租户与系统账号的并发行为有差异，保留已有删库保护。见主仓同级 `matrixone-rs-evidence/e14-moi/catalog-lock/acceptance.md`。
-- 修前曾发生一次进程租约丢失，两轮短时复验未复现。再次出现时核对续租、锁等待及资源时间线，见主仓同级 `matrixone-rs-evidence/e14-moi/lease/acceptance.md`。
+
+### 其他待核查项
+
+- 固定 MO 普通租户与系统账号的目录锁并发行为有差异。原始对照见主仓同级 `matrixone-rs-evidence/e14-moi/catalog-lock/acceptance.md`，早期续租记录见 `matrixone-rs-evidence/e14-moi/lease/acceptance.md`。
 - 继续核查目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源、重复键 SQLSTATE、缺表诊断和日期时间剩余差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
