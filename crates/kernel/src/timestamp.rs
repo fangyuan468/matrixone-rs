@@ -82,7 +82,14 @@ pub(crate) fn cast(value: Cell, scale: usize, zone: &TimeZone) -> Result<Cell> {
 pub(crate) fn comparison(value: Cell, scale: usize, zone: &TimeZone) -> Result<Cell> {
     match value {
         Cell::Null | Cell::Timestamp(_) => Ok(value),
-        value @ Cell::Text(_) => assignment(value, scale, zone),
+        value if crate::date::is_zero_text_cell(&value) => Ok(Cell::Null),
+        value @ Cell::Text(_) => assignment(value, scale, zone).map_err(|mut error| {
+            // The datetime parser is the only source of 20301 in this text conversion.
+            if error.code == 20301 {
+                error.code = 20203;
+            }
+            error
+        }),
         _ => Err(Error::unsupported(
             "TIMESTAMP comparison is not implemented for this type",
         )),

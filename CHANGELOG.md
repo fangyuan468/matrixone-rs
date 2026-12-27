@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-27 — E-14.9 全零日期时间比较
+
+- DATE、DATETIME 和 TIMESTAMP 与已验证的全零文本比较时，按转换后的 SQL NULL 参与三值逻辑。覆盖规范分隔、紧凑写法和任意位数的全零小数（受原文本长度限制）。显式 CAST 保留目标时间类型，严格写入报 `1366/HY000`。
+- 原版工作流汇总的隔离 DAO 夹具从 2/6 到 6/6。三种 MySQL 入口复验微秒、跨时区、筛选、失败原子性及回滚。应用列表与作业状态见[能力矩阵](docs/compatibility.md#e14-zero-time)。
+
 ### 2026-12-27 — E-14.8 SELECT DISTINCT 非数字 JSON 键
 
 - 现有列批 SELECT 路径可对包含非数字 JSON 的投影去重，保留首个代表、JSON 类型及 SQL NULL。对象键序和等价转义归并，数组顺序、字符串大小写及尾空格保留。[ADR 0104](docs/adr/0104-select-distinct.md#e-148-select-distinct-的非数字-json-键)

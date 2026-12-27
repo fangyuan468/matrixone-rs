@@ -1875,3 +1875,68 @@ fn extreme_cosine_checks_access_before_probing() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn zero_temporal_comparison_keeps_nulls_and_hot_overlays_over_cold_blocks() {
+    use crate::rocks::ReadableDatabase;
+    use crate::storage::{
+        View,
+        column_layout::{SealBudget, try_auto_seal_table},
+    };
+
+    let path = test_path("zero-temporal");
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE events (id INT PRIMARY KEY, stamp TIMESTAMP(6), day DATE, KEY ix_stamp(stamp))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO events VALUES (1,NULL,NULL), (2,'2026-02-03 06:07:08.123456','2026-02-03')",
+    );
+    let db = engine.test_db();
+    let schema = {
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        view.schema("default.events").unwrap()
+    };
+    assert!(
+        try_auto_seal_table(
+            db,
+            0,
+            schema.id.unwrap(),
+            &schema.primary,
+            1,
+            16 * 1024 * 1024,
+            SealBudget {
+                max_rows: 10,
+                max_bytes: 16 * 1024 * 1024,
+                max_blocks: 1,
+            },
+        )
+        .unwrap()
+        .is_some()
+    );
+
+    sql(&mut session, "START TRANSACTION");
+    sql(&mut session, "INSERT INTO events VALUES (3,NULL,NULL)");
+    let query = "SELECT id, stamp = '0000-00-00 00:00:00.000000' AS eq, day = '0000-00-00' AS same_day FROM events WHERE stamp IS NULL OR stamp IN ('0000-00-00','2026-02-03 06:07:08.123456') ORDER BY id";
+    crate::exec_guard::clear_physical_select_count();
+    assert_eq!(
+        sql(&mut session, query).rows,
+        (1..=3)
+            .map(|id| vec![Cell::Int(id), Cell::Null, Cell::Null])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
+    let negative = "SELECT id FROM events WHERE NOT (stamp = '0000-00-00' OR day = '0000-00-00')";
+    assert!(sql(&mut session, negative).rows.is_empty());
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, query).rows.len(), 2);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

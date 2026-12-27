@@ -16,7 +16,7 @@
 - [E-14.6 工作流恢复短期读点](compatibility.md#e14-recovery)已通过独立验收。原版 MOI 已能启动、登录 Studio 和读取工作区列表，重启后复验通过。主仓同级 `matrixone-rs-evidence/e14-recovery-review/acceptance.md` 保留复验材料。
 - [E-14.7 租户显式事务建表的自增起点](compatibility.md#e14-tenant-start)已通过独立验收。原版 MOI 已能创建工作区、保存工作流并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-tenant-start-review/acceptance.md` 保留复验材料。
 - [E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)已通过独立验收。原版 MOI 可以创建空知识库、导入语义规则，重启后能回读知识库、规则及工作流。主仓同级 `matrixone-rs-evidence/e14-json-distinct-review/acceptance.md` 保留三入口、固定原例和实操对照。
-- **下一项 E-14.9 修复工作流汇总所需的全零时间比较。** [空库验收](compatibility.md#e14-moi)中提交作业后，工作流列表报 500。原版 `ListSummaryFacts` 在固定 MO 上 6 组通过，mors 有作业的 4 组均报 `20301/HY000`。按通用日期时间语义处理比较中的 SQL NULL，验证普通查询、两种预处理、时区、索引过滤、写入限制及实际列表。对照见主仓同级 `matrixone-rs-evidence/e14-moi/jobs/acceptance.md`。
+- [E-14.9 工作流汇总的全零时间比较](compatibility.md#e14-zero-time)进入实施候选。原版应用提交作业后的列表回读由主 Agent 独立验收。修前有作业的 4 组原 DAO 调用均报 `20301/HY000`，对照见主仓同级 `matrixone-rs-evidence/e14-moi/jobs/acceptance.md`。
 - 作业详情仍为就绪。单独核查调度和状态变更，`MarkCaseRunning` 用到的带 EXISTS 的 UPDATE 已独立复现失败。继续核查管理员角色探测及行列权限、目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源及重复键 SQLSTATE 差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 

@@ -17,7 +17,8 @@ use crate::{
     batch::{SlotId, TypedScalar},
     context::EvalContext,
     execute::expression::{
-        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, canonical_atom,
+        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, calendar_text_comparison,
+        canonical_atom,
     },
     execute::subquery::{SubqueryBinding, SubqueryMode, same_hash_domain},
     types::{Cell, Error, Kind, Result, Schema},
@@ -777,7 +778,13 @@ pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
 pub(super) fn same_comparison_domain(l: &Kind, r: &Kind) -> bool {
     let numeric =
         |k: &Kind| k.is_integer() || matches!(k, Kind::Decimal(..) | Kind::Float | Kind::Float32);
-    (*l == Kind::Date && *r == Kind::Date)
+    matches!(
+        (l, r),
+        (Kind::Date, Kind::Date)
+            | (Kind::DateTime(_), Kind::DateTime(_))
+            | (Kind::Timestamp(_), Kind::Timestamp(_))
+    ) || calendar_text_comparison(l, r)
+        || calendar_text_comparison(r, l)
         || (l.is_text() && r.is_text())
         || (numeric(l) && numeric(r))
 }
@@ -987,11 +994,39 @@ pub(super) fn compile_bound_expr_with_custom(
     if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
         return Ok(Some(bound));
     }
+    if matches!(
+        crate::bind::unparenthesized(expr),
+        Expr::BinaryOp {
+            op: BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq,
+            ..
+        } | Expr::Between { .. }
+            | Expr::InList { .. }
+    ) && let Some(predicate) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom)
+        && predicate.uses_calendar_text()
+    {
+        let kind = if matches!(predicate, BoundPredicate::Between { .. }) {
+            Kind::Bool
+        } else {
+            Kind::Int
+        };
+        return Ok(Some(BoundExpr::PredicateValue {
+            predicate: Box::new(predicate),
+            kind,
+        }));
+    }
     if let Some(bound) = compile_scalar_fallback(expr, slot_lookup, cenv, custom)? {
         return Ok(Some(bound));
     }
     if let Some(pred) = compile_logical_predicate(expr, slot_lookup, cenv, custom)? {
-        return Ok(Some(BoundExpr::PredicateInt(Box::new(pred))));
+        return Ok(Some(BoundExpr::PredicateValue {
+            predicate: Box::new(pred),
+            kind: Kind::Int,
+        }));
     }
     Ok(None)
 }
@@ -1431,7 +1466,7 @@ pub(super) fn compile_bound_expr_fast(
                 let pred = if let Some(op_expr) = operand.as_deref() {
                     let op_left = probe_bound_expr(op_expr, slot_lookup, None, cenv, custom)?;
                     let val_right =
-                        probe_bound_expr(cond, slot_lookup, Some(op_left.kind()), cenv, custom)?;
+                        probe_comparison_operand(cond, slot_lookup, op_left.kind(), cenv, custom)?;
                     let op_is_bool =
                         *op_left.kind() == Kind::Bool || crate::conditional::boolean_expr(op_expr);
                     let cond_is_bool =
@@ -1696,6 +1731,26 @@ fn compile_logical_predicate(
     }
 }
 
+fn probe_comparison_operand(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    other: &Kind,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    // Keep calendar comparison text intact until the comparison conversion.
+    let expected = if calendar_text_comparison(&Kind::Text, other)
+        && matches!(
+            crate::bind::unparenthesized(expr),
+            Expr::Value(Value::SingleQuotedString(_) | Value::DoubleQuotedString(_))
+        ) {
+        None
+    } else {
+        Some(other)
+    };
+    probe_bound_expr(expr, slot_lookup, expected, cenv, custom)
+}
+
 pub(super) fn compile_bound_predicate_fast(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
@@ -1749,8 +1804,8 @@ pub(super) fn compile_bound_predicate_fast(
             high,
         } => {
             let t = probe_bound_expr(target, slot_lookup, None, cenv, custom)?;
-            let lo = probe_bound_expr(low, slot_lookup, Some(t.kind()), cenv, custom)?;
-            let hi = probe_bound_expr(high, slot_lookup, Some(t.kind()), cenv, custom)?;
+            let lo = probe_comparison_operand(low, slot_lookup, t.kind(), cenv, custom)?;
+            let hi = probe_comparison_operand(high, slot_lookup, t.kind(), cenv, custom)?;
             if !same_comparison_domain(t.kind(), lo.kind())
                 || !same_comparison_domain(t.kind(), hi.kind())
                 || !supported_key_kind(t.kind())
@@ -1777,7 +1832,7 @@ pub(super) fn compile_bound_predicate_fast(
             let mut const_atoms = Some(HashSet::new());
             let mut has_null_const = false;
             for item in list {
-                let b = probe_bound_expr(item, slot_lookup, Some(t.kind()), cenv, custom)?;
+                let b = probe_comparison_operand(item, slot_lookup, t.kind(), cenv, custom)?;
                 if !same_comparison_domain(t.kind(), b.kind()) {
                     return None;
                 }

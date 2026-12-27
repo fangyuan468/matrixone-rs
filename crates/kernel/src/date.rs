@@ -2,9 +2,61 @@
 use crate::types::{Cell, Error, Result};
 use chrono::{Datelike, NaiveDate, NaiveTime};
 
+pub(crate) const MAX_TEXT_LEN: usize = 64;
+
+pub(crate) fn is_zero_text(value: &str) -> bool {
+    let text = value.trim();
+    if text.len() > MAX_TEXT_LEN {
+        return false;
+    }
+    let (whole, fraction) = text
+        .split_once('.')
+        .map_or((text, None), |(whole, fraction)| (whole, Some(fraction)));
+    let whole = whole.as_bytes();
+    let all_zero = |digits: &[u8]| digits.iter().all(|&digit| digit == b'0');
+    let zero_whole = match whole.len() {
+        // YYYYMMDD or YYYYMMDDHHMMSS.
+        8 | 14 => all_zero(whole),
+        // YYYY-MM-DD, optionally followed by a separator and HH:MM:SS.
+        10 | 19 => {
+            let (date, time) = whole.split_at(10);
+            date[4] == b'-'
+                && date[7] == b'-'
+                && [&date[..4], &date[5..7], &date[8..]]
+                    .into_iter()
+                    .all(all_zero)
+                && (time.is_empty()
+                    || (matches!(time[0], b' ' | b'T')
+                        && time[3] == b':'
+                        && time[6] == b':'
+                        && [&time[1..3], &time[4..6], &time[7..]]
+                            .into_iter()
+                            .all(all_zero)))
+        }
+        _ => false,
+    };
+    // Inspect every digit before the normal parser rounds to the target scale.
+    zero_whole && fraction.is_none_or(|digits| !digits.is_empty() && all_zero(digits.as_bytes()))
+}
+
+pub(crate) fn is_zero_text_cell(value: &Cell) -> bool {
+    matches!(value, Cell::Text(text) if is_zero_text(text))
+}
+
+pub(crate) fn zero_assignment_error(kind: &str, value: &str) -> Error {
+    Error::new(
+        1366,
+        "HY000",
+        format!(
+            "truncated type {kind} value {} for column value, 1",
+            value.trim()
+        ),
+    )
+}
+
 pub(crate) fn parse(value: &str) -> Option<String> {
     let text = value.trim();
-    if text.len() > 64 || !text.is_ascii() {
+    if text.len() > MAX_TEXT_LEN || !text.is_ascii() {
         return None;
     }
     let (date, time) = text
@@ -63,12 +115,8 @@ pub(crate) fn parse(value: &str) -> Option<String> {
 pub(crate) fn assignment(value: Cell) -> Result<Cell> {
     match value {
         Cell::Text(value) | Cell::Date(value) => parse(&value).map(Cell::Date).ok_or_else(|| {
-            if value.trim() == "0000-00-00" {
-                Error::new(
-                    1366,
-                    "HY000",
-                    "truncated type date value 0000-00-00 for column value, 1",
-                )
+            if is_zero_text(&value) {
+                zero_assignment_error("date", &value)
             } else {
                 Error::new(
                     20203,
@@ -91,6 +139,7 @@ pub(crate) fn assignment(value: Cell) -> Result<Cell> {
 pub(crate) fn comparison(value: Cell) -> Result<Cell> {
     match value {
         Cell::Null | Cell::Date(_) => Ok(value),
+        Cell::Text(ref text) if is_zero_text(text) => Ok(Cell::Null),
         Cell::Int(value) => assignment(Cell::Text(value.to_string())),
         value @ Cell::Text(_) => assignment(value),
         _ => Err(Error::unsupported(
@@ -130,6 +179,47 @@ pub(crate) fn primary(value: &str) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_temporal_text_requires_complete_zero_components() {
+        for text in [
+            "0000-00-00",
+            "0000-00-00.0",
+            "0000-00-00 00:00:00.0",
+            " 0000-00-00 00:00:00.000 ",
+            "0000-00-00 00:00:00.0000000000000000",
+            "0000-00-00T00:00:00",
+            "00000000",
+            "00000000000000.000",
+        ] {
+            assert!(is_zero_text(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "0",
+            "0000-00",
+            "0000-00-00 00:00",
+            "0000-00-00 0:0:0",
+            "0000/00/00 00:00:00",
+            "0000-00-00   00:00:00",
+            "0000-00-00 00:00:00.",
+            "0000-00-00 00:00:00.0000001",
+            "0000-00-00 00:00:00.000.00",
+            "0000-00-00T00:00:00Z",
+            "0000-00-00 00:00:00+00:00",
+            "2024-02-29 00:00:00.000",
+        ] {
+            assert!(!is_zero_text(text), "{text:?}");
+        }
+        assert!(is_zero_text(&format!(
+            "0000-00-00 00:00:00.{}",
+            "0".repeat(44)
+        )));
+        assert!(!is_zero_text(&format!(
+            "0000-00-00 00:00:00.{}",
+            "0".repeat(45)
+        )));
+    }
 
     #[test]
     fn calendar_inputs_and_key_canonicalization() {

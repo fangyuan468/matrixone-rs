@@ -16,7 +16,7 @@ pub(crate) fn precision(value: Option<u64>) -> Result<usize> {
 
 pub(crate) fn parse(value: &str, scale: usize) -> Option<String> {
     let text = value.trim();
-    if text.len() > 64 || !text.is_ascii() || scale > 6 {
+    if text.len() > crate::date::MAX_TEXT_LEN || !text.is_ascii() || scale > 6 {
         return None;
     }
     let (whole, fraction) = text
@@ -104,6 +104,9 @@ pub(crate) fn assignment(value: Cell, scale: usize) -> Result<Cell> {
     match value {
         Cell::Text(value) | Cell::Date(value) | Cell::DateTime(value) => {
             parse(&value, scale).map(Cell::DateTime).ok_or_else(|| {
+                if crate::date::is_zero_text(&value) {
+                    return crate::date::zero_assignment_error("datetime", &value);
+                }
                 Error::new(
                     20301,
                     "HY000",
@@ -125,6 +128,7 @@ pub(crate) fn assignment(value: Cell, scale: usize) -> Result<Cell> {
 pub(crate) fn comparison(value: Cell, scale: usize) -> Result<Cell> {
     match value {
         Cell::Null | Cell::DateTime(_) => Ok(value),
+        value if crate::date::is_zero_text_cell(&value) => Ok(Cell::Null),
         value @ Cell::Text(_) => assignment(value, scale),
         _ => Err(Error::unsupported(
             "DATETIME comparison is not implemented for this type",

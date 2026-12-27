@@ -496,7 +496,10 @@ pub(super) enum BoundExpr {
         kind: Kind,
     },
     ScalarFallback(Box<ScalarFallbackExpr>),
-    PredicateInt(Box<BoundPredicate>),
+    PredicateValue {
+        predicate: Box<BoundPredicate>,
+        kind: Kind,
+    },
     MatchAgainst {
         table_name: String,
         table_schema: Schema,
@@ -615,7 +618,7 @@ impl BoundExpr {
             | Self::Substring { kind, .. }
             | Self::Case { kind, .. } => kind,
             Self::ScalarFallback(fb) => &fb.kind,
-            Self::PredicateInt(_) => &Kind::Int,
+            Self::PredicateValue { kind, .. } => kind,
             Self::MatchAgainst {
                 as_filter: true, ..
             } => &Kind::Int,
@@ -997,12 +1000,13 @@ impl BoundExpr {
                 if raw == Cell::Null || branch_expr.kind() == kind {
                     raw
                 } else {
+                    let utc = crate::time_zone::TimeZone::utc();
                     crate::conditional::coerce(
                         &Expr::Value(Value::Null),
                         raw,
                         branch_expr.kind(),
                         kind,
-                        &crate::time_zone::TimeZone::utc(),
+                        env.context.map_or(&utc, |context| context.time_zone),
                         crate::string_cast::convert,
                     )?
                 }
@@ -1030,9 +1034,9 @@ impl BoundExpr {
                 }
                 return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
             }
-            Self::PredicateInt(pred) => {
+            Self::PredicateValue { predicate, .. } => {
                 return Ok(
-                    match pred.row_with_env(chunk, physical, env, cancel, patterns)? {
+                    match predicate.row_with_env(chunk, physical, env, cancel, patterns)? {
                         Some(true) => Cell::Int(1),
                         Some(false) => Cell::Int(0),
                         None => Cell::Null,
@@ -1309,7 +1313,83 @@ fn align_float_compare(cell: &mut Cell, kind: &Kind, other: &Kind, literal: bool
     Ok(())
 }
 
+pub(super) fn calendar_text_comparison(text: &Kind, calendar: &Kind) -> bool {
+    text.is_text()
+        && matches!(
+            calendar,
+            Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_)
+        )
+}
+
+fn predicate_order(
+    mut left: Cell,
+    mut right: Cell,
+    left_expr: &BoundExpr,
+    right_expr: &BoundExpr,
+    env: &EvalEnv<'_>,
+) -> Result<Option<Ordering>> {
+    align_float_compare(
+        &mut left,
+        left_expr.kind(),
+        right_expr.kind(),
+        matches!(left_expr, BoundExpr::Const(_)),
+    )?;
+    align_float_compare(
+        &mut right,
+        right_expr.kind(),
+        left_expr.kind(),
+        matches!(right_expr, BoundExpr::Const(_)),
+    )?;
+    calendar_order(left, right, left_expr.kind(), right_expr.kind(), env)
+}
+
+fn calendar_order(
+    mut left: Cell,
+    mut right: Cell,
+    left_kind: &Kind,
+    right_kind: &Kind,
+    env: &EvalEnv<'_>,
+) -> Result<Option<Ordering>> {
+    let align = |cell: &mut Cell, kind: &Kind, other: &Kind| -> Result<()> {
+        if calendar_text_comparison(kind, other) && matches!(cell, Cell::Text(_)) {
+            let value = std::mem::replace(cell, Cell::Null);
+            *cell = match other {
+                Kind::Date => crate::date::comparison(value)?,
+                Kind::DateTime(scale) => crate::datetime::comparison(value, *scale)?,
+                Kind::Timestamp(scale) => {
+                    let utc = crate::time_zone::TimeZone::utc();
+                    let zone = env.context.map_or(&utc, |context| context.time_zone);
+                    crate::timestamp::comparison(value, *scale, zone)?
+                }
+                _ => unreachable!("calendar comparison target"),
+            };
+        }
+        Ok(())
+    };
+    align(&mut left, left_kind, right_kind)?;
+    align(&mut right, right_kind, left_kind)?;
+    if left == Cell::Null || right == Cell::Null {
+        return Ok(None);
+    }
+    crate::expr::compare(&left, &right).map(Some)
+}
+
 impl BoundPredicate {
+    pub(super) fn uses_calendar_text(&self) -> bool {
+        let mixed = |left: &BoundExpr, right: &BoundExpr| {
+            calendar_text_comparison(left.kind(), right.kind())
+                || calendar_text_comparison(right.kind(), left.kind())
+        };
+        match self {
+            Self::Compare { left, right, .. } => mixed(left, right),
+            Self::Between {
+                expr, low, high, ..
+            } => mixed(expr, low) || mixed(expr, high),
+            Self::InList { expr, list, .. } => list.iter().any(|item| mixed(expr, item)),
+            _ => false,
+        }
+    }
+
     pub(super) fn like(expr: Box<BoundExpr>, pattern: String, escape: char, negated: bool) -> Self {
         Self::Like {
             expr,
@@ -1374,46 +1454,13 @@ impl BoundPredicate {
         cancel: &AtomicBool,
         patterns: &crate::like::Patterns,
     ) -> Result<Option<bool>> {
-        let same_domain = |l: &Kind, r: &Kind| {
-            let numeric = |kind: &Kind| {
-                kind.is_integer() || matches!(kind, Kind::Decimal(..) | Kind::Float | Kind::Float32)
-            };
-            (*l == Kind::Date && *r == Kind::Date)
-                || (l.is_text() && r.is_text())
-                || (numeric(l) && numeric(r))
-        };
         match self {
             Self::Compare { left, op, right } => {
-                if !same_domain(left.kind(), right.kind()) {
-                    return Err(Error::unsupported("comparison outside fixed domain"));
-                }
-                let mut a = left.row_with_env(chunk, physical, env, cancel, patterns)?;
-                let mut b = right.row_with_env(chunk, physical, env, cancel, patterns)?;
-                align_float_compare(
-                    &mut a,
-                    left.kind(),
-                    right.kind(),
-                    matches!(left.as_ref(), BoundExpr::Const(_)),
-                )?;
-                align_float_compare(
-                    &mut b,
-                    right.kind(),
-                    left.kind(),
-                    matches!(right.as_ref(), BoundExpr::Const(_)),
-                )?;
-                if a == Cell::Null || b == Cell::Null {
-                    return Ok(None);
-                }
-                let order = crate::expr::compare(&a, &b)?;
-                Ok(Some(match op {
-                    BinaryOperator::Eq => order == Ordering::Equal,
-                    BinaryOperator::NotEq => order != Ordering::Equal,
-                    BinaryOperator::Lt => order == Ordering::Less,
-                    BinaryOperator::LtEq => order != Ordering::Greater,
-                    BinaryOperator::Gt => order == Ordering::Greater,
-                    BinaryOperator::GtEq => order != Ordering::Less,
-                    _ => return Err(Error::unsupported("comparison operator")),
-                }))
+                let a = left.row_with_env(chunk, physical, env, cancel, patterns)?;
+                let b = right.row_with_env(chunk, physical, env, cancel, patterns)?;
+                predicate_order(a, b, left, right, env)?
+                    .map(|order| crate::expr::comparison_matches(order, op))
+                    .transpose()
             }
             Self::IsNull { expr, negated } => {
                 let is_null =
@@ -1441,9 +1488,6 @@ impl BoundPredicate {
                 high,
                 negated,
             } => {
-                if !same_domain(expr.kind(), low.kind()) || !same_domain(expr.kind(), high.kind()) {
-                    return Err(Error::unsupported("comparison outside fixed domain"));
-                }
                 let mut v = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
                 let mut lo = low.row_with_env(chunk, physical, env, cancel, patterns)?;
                 let mut hi = high.row_with_env(chunk, physical, env, cancel, patterns)?;
@@ -1465,16 +1509,9 @@ impl BoundPredicate {
                     low.kind(),
                     matches!(expr.as_ref(), BoundExpr::Const(_)),
                 )?;
-                let ge = if v == Cell::Null || lo == Cell::Null {
-                    None
-                } else {
-                    Some(crate::expr::compare(&v, &lo)? != Ordering::Less)
-                };
-                let le = if v == Cell::Null || hi == Cell::Null {
-                    None
-                } else {
-                    Some(crate::expr::compare(&v, &hi)? != Ordering::Greater)
-                };
+                let ge = calendar_order(v.clone(), lo, expr.kind(), low.kind(), env)?
+                    .map(Ordering::is_ge);
+                let le = calendar_order(v, hi, expr.kind(), high.kind(), env)?.map(Ordering::is_le);
                 let inside = match (ge, le) {
                     (Some(false), _) | (_, Some(false)) => Some(false),
                     (Some(true), Some(true)) => Some(true),
@@ -1496,10 +1533,13 @@ impl BoundPredicate {
                     return Ok(Some(*negated));
                 }
                 let v = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
-                if v == Cell::Null {
+                if v == Cell::Null && !self.uses_calendar_text() {
                     return Ok(None);
                 }
                 if let Some(set) = const_atoms {
+                    if v == Cell::Null {
+                        return Ok(None);
+                    }
                     let matched = set.contains(&canonical_atom(&v)?);
                     return Ok(if matched {
                         Some(!negated)
@@ -1511,26 +1551,11 @@ impl BoundPredicate {
                 }
                 let mut saw_null = *has_null_const;
                 for item in list {
-                    let mut item_val = item.row_with_env(chunk, physical, env, cancel, patterns)?;
-                    if item_val == Cell::Null {
-                        saw_null = true;
-                        continue;
-                    }
-                    let mut probe = v.clone();
-                    align_float_compare(
-                        &mut probe,
-                        expr.kind(),
-                        item.kind(),
-                        matches!(expr.as_ref(), BoundExpr::Const(_)),
-                    )?;
-                    align_float_compare(
-                        &mut item_val,
-                        item.kind(),
-                        expr.kind(),
-                        matches!(item, BoundExpr::Const(_)),
-                    )?;
-                    if crate::expr::compare(&probe, &item_val)? == Ordering::Equal {
-                        return Ok(Some(!negated));
+                    let item_val = item.row_with_env(chunk, physical, env, cancel, patterns)?;
+                    match predicate_order(v.clone(), item_val, expr, item, env)? {
+                        Some(Ordering::Equal) => return Ok(Some(!negated)),
+                        None => saw_null = true,
+                        _ => {}
                     }
                 }
                 Ok(if saw_null { None } else { Some(*negated) })

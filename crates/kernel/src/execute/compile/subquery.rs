@@ -2264,7 +2264,9 @@ pub(super) fn remap_expr_subquery_indices(expr: &mut BoundExpr, offset: usize) {
                 }
             }
         }
-        BoundExpr::PredicateInt(pred) => {
+        BoundExpr::PredicateValue {
+            predicate: pred, ..
+        } => {
             remap_pred_subquery_indices(pred, offset);
         }
         BoundExpr::Slot { .. } | BoundExpr::Const(_) | BoundExpr::MatchAgainst { .. } => {}

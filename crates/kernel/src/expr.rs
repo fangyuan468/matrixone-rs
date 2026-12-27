@@ -2585,14 +2585,17 @@ fn eval_uncached(
             } else if matches!(data_type, DataType::Bool | DataType::Boolean) {
                 crate::boolean::comparison(recurse(expr)?)
             } else if let DataType::Timestamp(scale, TimezoneInfo::None) = data_type {
-                crate::timestamp::cast(
-                    recurse(expr)?,
-                    crate::datetime::precision(*scale)?,
-                    context.time_zone,
-                )
+                let scale = crate::datetime::precision(*scale)?;
+                let value = recurse(expr)?;
+                if crate::date::is_zero_text_cell(&value) {
+                    Ok(Cell::Null)
+                } else {
+                    crate::timestamp::cast(value, scale, context.time_zone)
+                }
             } else if let DataType::Datetime(scale) = data_type {
                 let scale = crate::datetime::precision(*scale)?;
                 match recurse(expr)? {
+                    value if crate::date::is_zero_text_cell(&value) => Ok(Cell::Null),
                     Cell::Timestamp(value) => crate::datetime::cast(
                         Cell::Text(crate::timestamp::display(&value, context.time_zone)?),
                         scale,
