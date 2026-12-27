@@ -18,7 +18,7 @@
 - [E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)已通过独立验收。原版 MOI 可以创建空知识库、导入语义规则，重启后能回读知识库、规则及工作流。主仓同级 `matrixone-rs-evidence/e14-json-distinct-review/acceptance.md` 保留三入口、固定原例和实操对照。
 - [E-14.9 工作流汇总的全零时间比较](compatibility.md#e14-zero-time)已通过独立验收。原版 MOI 提交作业后，工作流列表和详情可读，重启后核对了同一作业、活跃数及更新时间。主仓同级 `matrixone-rs-evidence/e14-zero-time-review/acceptance.md` 保留两版复验。
 - [E-14.10 单目标条件写入](compatibility.md#e14-write-exists)已通过独立验收。原版 MOI 的 JQ 作业从就绪推进到完成，重启后作业结果接口和编辑器作业抽屉均能读回同一输出。主仓同级 `matrixone-rs-evidence/e14-write-exists-review/acceptance.md` 保留复验材料。
-- **下一项 E-14.11 核对管理员重选当前主角色。** [MOI 权限探测](compatibility.md#e14-moi)因此关闭行列权限。先验证系统和租户管理员的有效身份，再核对普通用户、副角色、撤权与跨租户拒绝，保留三种入口的行列过滤。复验原版应用的权限探测和角色管理页。见主仓同级 `matrixone-rs-evidence/e14-moi/role-selection/acceptance.md` 与同目录的 `application.md`。
+- **E-14.11 管理员重选当前主角色为[候选](compatibility.md#e14-admin-role)。** 系统与租户初始管理员的原版应用能力探测及三入口角色和查询专项自测通过。独立复验在另一个隔离空库运行原版 MOI，核对角色管理页的行列权限和实际授权行为。修前证据见主仓同级 `matrixone-rs-evidence/e14-moi/role-selection/acceptance.md` 与同目录的 `application.md`。
 - 继续核查目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源、重复键 SQLSTATE、缺表诊断和日期时间剩余差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 

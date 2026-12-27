@@ -57,18 +57,29 @@ pub(super) fn execute(
             "SET ROLE options, transactions and prepare are not implemented",
         ));
     }
-    let identity = session
-        .principal
-        .as_ref()
-        .ok_or_else(|| Error::unsupported("SET ROLE for administrators is not implemented"))?;
     let tx = session.engine.db.begin_read().map_err(storage)?;
     let view = View::Read(&tx, session.tenant, None);
     view.check_tenant()?;
-    let (selected, secondary_roles) = if primary {
-        let name = match tokens.as_slice() {
-            [_, _, role] => super::role_sql::role_name(Some(role))?,
+    let primary_name = if primary {
+        match tokens.as_slice() {
+            [_, _, role] => Some(super::role_sql::role_name(Some(role))?),
             _ => return Err(Error::unsupported("SET ROLE syntax is not implemented")),
-        };
+        }
+    } else {
+        None
+    };
+    let Some(identity) = session.principal.as_ref() else {
+        let name = primary_name.as_deref().ok_or_else(|| {
+            Error::unsupported("SET SECONDARY ROLE for administrators is not implemented")
+        })?;
+        if session.tenant != 0 && !session.registered_admin {
+            return Err(roles::denied());
+        }
+        roles::reselect_admin(&tx, session.tenant, name)?;
+        session.secondary_roles = false;
+        return Ok(Some(Reply::default()));
+    };
+    let (selected, secondary_roles) = if let Some(name) = primary_name {
         (
             Some(roles::select(&view, identity, &name, &session.cancel)?),
             false,

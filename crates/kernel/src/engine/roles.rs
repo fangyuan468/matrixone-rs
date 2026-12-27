@@ -2623,6 +2623,55 @@ pub(super) fn check(
     Ok(())
 }
 
+fn role_id(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenant: u64,
+    name: &str,
+) -> Result<u64> {
+    let key = tenant_key(tenant, name);
+    let value = table
+        .get(key.as_str())
+        .map_err(storage)?
+        .ok_or_else(denied)?;
+    Ok(decode::<Role>(value.value())?.id)
+}
+
+// The caller has verified that this is a trusted admin session in a live
+// tenant. A different role would require replacing the admin authorization.
+pub(super) fn reselect_admin(tx: &ReadTransaction, tenant: u64, name: &str) -> Result<()> {
+    if tenant != 0
+        && !account_admin_exists(&tx.open_table(accounts::ADMINS).map_err(storage)?, tenant)?
+    {
+        return Err(denied());
+    }
+    let current = if tenant == 0 {
+        "moadmin"
+    } else {
+        "accountadmin"
+    };
+    if name == current {
+        return Ok(());
+    }
+    if name != "public" {
+        if tenant == 0 || !valid_name(name) {
+            return Err(denied());
+        }
+        let role = role_id(&tx.open_table(ROLES).map_err(storage)?, tenant, name)?;
+        let membership = membership_key(tenant, ACCOUNT_ADMIN_MEMBERSHIP_ID, role);
+        let memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
+        if !memberships
+            .get(membership.as_str())
+            .map_err(storage)?
+            .is_some_and(|value| value.value())
+        {
+            return Err(denied());
+        }
+    }
+    Err(Error::unsupported(
+        "switching away from the administrator role is not implemented",
+    ))
+}
+
 pub(super) fn select(
     view: &View<'_>,
     identity: &UserSessionIdentity,
@@ -2635,25 +2684,13 @@ pub(super) fn select(
     let role_id = if role_name == "public" {
         PUBLIC_ROLE_ID
     } else {
-        fn find(
-            table: &impl ReadableTable<&'static str, &'static [u8]>,
-            tenant: u64,
-            name: &str,
-        ) -> Result<u64> {
-            let key = tenant_key(tenant, name);
-            let value = table
-                .get(key.as_str())
-                .map_err(storage)?
-                .ok_or_else(denied)?;
-            Ok(decode::<Role>(value.value())?.id)
-        }
         match view {
-            View::Read(tx, _, _) => find(
+            View::Read(tx, _, _) => role_id(
                 &tx.open_table(ROLES).map_err(storage)?,
                 identity.tenant,
                 role_name,
             )?,
-            View::Write(tx, _, _) => find(
+            View::Write(tx, _, _) => role_id(
                 &tx.open_table(ROLES).map_err(storage)?,
                 identity.tenant,
                 role_name,

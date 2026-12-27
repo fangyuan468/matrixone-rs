@@ -78,7 +78,7 @@
 | [crates/kernel/src/engine/role_rename.rs](../crates/kernel/src/engine/role_rename.rs) | 238 |
 | [crates/kernel/src/engine/role_rules.rs](../crates/kernel/src/engine/role_rules.rs) | 688 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 1259 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 3212 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 3249 |
 | [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 2395 |
 | [crates/kernel/src/engine/row_locks.rs](../crates/kernel/src/engine/row_locks.rs) | 2291 |
 | [crates/kernel/src/engine/select_lock.rs](../crates/kernel/src/engine/select_lock.rs) | 225 |
@@ -87,7 +87,7 @@
 | [crates/kernel/src/engine/service_initialization_tests.rs](../crates/kernel/src/engine/service_initialization_tests.rs) | 1121 |
 | [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2303 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 408 |
-| [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 97 |
+| [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 108 |
 | [crates/kernel/src/engine/session_transaction.rs](../crates/kernel/src/engine/session_transaction.rs) | 795 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 1111 |
 | [crates/kernel/src/engine/session_view.rs](../crates/kernel/src/engine/session_view.rs) | 232 |
@@ -504,6 +504,8 @@
 | [internal/gateway/semi_anti_test.go](../internal/gateway/semi_anti_test.go) | 48 |
 | [internal/gateway/server.go](../internal/gateway/server.go) | 603 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 803 |
+| [internal/gateway/session_role_rules_test.go](../internal/gateway/session_role_rules_test.go) | 151 |
+| [internal/gateway/session_role_selection_test.go](../internal/gateway/session_role_selection_test.go) | 124 |
 | [internal/gateway/show_index_test.go](../internal/gateway/show_index_test.go) | 90 |
 | [internal/gateway/sleep_test.go](../internal/gateway/sleep_test.go) | 94 |
 | [internal/gateway/split_count_test.go](../internal/gateway/split_count_test.go) | 57 |
@@ -621,6 +623,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 614 个代码文件，356113 行。
+合计 616 个代码文件，356436 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
