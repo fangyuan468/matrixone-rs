@@ -4,7 +4,7 @@
 
 ## 阶段接续
 
-2026-12-27　E-14.9 的开发基点为本地 main 的 `c49a782a`，独立验收通过的提交为 `ab023acb`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
+2026-12-27　E-14.10 的开发基点为本地 main 的 `7b4630bb`，独立验收通过的提交为 `18362e20`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
@@ -17,8 +17,9 @@
 - [E-14.7 租户显式事务建表的自增起点](compatibility.md#e14-tenant-start)已通过独立验收。原版 MOI 已能创建工作区、保存工作流并在重启后回读。主仓同级 `matrixone-rs-evidence/e14-tenant-start-review/acceptance.md` 保留复验材料。
 - [E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)已通过独立验收。原版 MOI 可以创建空知识库、导入语义规则，重启后能回读知识库、规则及工作流。主仓同级 `matrixone-rs-evidence/e14-json-distinct-review/acceptance.md` 保留三入口、固定原例和实操对照。
 - [E-14.9 工作流汇总的全零时间比较](compatibility.md#e14-zero-time)已通过独立验收。原版 MOI 提交作业后，工作流列表和详情可读，重启后核对了同一作业、活跃数及更新时间。主仓同级 `matrixone-rs-evidence/e14-zero-time-review/acceptance.md` 保留两版复验。
-- [E-14.10 单目标 UPDATE 与 DELETE 的 EXISTS 条件](compatibility.md#e14-write-exists)进入候选验证。修前用户作业停在就绪，原 DAO 13 项中有 11 项报子查询未实现。候选由主 Agent 独立复验条件写入，再核对同一实际作业进入终态、输出与重启回读。修前业务证据见主仓同级 `matrixone-rs-evidence/e14-moi/write-exists/acceptance.md`。
-- 继续核查管理员角色探测及行列权限、目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源、重复键 SQLSTATE 和日期时间剩余差距。
+- [E-14.10 单目标条件写入](compatibility.md#e14-write-exists)已通过独立验收。原版 MOI 的 JQ 作业从就绪推进到完成，重启后作业结果接口和编辑器作业抽屉均能读回同一输出。主仓同级 `matrixone-rs-evidence/e14-write-exists-review/acceptance.md` 保留复验材料。
+- **下一项 E-14.11 核对管理员重选当前主角色。** [MOI 权限探测](compatibility.md#e14-moi)因此关闭行列权限。先验证系统和租户管理员的有效身份，再核对普通用户、副角色、撤权与跨租户拒绝，保留三种入口的行列过滤。复验原版应用的权限探测和角色管理页。见主仓同级 `matrixone-rs-evidence/e14-moi/role-selection/acceptance.md` 与同目录的 `application.md`。
+- 继续核查目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源、重复键 SQLSTATE、缺表诊断和日期时间剩余差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
 本机归档线索从主工作树根目录定位 `../matrixone-rs-evidence/pre-c083-361e3ec4/`。D-13a 查 `d13a.bundle` 和 `codex/d13a/target/d13a/README.md`。E-15a 查 `e-15a/docs/benchmarks/e15a-single-node.md` 和 `e-15a/target/e15/`。MO 混合三轮失败，该项未验证且无对标倍数。
