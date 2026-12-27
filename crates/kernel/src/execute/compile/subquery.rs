@@ -19,7 +19,7 @@ use super::{
     },
     join::{assemble_join_pipeline, build_leaf_node, classify_inner_predicates, plan_join_order},
     select::{
-        BoundClauses, CompiledSelectPlan, ParsedSource, compile_select_input,
+        BoundClauses, CompiledSelectPlan, JoinTree, ParsedSource, compile_select_input,
         compile_select_with_state, expand_select_wildcards, parse_select_inputs,
     },
 };
@@ -36,7 +36,7 @@ use crate::{
             SubqueryPlan, same_hash_domain,
         },
     },
-    storage::View,
+    storage::{SystemTable, View},
     types::{Kind, Result},
 };
 
@@ -1112,6 +1112,113 @@ fn safe_candidate_source(source: &ParsedSource) -> bool {
     }
 }
 
+fn total_local_join_predicate(
+    predicate: &Expr,
+    columns: &[(usize, usize, Kind)],
+    tenant: u64,
+) -> bool {
+    let operand_kind = |expr: &Expr| {
+        let expr = crate::bind::unparenthesized(expr);
+        match expr {
+            Expr::Value(Value::Null) => Some(None),
+            Expr::Value(Value::SingleQuotedString(_)) => Some(Some(Kind::Text)),
+            Expr::Value(Value::Number(value, false)) if value.parse::<i64>().is_ok() => {
+                Some(Some(Kind::Int))
+            }
+            _ if u32::try_from(tenant).is_ok()
+                && simple_function_args(expr).is_some_and(|(function, args)| {
+                    function.name.0.len() == 1
+                        && function.name.0[0].value.eq_ignore_ascii_case("current_account_id")
+                        && args.is_empty()
+                        && matches!(function.args, FunctionArguments::List(ref list) if list.duplicate_treatment.is_none())
+                }) =>
+            {
+                Some(Some(Kind::Uint32))
+            }
+            _ => slot_index(expr).map(|slot| Some(columns[slot].2.clone())),
+        }
+    };
+    let comparable = |left, right| match (operand_kind(left), operand_kind(right)) {
+        (Some(Some(left)), Some(Some(right))) => {
+            (left.is_integer() && right.is_integer()) || (left.is_text() && right.is_text())
+        }
+        (Some(None), Some(_)) | (Some(_), Some(None)) => true,
+        _ => false,
+    };
+    match crate::bind::unparenthesized(predicate) {
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq,
+            right,
+        } => comparable(left, right),
+        Expr::InList { expr, list, .. } => {
+            !list.is_empty() && list.iter().all(|item| comparable(expr, item))
+        }
+        Expr::IsNull(expr) | Expr::IsNotNull(expr) => operand_kind(expr).is_some(),
+        Expr::Value(Value::Boolean(_) | Value::Null) => true,
+        _ => false,
+    }
+}
+
+fn bind_candidate_join_conditions(
+    tree: &JoinTree,
+    on: &[Vec<Expr>],
+    inputs: &[ParsedSource],
+    ranges: &[std::ops::Range<usize>],
+    columns: &[(usize, usize, Kind)],
+    tenant: u64,
+    slots: &mut BTreeSet<usize>,
+) -> bool {
+    let JoinTree::Join {
+        node_id,
+        left,
+        right,
+        left_start,
+        right_start,
+        right_end,
+        ..
+    } = tree
+    else {
+        return true;
+    };
+    let span = *left_start..*right_end;
+    let mut has_key = false;
+    for expr in &on[*node_id] {
+        let mut bound = expr.clone();
+        if !bind_correlated_expr(
+            &mut bound,
+            &inputs[span.clone()],
+            &ranges[span.clone()],
+            &[],
+            &[],
+            &mut false,
+        ) || !total_local_join_predicate(&bound, columns, tenant)
+            || !collect_slots(&bound, slots)
+        {
+            return false;
+        }
+        if let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = &bound
+            && let (Some(left), Some(right)) = (slot_index(left), slot_index(right))
+        {
+            has_key |= (columns[left].0 < *right_start) != (columns[right].0 < *right_start);
+        }
+    }
+    has_key
+        && [left, right].into_iter().all(|child| {
+            bind_candidate_join_conditions(child, on, inputs, ranges, columns, tenant, slots)
+        })
+}
+
 const CANDIDATE_ALIAS: &str = "__mors_candidates";
 
 fn resolve_candidate_order(query: &mut Query) -> Result<()> {
@@ -1661,16 +1768,22 @@ fn dependent_correlation(
     else {
         return Ok(None);
     };
-    if parsed
-        .inputs
-        .iter()
-        .any(|source| !safe_candidate_source(source))
-        || crate::series::is_apply(query)
-        || !parsed.merged_using_exprs.is_empty()
-    {
+    if crate::series::is_apply(query) || !parsed.merged_using_exprs.is_empty() {
         return Ok(None);
     }
     let inner = &parsed.inputs;
+    let mut catalogs = Vec::new();
+    for (index, source) in inner.iter().enumerate() {
+        if source.is_virtual_system
+            && let Some(table) = &source.base_table
+            && let Some(catalog) = scope.view.virtual_system_table(table)?
+            && catalog.snapshot_metadata()
+        {
+            catalogs.push((index, catalog));
+        } else if !safe_candidate_source(source) {
+            return Ok(None);
+        }
+    }
     let (inner_ranges, inner_info) = compute_ranges_and_info(inner);
     let has_cross_join = parsed
         .node_on_exprs
@@ -1678,19 +1791,41 @@ fn dependent_correlation(
         .filter(|on| !on.is_empty())
         .count()
         != inner.len().saturating_sub(1);
-    if (has_cross_join && parsed.has_outer_join)
-        || parsed.node_on_exprs.iter().flatten().any(|on| {
-            let Expr::BinaryOp {
-                left,
-                op: BinaryOperator::Eq,
-                right,
-            } = crate::bind::unparenthesized(on)
-            else {
-                return true;
-            };
-            crate::bind::columns::column_reference(left).is_none()
-                || crate::bind::columns::column_reference(right).is_none()
-        })
+    let has_additional_on = parsed.node_on_exprs.iter().flatten().any(|on| {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = crate::bind::unparenthesized(on)
+        else {
+            return true;
+        };
+        crate::bind::columns::column_reference(left).is_none()
+            || crate::bind::columns::column_reference(right).is_none()
+    });
+    if has_cross_join && parsed.has_outer_join {
+        return Ok(None);
+    }
+    let mut on_slots = BTreeSet::new();
+    if (has_additional_on || !catalogs.is_empty())
+        && (parsed.has_outer_join
+            || has_cross_join
+            || inner.len() < 2
+            || !matches!(mode, SubqueryMode::Scalar | SubqueryMode::Exists { .. })
+            || outer.iter().any(|source| source.scope_depth != 0)
+            || crate::bind::has_subquery(query)
+            || scope.context.tenant != scope.view.tenant()
+            || !parsed.join_tree.as_ref().is_some_and(|tree| {
+                bind_candidate_join_conditions(
+                    tree,
+                    &parsed.node_on_exprs,
+                    inner,
+                    &inner_ranges,
+                    &inner_info,
+                    scope.context.tenant,
+                    &mut on_slots,
+                )
+            }))
     {
         return Ok(None);
     }
@@ -2003,6 +2138,16 @@ fn dependent_correlation(
         ..
     } = rewrite;
     if outer_slots.is_empty() {
+        return Ok(None);
+    }
+    if inner_slots.iter().chain(&on_slots).any(|&slot| {
+        let (source, column, _) = inner_info[slot];
+        catalogs
+            .iter()
+            .any(|&(index, catalog): &(usize, SystemTable)| {
+                index == source && !catalog.snapshot_metadata_column(column)
+            })
+    }) {
         return Ok(None);
     }
 

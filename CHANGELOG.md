@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-27 — E-14.12 相关内连接与目录读取候选
+
+- 相关标量与 EXISTS 的多表内连接可在候选列批中执行本地常量比较、账户标识比较和 IN 列表等经过验证的过滤。受控目录投影沿用当前授权与事务读视图。[ADR 0217](docs/adr/0217-correlated-inner-join-candidates.md)
+- 两份合成探针的 636 项在普通查询、SQL PREPARE 和二进制预处理下均逐字匹配固定 MO。条件 UPDATE、DELETE、INSERT SELECT 与普通 CTAS 在隔离合成库验证回读和回滚。原版 MOI 角色页加载表和视图仍待独立复验。[候选范围](docs/compatibility.md#e14-correlated-join)
+- 五份固定原例保留 1,102 项匹配、41 项差异和 37 项忽略，1,347 个命令的请求与回包保持一致。
+
 ### 2026-12-27 — E-14.11 单机初始管理员主角色重选
 
 - 系统与租户初始管理员可用普通 SET ROLE 重选自己的主角色。其他内建角色、未授权角色及不存在角色仍拒绝。管理会话降为 public 或其他已授权角色、副角色切换、事务内及预处理 SET ROLE 暂不支持。[ADR 0216](docs/adr/0216-admin-role-reselection.md)

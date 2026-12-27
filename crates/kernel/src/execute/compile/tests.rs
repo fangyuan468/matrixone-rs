@@ -2953,3 +2953,185 @@ fn write_exists_uses_physical_probes_and_releases_resources() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn correlated_inner_join_catalog_candidates_build_once_and_release() {
+    use crate::batch::lease::Budget;
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::route::{TEST_CANDIDATE_READ_HOOK, TEST_PARENT_BUDGET};
+    use std::sync::atomic::Ordering;
+
+    let path = std::env::temp_dir().join(format!("mors-catalog-candidates-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE other",
+        "CREATE TABLE default.same_name(id INT)",
+        "CREATE VIEW other.same_name AS SELECT id FROM default.same_name",
+        "CREATE TABLE databases(id INT, db VARCHAR(32), config INT, source VARCHAR(16))",
+        "INSERT INTO databases VALUES(1,'default',0,'local'),(2,'other',0,'local'),(3,'other',NULL,'local')",
+        "CREATE TABLE requests(id INT PRIMARY KEY, db INT, relation_name VARCHAR(32))",
+        "INSERT INTO requests VALUES(1,1,'same_name'),(2,2,'same_name'),(3,2,'same_name'),(4,2,NULL),(5,3,'same_name')",
+        "CREATE TABLE repeats(id INT PRIMARY KEY, db INT, relation_name VARCHAR(32))",
+        "INSERT INTO repeats SELECT result,2,'same_name' FROM generate_series(1,256)",
+        "CREATE TABLE physical_tables AS SELECT table_schema,table_name,table_type FROM information_schema.tables",
+        "CREATE TABLE physical_databases AS SELECT datname,account_id FROM mo_catalog.mo_database",
+    ] {
+        exec(&mut session, statement);
+    }
+
+    let rhs = "FROM databases d JOIN mo_catalog.mo_database m ON m.datname=d.db         AND m.account_id=current_account_id() AND d.config=0 AND d.source='local'         AND d.db NOT IN ('unused','hidden')         JOIN information_schema.tables x ON x.table_schema=m.datname         WHERE x.table_name=r.relation_name AND d.id=r.db";
+    let scalar =
+        format!("SELECT r.id,(SELECT x.table_type {rhs}) AS kind FROM requests r ORDER BY r.id");
+    let exists = format!("SELECT r.id FROM requests r WHERE EXISTS(SELECT 1 {rhs}) ORDER BY r.id");
+    let local_join = rhs.split_once(" WHERE ").unwrap().0;
+    let count = exec(&mut session, &format!("SELECT COUNT(*) {local_join}"));
+    let Cell::Int(candidate_rows) = count.rows[0][0] else {
+        panic!("candidate count: {:?}", count.rows);
+    };
+    let candidate_rows = usize::try_from(candidate_rows).unwrap();
+    assert!(candidate_rows >= 2);
+    let budget = Budget::new(16 * 1024 * 1024);
+    let previous = TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    assert_prepared_parity(&mut session, &scalar);
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Text("BASE TABLE".into())],
+        vec![Cell::Int(2), Cell::Text("VIEW".into())],
+        vec![Cell::Int(3), Cell::Text("VIEW".into())],
+        vec![Cell::Int(4), Cell::Null],
+        vec![Cell::Int(5), Cell::Null],
+    ];
+    for source in [&scalar, &exists] {
+        let ordinary = source
+            .replace("mo_catalog.mo_database", "physical_databases")
+            .replace("information_schema.tables", "physical_tables");
+        let control = exec(&mut session, &ordinary);
+        reset_stats();
+        let actual = exec(&mut session, source);
+        assert_eq!(actual.rows, control.rows, "{source}");
+        assert_eq!(
+            serde_json::to_value(actual.columns).unwrap(),
+            serde_json::to_value(control.columns).unwrap()
+        );
+        assert_eq!(
+            actual.rows,
+            if source == &scalar {
+                expected.clone()
+            } else {
+                (1..=3).map(|i| vec![Cell::Int(i)]).collect()
+            }
+        );
+        let stats = snapshot_stats();
+        eprintln!("{source}: {stats:?}");
+        assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+        assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
+        assert_eq!(stats.subquery_build_rows, candidate_rows, "{stats:?}");
+        assert_eq!(stats.physical_selects, 1, "{stats:?}");
+        assert_eq!(budget.used(), 0);
+    }
+    reset_stats();
+    let repeated = scalar.replace("FROM requests r", "FROM repeats r");
+    assert_eq!(exec(&mut session, &repeated).rows.len(), 256);
+    let stats = snapshot_stats();
+    eprintln!("256 outer rows: {stats:?}");
+    assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
+    assert_eq!(stats.subquery_build_rows, candidate_rows, "{stats:?}");
+    assert_eq!(stats.subquery_probes, 256, "{stats:?}");
+
+    // NULL in a negated list rejects even records whose names differ from the
+    // other list element. An empty outer scan never needs to build candidates.
+    let null_list = scalar.replace("'unused','hidden'", "'unused',NULL");
+    assert!(
+        exec(&mut session, &null_list)
+            .rows
+            .iter()
+            .all(|row| row[1] == Cell::Null)
+    );
+    reset_stats();
+    let empty = scalar.replace("ORDER BY r.id", "WHERE r.id=0 ORDER BY r.id");
+    assert!(exec(&mut session, &empty).rows.is_empty());
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+
+    let cancel = session.cancel.clone();
+    TEST_CANDIDATE_READ_HOOK.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            cancel.store(true, Ordering::Release)
+        })));
+    });
+    reset_stats();
+    let cancelled = session.execute(&scalar, &[], false);
+    TEST_CANDIDATE_READ_HOOK.with(|hook| hook.replace(None));
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(cancelled.unwrap_err().code, 1317);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 1);
+    assert_eq!(budget.used(), 0);
+
+    let tight = Budget::new(1);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
+    assert_eq!(session.execute(&exists, &[], false).unwrap_err().code, 1037);
+    assert_eq!(tight.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+
+    // Exhaust the remaining allowance after a candidate batch has reserved its
+    // memory. Failure while consuming it must release all query reservations.
+    let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let reservation = held.clone();
+    let hook_budget = budget.clone();
+    TEST_CANDIDATE_READ_HOOK.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            if reservation.borrow().is_none() {
+                reservation.replace(Some(hook_budget.reserve(hook_budget.remaining()).unwrap()));
+            }
+        })));
+    });
+    reset_stats();
+    let exhausted = session.execute(&scalar, &[], false);
+    TEST_CANDIDATE_READ_HOOK.with(|hook| hook.replace(None));
+    drop(
+        held.take()
+            .expect("candidate batch acquired its reservation"),
+    );
+    assert_eq!(exhausted.unwrap_err().code, 1037);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 1);
+    assert_eq!(budget.used(), 0);
+
+    exec(
+        &mut session,
+        "INSERT INTO databases VALUES(2,'other',0,'local')",
+    );
+    let duplicate = session.execute(&scalar, &[], false).unwrap_err();
+    assert_eq!((duplicate.code, duplicate.state), (20101, "HY000"));
+    assert!(
+        duplicate
+            .message
+            .contains("scalar subquery returns more than 1 row")
+    );
+    assert_eq!(budget.used(), 0);
+    assert_eq!(exec(&mut session, &exists).rows.len(), 3);
+
+    for rejected in [
+        scalar.replace("d.config=0", "CAST(d.source AS SIGNED)=0"),
+        scalar.replace("d.config=0", "rand()<0.5"),
+        scalar.replace(" JOIN mo_catalog", " LEFT JOIN mo_catalog"),
+        scalar.replace("x.table_type", "x.auto_increment"),
+        scalar.replace(
+            "mo_catalog.mo_database m",
+            "(SELECT datname, account_id FROM mo_catalog.mo_database LIMIT 5) m",
+        ),
+        format!(
+            "SELECT r.id,(SELECT x.table_type {rhs} ORDER BY (SELECT r.id) LIMIT 1) FROM requests r"
+        ),
+        format!("SELECT r.id FROM requests r WHERE r.relation_name IN (SELECT x.table_name {rhs})"),
+    ] {
+        assert_eq!(
+            session.execute(&rejected, &[], false).unwrap_err().code,
+            1235,
+            "{rejected}"
+        );
+    }
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(previous));
+
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}

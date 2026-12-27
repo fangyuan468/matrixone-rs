@@ -1668,3 +1668,97 @@ fn relation_statistics_use_the_current_tenant_transaction_and_empty_tables() {
             .all(|row| matches!(&row[5], Cell::Text(ddl) if ddl.starts_with("CREATE TABLE")))
     );
 }
+
+#[test]
+fn correlated_catalog_join_follows_statement_read_view() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.session();
+    for statement in [
+        "CREATE DATABASE fresh",
+        "CREATE TABLE default.sources(db VARCHAR(32), enabled INT)",
+        "INSERT INTO default.sources VALUES('fresh',1)",
+        "CREATE TABLE default.requested(id INT PRIMARY KEY, relation_name VARCHAR(32))",
+        "INSERT INTO default.requested VALUES(1,'rc_later'),(2,'rr_later')",
+    ] {
+        sql(&mut writer, statement);
+    }
+
+    let filter = "EXISTS(SELECT 1 FROM default.sources s JOIN information_schema.tables t         ON t.table_schema=s.db AND s.enabled=1 WHERE t.table_name=r.relation_name)";
+    for (isolation, table, during, committed) in [
+        (
+            "READ-COMMITTED",
+            "rc_later",
+            vec![vec![Cell::Int(1)]],
+            vec![vec![Cell::Int(1)]],
+        ),
+        (
+            "REPEATABLE-READ",
+            "rr_later",
+            vec![vec![Cell::Int(1)]],
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
+        ),
+    ] {
+        let mut reader = fixture.session();
+        sql(
+            &mut reader,
+            &format!("SET SESSION transaction_isolation='{isolation}'"),
+        );
+        sql(&mut reader, "START TRANSACTION READ ONLY");
+        let query = format!("SELECT r.id FROM default.requested r WHERE {filter} ORDER BY r.id");
+        assert_eq!(
+            sql(&mut reader, &query).rows.len(),
+            usize::from(table == "rr_later")
+        );
+        sql(&mut writer, &format!("CREATE TABLE fresh.{table}(id INT)"));
+        assert_eq!(sql(&mut reader, &query).rows, during);
+        sql(&mut reader, "COMMIT");
+        assert_eq!(sql(&mut reader, &query).rows, committed);
+    }
+
+    sql(
+        &mut writer,
+        "CREATE TABLE default.copied(id INT PRIMARY KEY)",
+    );
+    sql(&mut writer, "BEGIN");
+    let target =
+        format!("INSERT INTO default.copied SELECT r.id FROM default.requested r WHERE {filter}");
+    assert_eq!(sql(&mut writer, &target).affected, 2);
+    assert_eq!(
+        sql(&mut writer, "SELECT id FROM default.copied ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert!(
+        sql(&mut writer, "SELECT id FROM default.copied")
+            .rows
+            .is_empty()
+    );
+    sql(&mut writer, "BEGIN");
+    let update =
+        format!("UPDATE default.requested r SET relation_name='removed' WHERE r.id=1 AND {filter}");
+    assert_eq!(sql(&mut writer, &update).affected, 1);
+    let delete = format!("DELETE FROM default.requested AS r WHERE {filter}");
+    assert_eq!(sql(&mut writer, &delete).affected, 1);
+    assert_eq!(
+        sql(&mut writer, "SELECT relation_name FROM default.requested").rows,
+        vec![vec![Cell::Text("removed".into())]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        sql(
+            &mut writer,
+            &format!("SELECT r.id FROM default.requested r WHERE {filter} ORDER BY r.id")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut writer, "INSERT INTO default.copied VALUES(2)");
+    let duplicate = writer
+        .execute(&format!("{target} ORDER BY r.id"), &[], false)
+        .unwrap_err();
+    assert_eq!(duplicate.code, 1062);
+    assert_eq!(
+        sql(&mut writer, "SELECT id FROM default.copied ORDER BY id").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}

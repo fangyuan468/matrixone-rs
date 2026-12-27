@@ -263,7 +263,8 @@ fn information_table_row(
 ) -> Row {
     let time = created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into()));
     let system_view = view && matches!(database, "mo_catalog" | "information_schema");
-    vec![
+    let before_sequence: [_;
+        crate::system_relations::SystemTable::INFORMATION_TABLES_SEQUENCE_SLOT] = [
         Cell::Text("def".into()),
         Cell::Text(database.into()),
         Cell::Text(table.into()),
@@ -290,19 +291,24 @@ fn information_table_row(
         if view { Cell::Null } else { Cell::Int(0) },
         if view { Cell::Null } else { Cell::Int(0) },
         if view { Cell::Null } else { Cell::Int(0) },
-        auto_increment.map_or(Cell::Null, Cell::UInt),
-        time.clone(),
-        if view { Cell::Null } else { time.clone() },
-        if view { Cell::Null } else { time },
-        Cell::Text("utf8mb4_0900_ai_ci".into()),
-        if view { Cell::Null } else { Cell::Int(0) },
-        if view {
-            Cell::Null
-        } else {
-            Cell::Text(String::new())
-        },
-        Cell::Text(comment.into()),
-    ]
+    ];
+    before_sequence
+        .into_iter()
+        .chain([
+            auto_increment.map_or(Cell::Null, Cell::UInt),
+            time.clone(),
+            if view { Cell::Null } else { time.clone() },
+            if view { Cell::Null } else { time },
+            Cell::Text("utf8mb4_0900_ai_ci".into()),
+            if view { Cell::Null } else { Cell::Int(0) },
+            if view {
+                Cell::Null
+            } else {
+                Cell::Text(String::new())
+            },
+            Cell::Text(comment.into()),
+        ])
+        .collect()
 }
 
 fn user_definers(

@@ -64,6 +64,23 @@ pub(crate) enum SystemTable {
 }
 
 impl SystemTable {
+    pub(crate) const INFORMATION_TABLES_SEQUENCE_SLOT: usize = 13;
+
+    pub(crate) fn snapshot_metadata(self) -> bool {
+        matches!(
+            self,
+            Self::Database
+                | Self::InformationSchemata
+                | Self::InformationTables
+                | Self::InformationViews
+        )
+    }
+
+    pub(crate) fn snapshot_metadata_column(self, slot: usize) -> bool {
+        self.snapshot_metadata()
+            && !(self == Self::InformationTables && slot == Self::INFORMATION_TABLES_SEQUENCE_SLOT)
+    }
+
     pub(crate) fn check_complete_column_support(self) -> Result<()> {
         if matches!(
             self,
@@ -379,29 +396,37 @@ impl SystemTable {
                 field("sql_path", Kind::Char(0), true),
                 field("default_encryption", Kind::Varchar(3), false),
             ])),
-            Self::InformationTables => Ok(view_schema(vec![
-                field("table_catalog", Kind::Varchar(3), false),
-                field("table_schema", Kind::Varchar(5000), true),
-                field("table_name", Kind::Varchar(5000), true),
-                field("table_type", Kind::Varchar(14), true),
-                field("engine", Kind::Varchar(3), true),
-                field("version", Kind::Int, true),
-                field("row_format", Kind::Varchar(10), false),
-                field("table_rows", Kind::Int, true),
-                field("avg_row_length", Kind::Int, true),
-                field("data_length", Kind::Int, true),
-                field("max_data_length", Kind::Int, true),
-                field("index_length", Kind::Int, true),
-                field("data_free", Kind::Int, true),
-                field("auto_increment", Kind::Uint64, true),
-                field("create_time", Kind::Timestamp(0), true),
-                field("update_time", Kind::Timestamp(0), true),
-                field("check_time", Kind::Timestamp(0), true),
-                field("table_collation", Kind::Varchar(18), false),
-                field("checksum", Kind::Int, true),
-                field("create_options", Kind::Varchar(256), true),
-                field("table_comment", Kind::Text, true),
-            ])),
+            Self::InformationTables => {
+                let before_sequence: [_; Self::INFORMATION_TABLES_SEQUENCE_SLOT] = [
+                    field("table_catalog", Kind::Varchar(3), false),
+                    field("table_schema", Kind::Varchar(5000), true),
+                    field("table_name", Kind::Varchar(5000), true),
+                    field("table_type", Kind::Varchar(14), true),
+                    field("engine", Kind::Varchar(3), true),
+                    field("version", Kind::Int, true),
+                    field("row_format", Kind::Varchar(10), false),
+                    field("table_rows", Kind::Int, true),
+                    field("avg_row_length", Kind::Int, true),
+                    field("data_length", Kind::Int, true),
+                    field("max_data_length", Kind::Int, true),
+                    field("index_length", Kind::Int, true),
+                    field("data_free", Kind::Int, true),
+                ];
+                let fields = before_sequence
+                    .into_iter()
+                    .chain([
+                        field("auto_increment", Kind::Uint64, true),
+                        field("create_time", Kind::Timestamp(0), true),
+                        field("update_time", Kind::Timestamp(0), true),
+                        field("check_time", Kind::Timestamp(0), true),
+                        field("table_collation", Kind::Varchar(18), false),
+                        field("checksum", Kind::Int, true),
+                        field("create_options", Kind::Varchar(256), true),
+                        field("table_comment", Kind::Text, true),
+                    ])
+                    .collect();
+                Ok(view_schema(fields))
+            }
             Self::InformationViews => Ok(view_schema(vec![
                 field("table_catalog", Kind::Varchar(3), false),
                 field("table_schema", Kind::Varchar(5000), true),
