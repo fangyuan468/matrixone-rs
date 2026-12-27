@@ -1,6 +1,6 @@
 # ADR 0216：单机初始管理员重选主角色
 
-状态：候选，待独立复验。
+状态为已采用，`a9e2dd8b` 通过[限定范围的独立验收](../compatibility.md#e14-admin-role)。
 
 原版 MOI 0ca93b2a 的 `ProbeReleasedIAMDataPrivilegeCapabilities` 在同一连接读取 `current_role()` 并重选该角色。基线 df5f0404 的系统与租户探针均在这一步收到 1235/0A000，角色页因此未启用行列权限。固定 MO 4.2.9 对这两个普通命令均成功。固定源码 [`doSwitchRole`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go#L3560) 先解析并核验目标角色及直接授权，成功后更新会话主角色并关闭副角色。
 

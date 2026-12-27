@@ -4,7 +4,7 @@
 
 ## 阶段接续
 
-2026-12-27　E-14.10 的开发基点为本地 main 的 `7b4630bb`，独立验收通过的提交为 `18362e20`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
+2026-12-27　E-14.11 的开发基点为本地 main 的 `df5f0404`，独立验收通过的提交为 `a9e2dd8b`。接续时按[恢复检查](../DEVELOPMENT.md#恢复现场)确认受测提交是否已进入本地 main。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
@@ -18,7 +18,8 @@
 - [E-14.8 非数字 JSON 列去重](compatibility.md#e14-json-distinct)已通过独立验收。原版 MOI 可以创建空知识库、导入语义规则，重启后能回读知识库、规则及工作流。主仓同级 `matrixone-rs-evidence/e14-json-distinct-review/acceptance.md` 保留三入口、固定原例和实操对照。
 - [E-14.9 工作流汇总的全零时间比较](compatibility.md#e14-zero-time)已通过独立验收。原版 MOI 提交作业后，工作流列表和详情可读，重启后核对了同一作业、活跃数及更新时间。主仓同级 `matrixone-rs-evidence/e14-zero-time-review/acceptance.md` 保留两版复验。
 - [E-14.10 单目标条件写入](compatibility.md#e14-write-exists)已通过独立验收。原版 MOI 的 JQ 作业从就绪推进到完成，重启后作业结果接口和编辑器作业抽屉均能读回同一输出。主仓同级 `matrixone-rs-evidence/e14-write-exists-review/acceptance.md` 保留复验材料。
-- **E-14.11 管理员重选当前主角色为[候选](compatibility.md#e14-admin-role)。** 系统与租户初始管理员的原版应用能力探测及三入口角色和查询专项自测通过。独立复验在另一个隔离空库运行原版 MOI，核对角色管理页的行列权限和实际授权行为。修前证据见主仓同级 `matrixone-rs-evidence/e14-moi/role-selection/acceptance.md` 与同目录的 `application.md`。
+- [E-14.11 管理员重选当前主角色](compatibility.md#e14-admin-role)已通过独立验收。原版 MOI 的行列权限校验在重启前后都已启用。三入口查询均执行权限规则。主仓同级 `matrixone-rs-evidence/e14-admin-role-review/acceptance.md` 保留修前与修后证据。
+- **下一项 E-14.12 处理关联子查询中的内连接过滤和系统目录读取。** [角色管理页](compatibility.md#e14-moi)能列出数据库，展开表列表报 503。先复现内连接附加条件和虚拟目录表两类限制，验证空集、标量多行错误、表与视图识别、租户与权限隔离、快照及资源边界，回到原版页面复验。见主仓同级 `matrixone-rs-evidence/e14-moi/resource-picker/acceptance.md`。
 - 继续核查目录发现的 JSON 转文本、启动死锁、示例数据源、GORM 外键重连、引导文件和资源列表。跟踪 JSON 数值来源、重复键 SQLSTATE、缺表诊断和日期时间剩余差距。
 - 固定版 MO 的 775 份 SQL 和 234 份 test 原例仍须分领域清点，含剩余子查询差异、协议、事务、权限、历史和工具。清单起点见主仓同级 `matrixone-rs-evidence/e14-e140d13d/acceptance.md`。正式替代按[放行门禁](development-gates.md#6-从开发通过到替换放行)。
 
