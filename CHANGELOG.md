@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-28 — 技术债收口、Bridge 预编码内存上限与内核环边缩减
+
+- 清理低风险工程债：以安全 `Vec<&mut Expr>` 重写 `crates/kernel/src/execute/compile/expr.rs` 的 `balance_boolean_chains` 移除两处裸指针 `unsafe`；移除无消费方的 `crates/kernel/src/execute/plan.rs`（`CheckedReadSelectCtes`），将 `session_view::check_read_cte_inputs` 收口为返回 `Result<bool>`；同步修正 `docs/architecture.md` 关于 Go 流式写出不再累积 `RowDatas` 的过时描述。
+- 加固内存、稳定性与资源复用：在 `crates/bridge/src/typed_batch/sink.rs` 与 `crates/bridge/src/database.rs` 为预编码 `Pending` 队列增加 128 MiB 全局配额与 RAII `PendingBytesGuard`（`Fetch` 逐帧归还、取消/关闭自动释放、超限报 `1037/HY001` 且在 `adaptive` 模式下直接拒绝避免放大内存），并在 `column_tests.rs` 补充配额归还与超限回归测试；将 `storage/column_engine/catalog.rs` 与 `execute/physical/hash_join.rs` 中的多处 `Option::unwrap()` 改为 `entry` 或显式错误返回，避免触发 panic 导致整库 `stop()`；将 `crates/kernel/src/load.rs` 的 S3 `tokio` runtime 改为进程级 `OnceLock` 复用。
+- 切断 3 条内核跨模块逆依赖：`object_ids → storage`（下沉 5 个纯 `TableDefinition` 常量至 `rocks.rs`）、`query → execute`（`explain_scalar` 注入执行闭包）与 `views → execute`（`bound_schema`/`schema_for_create` 注入绑定闭包），并移除 `fulltext/postings.rs` 对 `bind` 的直接依赖；将 `scripts/code_inventory.py` 的 `LEGACY_KERNEL_CYCLE_EDGES` 从 7 条缩减至 4 条并在 `scripts/test_code_inventory.py` 锁定防回流。
+- 已通过 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-28 — 并发与扩展性承重墙加固（行锁索引化、冷块缓存哈希 LRU、Bridge/网关 1024 连接与锁拆分）
 
 - 在 `crates/kernel/src/engine/row_locks.rs` 为点锁（`Row`/`SharedRow`）、`Range` 与 `Exclusive` 锁建立二级索引，将点锁冲突检测、覆盖判断与 FIFO 等待检查从全表 $O(\text{事务数}\times\text{持锁数})$ 线性扫描降为按 key 索引查找，完整保留 `rollback_to`、`Drop` 清理与死锁环检测语义。

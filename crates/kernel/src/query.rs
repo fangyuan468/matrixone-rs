@@ -110,13 +110,12 @@ pub(crate) fn projection_column(
 
 // Only the classified single-table COUNT executes during ANALYZE.
 pub(crate) fn explain_scalar(
-    execution: &crate::execute::route::Route,
-    system_tables: crate::execute::SystemTableAccess<'_>,
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
     analyze: bool,
+    run: impl FnOnce() -> Result<usize>,
 ) -> Result<Reply> {
     let source = crate::sql::sources(query)?;
     let (scan, description) = if let [source] = source.as_slice()
@@ -136,15 +135,7 @@ pub(crate) fn explain_scalar(
         ("  ->  Values Scan \"*VALUES*\" ".into(), String::new())
     };
     let start = std::time::Instant::now();
-    let rows_count = if analyze && !prepare {
-        execution
-            .select(query, view, system_tables, context, context.cancel, None)?
-            .rows
-            .len()
-    } else {
-        crate::execute::route::Route::bind_query(query, view, context, context.cancel)?;
-        0
-    };
+    let rows_count = run()?;
     Ok(Reply {
         columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
         rows: if prepare {

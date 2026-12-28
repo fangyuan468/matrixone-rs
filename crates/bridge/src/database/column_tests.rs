@@ -359,8 +359,9 @@ fn column_result_paths() {
         assert!(!buffers().unwrap().map.contains_key(&buf.token));
         assert!(matches!(
             conn.pending.lock().unwrap().as_ref().unwrap().payload,
-            PendingPayload::PreEncodedBatches(_)
+            PendingPayload::PreEncodedBatches { .. }
         ));
+        assert!(typed_batch::pending_typed_bytes() > 0);
         if disconnect {
             invoke(Request::SessionClose { handle }).unwrap();
         } else {
@@ -368,7 +369,34 @@ fn column_result_paths() {
             invoke(Request::ResetCancel { handle }).unwrap();
         }
         assert!(conn.pending.lock().unwrap().is_none());
+        assert_eq!(typed_batch::pending_typed_bytes(), 0);
     }
+    // Verify pending pre-encoded typed batch memory cap rejects oversized results
+    // cleanly in both strict and adaptive modes without leaking quota.
+    let cap_handle = invoke(Request::SessionOpen {
+        engine,
+        no_database: false,
+        interactive: false,
+    })
+    .unwrap()["handle"]
+        .as_u64()
+        .unwrap();
+    struct LimitReset;
+    impl Drop for LimitReset {
+        fn drop(&mut self) {
+            typed_batch::set_pending_typed_limit_for_test(0);
+        }
+    }
+    let _reset = LimitReset;
+    typed_batch::set_pending_typed_limit_for_test(256 * 1024);
+    for fmt in ["typed_batch", "typed_batch_or_json"] {
+        let e = request(cap_handle, multi, vec![], false, fmt).unwrap_err();
+        assert_eq!((e.code, e.state), (1037, "HY001"));
+        no_pending(cap_handle);
+        assert_eq!(typed_batch::pending_typed_bytes(), 0);
+    }
+    drop(_reset);
+    invoke(Request::SessionClose { handle: cap_handle }).unwrap();
     invoke(Request::EngineClose { handle: engine }).unwrap();
     std::fs::remove_dir_all(path).unwrap();
 }

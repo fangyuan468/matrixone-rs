@@ -17,7 +17,7 @@ pub(crate) use command::{
     AlterOperation, BranchConflict, BranchOutput, BranchRelation, Command, RankMode,
     SnapshotTarget, bare_query, empty_select,
 };
-pub(crate) use cte::{CteId, ReadSelectCtes, cte_check_input, cte_check_queries, flatten_select};
+pub(crate) use cte::{ReadSelectCtes, cte_check_input, cte_check_queries, flatten_select};
 pub(crate) use dialect::tokenize;
 pub(crate) use executable_comment::expand as executable_comment_sql;
 pub(crate) use normalize::rank_mode;

@@ -1,8 +1,9 @@
 //! Transaction-local persistent identities for databases, relations and indexes.
 #[cfg(test)]
 use crate::kv::Database;
-use crate::kv::{ReadableTable, WriteTransaction};
-use crate::storage::{CATALOG, DATABASE_CREATE_SQL, DATABASE_IDS, DATABASES, FORMAT};
+use crate::kv::{
+    CATALOG, DATABASE_CREATE_SQL, DATABASE_IDS, DATABASES, FORMAT, ReadableTable, WriteTransaction,
+};
 use crate::types::{Result, Schema, storage};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;

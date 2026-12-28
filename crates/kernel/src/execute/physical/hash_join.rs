@@ -626,7 +626,9 @@ impl HashJoinOp {
                 pp.finish_writers()?;
                 for p in 0..PARTITIONS {
                     if pp.partition_rows(p) > 0 {
-                        let reader = pp.open_partition(p)?.unwrap();
+                        let reader = pp
+                            .open_partition(p)?
+                            .ok_or_else(|| bad("missing spilled probe partition"))?;
                         self.emit_unmatched_partition(reader, exec, &mut unmatched_gather, sink)?;
                     }
                     pp.remove_partition(p);
@@ -690,7 +692,7 @@ impl HashJoinOp {
         let mut build_parts = if let Some(spiller) = build_spiller {
             spiller
         } else {
-            let tbl = table.unwrap();
+            let tbl = table.ok_or_else(|| bad("missing hash join build table"))?;
             let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
             let mut rec_buf = Vec::new();
             tbl.for_each_raw_row(exec.cancel, |keys, payload| {
@@ -746,8 +748,12 @@ impl HashJoinOp {
         for p in 0..PARTITIONS {
             check_cancel(exec.cancel)?;
             if build_parts.partition_rows(p) > 0 && probe_parts.partition_rows(p) > 0 {
-                let build_reader = build_parts.open_partition(p)?.unwrap();
-                let probe_reader = probe_parts.open_partition(p)?.unwrap();
+                let build_reader = build_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled build partition"))?;
+                let probe_reader = probe_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled probe partition"))?;
                 self.execute_spilled_partition(
                     build_reader,
                     probe_reader,
@@ -761,10 +767,14 @@ impl HashJoinOp {
                     sink,
                 )?;
             } else if probe_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched() {
-                let probe_reader = probe_parts.open_partition(p)?.unwrap();
+                let probe_reader = probe_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled probe partition"))?;
                 self.emit_unmatched_partition(probe_reader, exec, &mut unmatched_gather, sink)?;
             } else if build_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched_build() {
-                let build_reader = build_parts.open_partition(p)?.unwrap();
+                let build_reader = build_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled build partition"))?;
                 self.emit_unmatched_build_partition(
                     build_reader,
                     exec,
@@ -1194,7 +1204,8 @@ impl HashJoinOp {
             return unmatched_gather.flush(exec.cancel, sink);
         }
 
-        let mut build_parts = build_spiller.unwrap();
+        let mut build_parts =
+            build_spiller.ok_or_else(|| bad("missing spilled build partitions"))?;
         build_parts.finish_writers()?;
         let mut probe_parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
         let mut saw_probe_rows = false;
@@ -1240,7 +1251,9 @@ impl HashJoinOp {
                 for p in 0..PARTITIONS {
                     check_cancel(exec.cancel)?;
                     if build_parts.partition_rows(p) > 0 {
-                        let build_reader = build_parts.open_partition(p)?.unwrap();
+                        let build_reader = build_parts
+                            .open_partition(p)?
+                            .ok_or_else(|| bad("missing spilled build partition"))?;
                         self.emit_unmatched_build_partition(
                             build_reader,
                             exec,
@@ -1258,8 +1271,12 @@ impl HashJoinOp {
         for p in 0..PARTITIONS {
             check_cancel(exec.cancel)?;
             if build_parts.partition_rows(p) > 0 && probe_parts.partition_rows(p) > 0 {
-                let build_reader = build_parts.open_partition(p)?.unwrap();
-                let probe_reader = probe_parts.open_partition(p)?.unwrap();
+                let build_reader = build_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled build partition"))?;
+                let probe_reader = probe_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled probe partition"))?;
                 self.execute_spilled_partition(
                     build_reader,
                     probe_reader,
@@ -1273,7 +1290,9 @@ impl HashJoinOp {
                     sink,
                 )?;
             } else if build_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched_build() {
-                let build_reader = build_parts.open_partition(p)?.unwrap();
+                let build_reader = build_parts
+                    .open_partition(p)?
+                    .ok_or_else(|| bad("missing spilled build partition"))?;
                 self.emit_unmatched_build_partition(
                     build_reader,
                     exec,
@@ -1346,7 +1365,9 @@ impl HashJoinOp {
                 parts.write_record(p, &rec)?;
                 continue;
             }
-            let tbl = table.as_mut().unwrap();
+            let tbl = table
+                .as_mut()
+                .ok_or_else(|| bad("missing hash join build table"))?;
             if depth < MAX_SPILL_DEPTH && join_needs_spill(tbl, threshold, exec.budget) {
                 let mut parts = HashPartitions::new("mors-exec-join-rb", PARTITIONS)?;
                 let mut tmp = Vec::new();
@@ -1450,8 +1471,12 @@ impl HashJoinOp {
             );
             for p in 0..PARTITIONS {
                 if sub_b.partition_rows(p) > 0 && sub_p.partition_rows(p) > 0 {
-                    let br = sub_b.open_partition(p)?.unwrap();
-                    let pr = sub_p.open_partition(p)?.unwrap();
+                    let br = sub_b
+                        .open_partition(p)?
+                        .ok_or_else(|| bad("missing spilled build sub-partition"))?;
+                    let pr = sub_p
+                        .open_partition(p)?
+                        .ok_or_else(|| bad("missing spilled probe sub-partition"))?;
                     self.execute_spilled_partition(
                         br,
                         pr,
@@ -1465,7 +1490,9 @@ impl HashJoinOp {
                         sink,
                     )?;
                 } else if sub_b.partition_rows(p) > 0 && self.join_type.emits_unmatched_build() {
-                    let br = sub_b.open_partition(p)?.unwrap();
+                    let br = sub_b
+                        .open_partition(p)?
+                        .ok_or_else(|| bad("missing spilled build sub-partition"))?;
                     self.emit_unmatched_build_partition(br, exec, unmatched_gather, sink)?;
                 }
                 sub_b.remove_partition(p);
@@ -1474,7 +1501,7 @@ impl HashJoinOp {
             return Ok(());
         }
 
-        let mut table = table.unwrap();
+        let mut table = table.ok_or_else(|| bad("missing hash join build table"))?;
         if table.rows() == 0 && self.join_type.drops_empty_build() {
             return Ok(());
         }

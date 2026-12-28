@@ -1139,14 +1139,38 @@ impl Session {
                             ))
                         }
                     } else {
+                        let system_tables = self.engine.system_tables();
                         crate::query::explain_scalar(
-                            &self.engine.execution,
-                            self.engine.system_tables(),
                             &query,
                             &view,
                             context,
                             prepare,
                             analyze,
+                            || {
+                                if analyze && !prepare {
+                                    Ok(self
+                                        .engine
+                                        .execution
+                                        .select(
+                                            &query,
+                                            &view,
+                                            system_tables,
+                                            context,
+                                            context.cancel,
+                                            None,
+                                        )?
+                                        .rows
+                                        .len())
+                                } else {
+                                    crate::execute::route::Route::bind_query(
+                                        &query,
+                                        &view,
+                                        context,
+                                        context.cancel,
+                                    )?;
+                                    Ok(0)
+                                }
+                            },
                         )
                     };
                     result.map(|mut reply| {
@@ -1336,7 +1360,7 @@ impl Session {
                             _ => (&query, cte_checks.as_slice(), view),
                         };
                         let epoch = epoch.filter(|_| !historical);
-                        let _checked_read_ctes = if !prepare && !historical && !self.remap_hint {
+                        let checked_read_ctes = if !prepare && !historical && !self.remap_hint {
                             if let Some(ctes) = read_ctes.as_ref().filter(|ctes| {
                                 ctes.declarations.len() == cte_checks.len()
                                     && ctes.inputs_safe_to_recheck()
@@ -1344,11 +1368,11 @@ impl Session {
                                 self.check_read_cte_inputs(ctes, cte_checks, &view, context)?
                             } else {
                                 self.check_ctes(cte_checks, &view, context)?;
-                                None
+                                false
                             }
                         } else {
                             self.check_ctes(cte_checks, &view, context)?;
-                            None
+                            false
                         };
                         let subqueries = if prepare {
                             subquery::Execution::new(self, &view, context)
@@ -1362,7 +1386,7 @@ impl Session {
                         if crate::sql::is_multi(query)
                             && !crate::sql::has_derived_source(query)
                             && !crate::series::uses(query)
-                            && _checked_read_ctes.is_none()
+                            && !checked_read_ctes
                         {
                             authorize_query_relations(self, query, &view)?;
                             select_source::check_stored_view_join(query, &view, context.database)?;
@@ -1534,7 +1558,13 @@ impl Session {
                                 subqueries: Some(&subqueries),
                                 ..context
                             };
-                            crate::views::bound_schema(query, &view, context, &self.cancel)?;
+                            crate::views::bound_schema(
+                                query,
+                                &view,
+                                context,
+                                &self.cancel,
+                                crate::execute::route::Route::bind_query,
+                            )?;
                         }
                         let subqueries = subquery::Execution::new(self, &view, context);
                         let context = EvalContext {

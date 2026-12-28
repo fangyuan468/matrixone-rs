@@ -2801,12 +2801,12 @@ fn inspect_table_with_mode(
         }
         for block in blocks {
             stats.blocks += 1;
-            let schema = if let Some(cached) = schemas.get(&block.schema_version) {
-                cached
-            } else {
-                let loaded = block_schema(view, tenant, table, block.schema_version)?;
-                schemas.insert(block.schema_version, loaded);
-                schemas.get(&block.schema_version).unwrap()
+            let schema = match schemas.entry(block.schema_version) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let loaded = block_schema(view, tenant, table, block.schema_version)?;
+                    entry.insert(loaded)
+                }
             };
             let marker = if mode == InspectMode::Fast {
                 Some(view.column_get_bounded_with_io(

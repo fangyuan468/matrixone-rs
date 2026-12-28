@@ -468,11 +468,7 @@ pub(crate) fn secondary_key_values(
     Ok((prefix, values))
 }
 
-pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
-pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
-pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new("database_ids_v1");
-pub(crate) const DATABASE_CREATE_SQL: TableDefinition<u64, &str> =
-    TableDefinition::new("database_create_sql_v1");
+pub(crate) use crate::kv::{CATALOG, DATABASE_CREATE_SQL, DATABASE_IDS, DATABASES, FORMAT};
 pub(crate) const DATABASE_FILE: &str = "mors.rocks";
 pub(crate) const STORAGE_FORMAT_VERSION: u64 = 91;
 
@@ -483,7 +479,6 @@ pub(crate) fn open_test_database(path: &std::path::Path) -> crate::kv::Database 
         .expect("open the existing test database with the active storage backend")
 }
 
-pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 pub(crate) const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
 pub(crate) const SYSTEM_DATABASE: &str = "mo_catalog";
 pub(crate) const INFORMATION_SCHEMA_DATABASE: &str = "information_schema";

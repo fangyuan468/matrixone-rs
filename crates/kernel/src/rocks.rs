@@ -30,6 +30,12 @@ mod table;
 mod visibility;
 pub(crate) use codec::TableDefinition;
 pub(crate) use table::*;
+pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
+pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
+pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new("database_ids_v1");
+pub(crate) const DATABASE_CREATE_SQL: TableDefinition<u64, &str> =
+    TableDefinition::new("database_create_sql_v1");
+pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 

@@ -54,6 +54,9 @@ class DependencyCycleTests(unittest.TestCase):
             ("expr", "storage"),
             ("expr", "fulltext"),
             ("labels", "fulltext"),
+            ("object_ids", "storage"),
+            ("query", "execute"),
+            ("views", "execute"),
         ):
             self.assertNotIn(forbidden, LEGACY_KERNEL_CYCLE_EDGES)
             self.assertNotIn(forbidden[1], graph.get(forbidden[0], set()))

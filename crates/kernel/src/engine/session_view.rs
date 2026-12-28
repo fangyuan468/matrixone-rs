@@ -61,38 +61,33 @@ impl Session {
         checks: &[sqlparser::ast::Query],
         view: &View<'_>,
         context: EvalContext<'_>,
-    ) -> Result<Option<crate::execute::plan::CheckedReadSelectCtes>> {
+    ) -> Result<bool> {
         let subqueries = subquery::Execution::new(self, view, context);
         let context = EvalContext {
             subqueries: Some(&subqueries),
             ..context
         };
-        let mut schemas = Vec::with_capacity(checks.len());
+        let mut matched = Vec::with_capacity(checks.len());
         for (check, declaration) in checks.iter().zip(&ctes.declarations) {
-            let (_, schema) = select_source::select(self, check, view, context, true)?;
+            select_source::select(self, check, view, context, true)?;
             let input =
                 crate::sql::cte_check_input(declaration.input.clone(), declaration.alias.clone());
-            schemas.push((input == *check).then_some(schema));
+            matched.push(input == *check);
         }
         // Preserve the original check order and errors before attempting any
         // optional rebind for a different, parameterized shape.
-        for (schema, declaration) in schemas.iter_mut().zip(&ctes.declarations) {
-            if schema.is_none() {
+        for (&same_input, declaration) in matched.iter().zip(&ctes.declarations) {
+            if !same_input {
                 let query = crate::sql::cte_check_input(
                     declaration.input.clone(),
                     declaration.alias.clone(),
                 );
-                let Ok((_, rebound)) = select_source::select(self, &query, view, context, true)
-                else {
-                    return Ok(None);
-                };
-                *schema = Some(rebound);
+                if select_source::select(self, &query, view, context, true).is_err() {
+                    return Ok(false);
+                }
             }
         }
-        Ok(Some(crate::execute::plan::CheckedReadSelectCtes {
-            parsed: ctes.clone(),
-            schemas: schemas.into_iter().flatten().collect(),
-        }))
+        Ok(true)
     }
 
     pub(super) fn with_view<T>(&self, f: impl FnOnce(View<'_>) -> Result<T>) -> Result<T> {

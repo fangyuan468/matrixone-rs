@@ -33,7 +33,10 @@ struct Connection {
 #[allow(clippy::large_enum_variant)]
 enum PendingPayload {
     Reply(Reply),
-    PreEncodedBatches(VecDeque<Vec<u8>>),
+    PreEncodedBatches {
+        batches: VecDeque<Vec<u8>>,
+        bytes: typed_batch::PendingBytesGuard,
+    },
 }
 struct Pending {
     payload: PendingPayload,
@@ -470,12 +473,12 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 if let Some(sink) = sink {
                     if sink.is_active() {
                         debug_assert!(reply.rows.is_empty());
-                        let (schema, batches) = sink.finish()?;
+                        let (schema, batches, bytes) = sink.finish()?;
                         *connection
                             .pending
                             .lock()
                             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-                            payload: PendingPayload::PreEncodedBatches(batches),
+                            payload: PendingPayload::PreEncodedBatches { batches, bytes },
                             stage: 2,
                             sequence: 1,
                             status: TypedStatus::from_reply(&reply),
@@ -534,14 +537,18 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     stored.sequence,
                     stored.status,
                 ),
-                PendingPayload::PreEncodedBatches(mut batches) => {
+                PendingPayload::PreEncodedBatches {
+                    mut batches,
+                    mut bytes,
+                } => {
                     let frame = batches
                         .pop_front()
                         .ok_or_else(|| internal("missing pre-encoded typed batch"))?;
+                    bytes.release(frame.len());
                     let (payload, stage) = if batches.is_empty() {
                         (PendingPayload::Reply(Reply::default()), 3)
                     } else {
-                        (PendingPayload::PreEncodedBatches(batches), 2)
+                        (PendingPayload::PreEncodedBatches { batches, bytes }, 2)
                     };
                     *connection
                         .pending

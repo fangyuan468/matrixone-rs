@@ -497,7 +497,13 @@ pub(crate) fn candidates(
 ) -> Result<Option<Vec<String>>> {
     // A disjunction is safe only when every arm has an indexed superset.
     // Union identities, then let the normal executor re-evaluate the OR.
-    let unwrapped = crate::bind::unparenthesized(selection);
+    fn unparenthesized(mut expr: &Expr) -> &Expr {
+        while let Expr::Nested(inner) = expr {
+            expr = inner;
+        }
+        expr
+    }
+    let unwrapped = unparenthesized(selection);
     if let Expr::BinaryOp {
         left,
         op: BinaryOperator::Or,
@@ -530,7 +536,7 @@ pub(crate) fn candidates(
     {
         for arm in [left.as_ref(), right.as_ref()] {
             if matches!(
-                crate::bind::unparenthesized(arm),
+                unparenthesized(arm),
                 Expr::BinaryOp {
                     op: BinaryOperator::Or,
                     ..

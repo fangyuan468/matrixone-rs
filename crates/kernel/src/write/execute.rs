@@ -745,14 +745,31 @@ fn execute_with_columns(
                 crate::views::validate_dependencies(&query, &view, database, &name, cancel)?;
                 let mut bound = expanded_relations || crate::aggregate::core::needed(&query);
                 let mut schema = if bound {
-                    crate::views::bound_schema(&query, &view, context, cancel)?
+                    crate::views::bound_schema(
+                        &query,
+                        &view,
+                        context,
+                        cancel,
+                        crate::execute::route::Route::bind_query,
+                    )?
                 } else {
                     crate::views::ensure_legacy_readable(&query)?;
-                    let (legacy_schema, needs_binding) =
-                        crate::views::schema_for_create(&query, &view, context, cancel)?;
+                    let (legacy_schema, needs_binding) = crate::views::schema_for_create(
+                        &query,
+                        &view,
+                        context,
+                        cancel,
+                        crate::execute::route::Route::bind_query,
+                    )?;
                     if needs_binding {
                         bound = true;
-                        crate::views::bound_schema(&query, &view, context, cancel)?
+                        crate::views::bound_schema(
+                            &query,
+                            &view,
+                            context,
+                            cancel,
+                            crate::execute::route::Route::bind_query,
+                        )?
                     } else {
                         legacy_schema
                     }

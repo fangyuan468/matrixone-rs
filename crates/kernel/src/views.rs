@@ -84,9 +84,10 @@ pub(crate) fn bound_schema(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+    bind: impl FnOnce(&Query, &View<'_>, EvalContext<'_>, &AtomicBool) -> Result<Schema>,
 ) -> Result<Schema> {
     let durable = view.without_temporary();
-    let mut schema = crate::execute::route::Route::bind_query(query, &durable, context, cancel)?;
+    let mut schema = bind(query, &durable, context, cancel)?;
     normalize_schema(&mut schema)?;
     Ok(schema)
 }
@@ -646,8 +647,9 @@ pub(crate) fn schema_for_create(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+    bind: impl FnOnce(&Query, &View<'_>, EvalContext<'_>, &AtomicBool) -> Result<Schema>,
 ) -> Result<(Schema, bool)> {
-    crate::execute::route::Route::bind_query(query, view, context, cancel)?;
+    bind(query, view, context, cancel)?;
     schema_inner(query, view, context.database, true)
 }
 

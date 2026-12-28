@@ -1603,14 +1603,12 @@ fn probe_bound_predicate(
 }
 
 pub(super) fn balance_boolean_chains(root: &mut Expr) {
-    let mut worklist: Vec<*mut Expr> = vec![root as *mut Expr];
-    while let Some(ptr) = worklist.pop() {
-        // Safety: every pointer in `worklist` points to a distinct disjoint node
-        // owned by `root`, and children are only pushed after replacing/matching `ptr`.
-        let node = unsafe { &mut *ptr };
+    let mut worklist: Vec<&mut Expr> = vec![root];
+    while let Some(node) = worklist.pop() {
         match node {
-            Expr::Nested(inner) => worklist.push(inner.as_mut() as *mut Expr),
-            Expr::UnaryOp { expr: inner, .. } => worklist.push(inner.as_mut() as *mut Expr),
+            Expr::Nested(inner) | Expr::UnaryOp { expr: inner, .. } => {
+                worklist.push(inner.as_mut());
+            }
             Expr::BinaryOp { op, .. } if matches!(op, BinaryOperator::And | BinaryOperator::Or) => {
                 let target_op = op.clone();
                 let mut leaves = Vec::new();
@@ -1635,23 +1633,23 @@ pub(super) fn balance_boolean_chains(root: &mut Expr) {
                     right: Box::new(r),
                 }) {
                     *node = balanced;
-                    let mut down = vec![node as *mut Expr];
-                    while let Some(cur_ptr) = down.pop() {
-                        let cur = unsafe { &mut *cur_ptr };
-                        if let Expr::BinaryOp { left, op, right } = cur
-                            && *op == target_op
-                        {
-                            down.push(right.as_mut() as *mut Expr);
-                            down.push(left.as_mut() as *mut Expr);
+                    let mut down: Vec<&mut Expr> = vec![node];
+                    while let Some(cur) = down.pop() {
+                        let same_op = matches!(cur, Expr::BinaryOp { op, .. } if *op == target_op);
+                        if same_op {
+                            if let Expr::BinaryOp { left, right, .. } = cur {
+                                down.push(right.as_mut());
+                                down.push(left.as_mut());
+                            }
                         } else {
-                            worklist.push(cur_ptr);
+                            worklist.push(cur);
                         }
                     }
                 }
             }
             Expr::BinaryOp { left, right, .. } => {
-                worklist.push(right.as_mut() as *mut Expr);
-                worklist.push(left.as_mut() as *mut Expr);
+                worklist.push(right.as_mut());
+                worklist.push(left.as_mut());
             }
             _ => {}
         }

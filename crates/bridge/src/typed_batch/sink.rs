@@ -5,6 +5,76 @@ use mors_kernel::engine::{
     format_fixed_decimal,
 };
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const MAX_PENDING_TYPED_BYTES: usize = 128 * 1024 * 1024;
+static PENDING_TYPED_BYTES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_PENDING_TYPED_LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+fn pending_typed_limit() -> usize {
+    #[cfg(test)]
+    {
+        let limit = TEST_PENDING_TYPED_LIMIT.load(Ordering::Relaxed);
+        if limit > 0 {
+            return limit;
+        }
+    }
+    MAX_PENDING_TYPED_BYTES
+}
+
+#[cfg(test)]
+pub(crate) fn pending_typed_bytes() -> usize {
+    PENDING_TYPED_BYTES.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn set_pending_typed_limit_for_test(limit: usize) {
+    TEST_PENDING_TYPED_LIMIT.store(limit, Ordering::Release);
+}
+
+#[derive(Default)]
+pub(crate) struct PendingBytesGuard {
+    bytes: usize,
+}
+
+impl PendingBytesGuard {
+    fn try_reserve(&mut self, add: usize) -> KernelResult<()> {
+        if add == 0 {
+            return Ok(());
+        }
+        let limit = pending_typed_limit();
+        PENDING_TYPED_BYTES
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(add).filter(|next| *next <= limit)
+            })
+            .map_err(|_| Error::new(1037, "HY001", "typed result buffer limit exceeded"))?;
+        self.bytes = self.bytes.saturating_add(add);
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self, sub: usize) {
+        let drop_bytes = sub.min(self.bytes);
+        if drop_bytes > 0 {
+            PENDING_TYPED_BYTES.fetch_sub(drop_bytes, Ordering::AcqRel);
+            self.bytes -= drop_bytes;
+        }
+    }
+
+    fn release_all(&mut self) {
+        let drop_bytes = self.bytes;
+        if drop_bytes > 0 {
+            PENDING_TYPED_BYTES.fetch_sub(drop_bytes, Ordering::AcqRel);
+            self.bytes = 0;
+        }
+    }
+}
+
+impl Drop for PendingBytesGuard {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
 
 // Formatted values live in reusable column scratch, all other slices borrow the chunk.
 enum RowCell<'a> {
@@ -71,6 +141,8 @@ pub(crate) struct TypedBatchSink {
     batch_rows: usize,
     total: usize,
     finished: VecDeque<Vec<u8>>,
+    pending_bytes: PendingBytesGuard,
+    pending_limit_exceeded: bool,
 }
 impl TypedBatchSink {
     pub(crate) fn new_adaptive() -> Self {
@@ -89,10 +161,14 @@ impl TypedBatchSink {
         self.fell_back
     }
 
-    fn seal_batch(&mut self) {
+    fn seal_batch(&mut self) -> KernelResult<()> {
         // No consumer can pop a frame until finish returns.
         let seq = self.finished.len() as u64 + 1;
         let size = self.total + overhead(self.batch.len(), self.vars, self.batch_rows);
+        if let Err(err) = self.pending_bytes.try_reserve(size) {
+            self.pending_limit_exceeded = true;
+            return Err(err);
+        }
         let mut out = frame_header(2, seq, size - 49);
         out.extend_from_slice(&(self.batch_rows as u32).to_le_bytes());
         out.extend_from_slice(&(self.batch.len() as u32).to_le_bytes());
@@ -103,15 +179,18 @@ impl TypedBatchSink {
         self.finished.push_back(out);
         self.batch_rows = 0;
         self.total = 0;
+        Ok(())
     }
-    pub(crate) fn finish(mut self) -> KernelResult<(Vec<u8>, VecDeque<Vec<u8>>)> {
+    pub(crate) fn finish(
+        mut self,
+    ) -> KernelResult<(Vec<u8>, VecDeque<Vec<u8>>, PendingBytesGuard)> {
         if !self.active {
             return Err(Error::unsupported("inactive typed result"));
         }
         if self.batch_rows != 0 || self.finished.is_empty() {
-            self.seal_batch()
+            self.seal_batch()?;
         }
-        Ok((self.schema_frame, self.finished))
+        Ok((self.schema_frame, self.finished, self.pending_bytes))
     }
 
     fn admit(&mut self, row: &mut Vec<RowCell<'_>>, scratch: &[Vec<u8>]) -> KernelResult<()> {
@@ -147,7 +226,7 @@ impl TypedBatchSink {
                 || next > CELL_LIMIT / cols
                 || self.total + bytes + overhead(cols, self.vars, next) > FRAME_LIMIT)
         {
-            self.seal_batch()
+            self.seal_batch()?;
         }
         for ((col, value), out) in self.batch.iter_mut().zip(row.drain(..)).zip(scratch) {
             let payload = match value {
@@ -236,7 +315,7 @@ impl ColumnResultSink for TypedBatchSink {
                 self.admit(&mut cells, &scratch)
             })();
             if let Err(e) = result {
-                if !self.adaptive {
+                if !self.adaptive || self.pending_limit_exceeded {
                     return Err(e);
                 }
                 self.fell_back = true;
@@ -253,11 +332,13 @@ impl ColumnResultSink for TypedBatchSink {
         #[cfg(test)]
         DRAIN_PREFIX.set((self.finished.len(), self.batch_rows));
         if self.batch_rows != 0 {
-            self.seal_batch()
+            self.seal_batch()?;
         }
         for frame in self.finished.drain(..) {
+            self.pending_bytes.release(frame.len());
             restore(&frame, &self.columns, rows).map_err(|msg| Error::new(1105, "HY000", msg))?;
         }
+        self.pending_bytes.release_all();
         self.batch.clear();
         self.active = false;
         Ok(())

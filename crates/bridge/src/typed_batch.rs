@@ -14,7 +14,9 @@ pub(crate) fn interrupt_after_chunk(flag: std::sync::Arc<std::sync::atomic::Atom
 }
 #[cfg(test)]
 use serde_json::{Value, json};
-pub(crate) use sink::TypedBatchSink;
+pub(crate) use sink::{PendingBytesGuard, TypedBatchSink};
+#[cfg(test)]
+pub(crate) use sink::{pending_typed_bytes, set_pending_typed_limit_for_test};
 type Result<T> = std::result::Result<T, &'static str>;
 
 fn header(typ: u8, seq: u64, payload: &[u8]) -> Vec<u8> {

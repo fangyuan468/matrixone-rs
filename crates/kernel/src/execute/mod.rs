@@ -9,7 +9,6 @@ mod compile;
 mod expression;
 mod join;
 mod physical;
-pub(crate) mod plan;
 pub(crate) mod route;
 pub(crate) mod scheduler;
 mod set;

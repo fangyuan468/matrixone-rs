@@ -665,13 +665,24 @@ async fn s3_request(options: &S3Options) -> Result<Bytes> {
     Ok(Bytes::from(bytes))
 }
 
+fn s3_runtime() -> Result<&'static tokio::runtime::Runtime> {
+    static RUNTIME: std::sync::OnceLock<std::result::Result<tokio::runtime::Runtime, ()>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| ())
+        })
+        .as_ref()
+        .map_err(|_| object_failure())
+}
+
 fn bounded_s3_read(options: &S3Options, cancel: &AtomicBool) -> Result<Bytes> {
     check_cancel(cancel)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| object_failure())?;
-    let result = runtime.block_on(async {
+    let runtime = s3_runtime()?;
+    runtime.block_on(async {
         let request = tokio::time::timeout(REQUEST_TIMEOUT, s3_request(options));
         tokio::pin!(request);
         let mut interval = tokio::time::interval(Duration::from_millis(10));
@@ -685,9 +696,7 @@ fn bounded_s3_read(options: &S3Options, cancel: &AtomicBool) -> Result<Bytes> {
                 _ = interval.tick() => check_cancel(cancel)?,
             }
         }
-    });
-    runtime.shutdown_background();
-    result
+    })
 }
 
 fn check_schema(schema: &ParquetType, depth: usize, nodes: &mut usize) -> Result<()> {
