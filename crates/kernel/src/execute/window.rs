@@ -986,7 +986,7 @@ impl WindowPlan {
                 spill_runs.write_run(std::mem::take(&mut in_mem))?;
                 tickets.clear();
             }
-            spill_runs.merge_with_keys(&directions, cancel, process_row)?;
+            spill_runs.merge_with_keys(&directions, budget, cancel, process_row)?;
         } else {
             sort_key_runs(&mut in_mem, &directions, cancel)?;
             for (keys, row) in in_mem {

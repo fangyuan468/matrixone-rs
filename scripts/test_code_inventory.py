@@ -54,8 +54,11 @@ class DependencyCycleTests(unittest.TestCase):
             ("expr", "storage"),
             ("expr", "fulltext"),
             ("labels", "fulltext"),
+            ("fulltext", "expr"),
+            ("fulltext", "bind"),
             ("object_ids", "storage"),
             ("query", "execute"),
+            ("rocks", "object_ids"),
             ("views", "execute"),
         ):
             self.assertNotIn(forbidden, LEGACY_KERNEL_CYCLE_EDGES)

@@ -412,8 +412,7 @@ fn decode_candidate(
     Ok(Some(decode_row(bytes, projection).map_err(storage)?))
 }
 
-pub(crate) const SECONDARY_ENTRIES: TableDefinition<&str, u8> =
-    TableDefinition::new("secondary_indexes_v1");
+pub(crate) use crate::kv::SECONDARY_ENTRIES;
 
 pub(crate) fn secondary_key_values(
     table: &str,

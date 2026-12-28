@@ -1,5 +1,7 @@
 //! Fixed-domain vector expressions.
-use crate::batch::{BatchValue, DataChunk, SelectionVector, SlotId, TypedScalar, lease::Budget};
+use crate::batch::{
+    BatchValue, DataChunk, FixedColumnSlice, SelectionVector, SlotId, TypedScalar, lease::Budget,
+};
 #[cfg(test)]
 use crate::batch::{ChunkVector, DataBatch};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan, FixedDecimal};
@@ -1613,6 +1615,287 @@ impl BoundPredicate {
             cancel,
         )
     }
+    fn supports_infallible_fast_select(&self, chunk: &DataChunk) -> bool {
+        match self {
+            Self::IsNull { expr, .. } => {
+                matches!(expr.as_ref(), BoundExpr::Slot { slot, .. } if chunk.columns().get(slot.0 as usize).and_then(|c| c.flat_validity()).is_some())
+            }
+            Self::Compare { left, op, right } => {
+                Self::fast_compare_spec(left, op, right, chunk).is_some()
+            }
+            Self::And(left, right) => {
+                left.supports_infallible_fast_select(chunk)
+                    && right.supports_infallible_fast_select(chunk)
+            }
+            _ => false,
+        }
+    }
+
+    fn flip_cmp_op(op: &BinaryOperator) -> Option<BinaryOperator> {
+        Some(match op {
+            BinaryOperator::Eq => BinaryOperator::Eq,
+            BinaryOperator::NotEq => BinaryOperator::NotEq,
+            BinaryOperator::Lt => BinaryOperator::Gt,
+            BinaryOperator::LtEq => BinaryOperator::GtEq,
+            BinaryOperator::Gt => BinaryOperator::Lt,
+            BinaryOperator::GtEq => BinaryOperator::LtEq,
+            _ => return None,
+        })
+    }
+
+    fn fast_compare_spec<'a>(
+        left: &'a BoundExpr,
+        op: &BinaryOperator,
+        right: &'a BoundExpr,
+        chunk: &'a DataChunk,
+    ) -> Option<(usize, BinaryOperator, &'a Kind, &'a TypedScalar)> {
+        if !matches!(
+            op,
+            BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq
+        ) {
+            return None;
+        }
+        let (slot_idx, slot_kind, cmp_op, scalar) = match (left, right) {
+            (BoundExpr::Slot { slot, kind }, BoundExpr::Const(scalar)) => {
+                (slot.0 as usize, kind, op.clone(), scalar)
+            }
+            (BoundExpr::Const(scalar), BoundExpr::Slot { slot, kind }) => {
+                (slot.0 as usize, kind, Self::flip_cmp_op(op)?, scalar)
+            }
+            _ => return None,
+        };
+        let col = chunk.columns().get(slot_idx)?;
+        let slice = col.flat_fixed_slice()?;
+        let compatible = match (slice, slot_kind, scalar.kind(), scalar.value()) {
+            (_, _, _, Cell::Null) => true,
+            (FixedColumnSlice::Int(..), lk, rk, Cell::Int(_))
+                if lk.is_integer()
+                    && *lk != Kind::Uint64
+                    && rk.is_integer()
+                    && *rk != Kind::Uint64 =>
+            {
+                true
+            }
+            (FixedColumnSlice::UInt(..), Kind::Uint64, Kind::Uint64, Cell::UInt(_)) => true,
+            (FixedColumnSlice::Float(..), Kind::Float, Kind::Float, Cell::Float(v))
+                if !v.is_nan() =>
+            {
+                true
+            }
+            (FixedColumnSlice::DateDays(..), Kind::Date, Kind::Date, Cell::Date(s))
+                if crate::batch::canonical_date_days(s).is_some() =>
+            {
+                true
+            }
+            (
+                FixedColumnSlice::Decimal64(_, col_scale, _, _),
+                Kind::Decimal(..),
+                Kind::Decimal(..),
+                Cell::Decimal(s),
+            ) => crate::decimal::FixedDecimal::parse(s)
+                .is_some_and(|d| d.scale == col_scale && i64::try_from(d.coefficient).is_ok()),
+            (
+                FixedColumnSlice::Decimal128(_, col_scale, _, _),
+                Kind::Decimal(..),
+                Kind::Decimal(..),
+                Cell::Decimal(s),
+            ) => crate::decimal::FixedDecimal::parse(s).is_some_and(|d| d.scale == col_scale),
+            _ => false,
+        };
+        compatible.then_some((slot_idx, cmp_op, slot_kind, scalar))
+    }
+
+    fn eval_fast_over_indices(
+        &self,
+        chunk: &DataChunk,
+        indices: &[u32],
+        cancel: &AtomicBool,
+        out: &mut Vec<u32>,
+    ) -> Result<bool> {
+        #[inline]
+        fn bit_valid(bits: Option<&[u64]>, idx: usize) -> bool {
+            bits.is_none_or(|b| (b[idx / 64] & (1u64 << (idx % 64))) != 0)
+        }
+        #[inline]
+        fn cmp_ord<T: PartialOrd>(a: T, b: T, op: &BinaryOperator) -> bool {
+            match op {
+                BinaryOperator::Eq => a == b,
+                BinaryOperator::NotEq => a != b,
+                BinaryOperator::Lt => a < b,
+                BinaryOperator::LtEq => a <= b,
+                BinaryOperator::Gt => a > b,
+                BinaryOperator::GtEq => a >= b,
+                _ => false,
+            }
+        }
+        match self {
+            Self::IsNull { expr, negated } => {
+                let BoundExpr::Slot { slot, .. } = expr.as_ref() else {
+                    return Ok(false);
+                };
+                let Some((bits, start)) = chunk
+                    .columns()
+                    .get(slot.0 as usize)
+                    .and_then(|c| c.flat_validity())
+                else {
+                    return Ok(false);
+                };
+                if bits.is_none() {
+                    if *negated {
+                        out.extend_from_slice(indices);
+                    }
+                    return Ok(true);
+                }
+                for (step, &logical) in indices.iter().enumerate() {
+                    if (step & 63) == 0 {
+                        check_cancel(cancel)?;
+                    }
+                    let physical = chunk.selected().get(logical as usize)? as usize;
+                    let valid = bit_valid(bits, start + physical);
+                    if valid == *negated {
+                        out.push(logical);
+                    }
+                }
+                Ok(true)
+            }
+            Self::Compare { left, op, right } => {
+                let Some((slot_idx, cmp_op, _, scalar)) =
+                    Self::fast_compare_spec(left, op, right, chunk)
+                else {
+                    return Ok(false);
+                };
+                if *scalar.value() == Cell::Null {
+                    return Ok(true);
+                }
+                let Some(slice) = chunk.columns()[slot_idx].flat_fixed_slice() else {
+                    return Ok(false);
+                };
+                match (slice, scalar.value()) {
+                    (FixedColumnSlice::Int(vals, bits, start), Cell::Int(rhs)) => {
+                        let rhs = *rhs;
+                        for (step, &logical) in indices.iter().enumerate() {
+                            if (step & 63) == 0 {
+                                check_cancel(cancel)?;
+                            }
+                            let physical = chunk.selected().get(logical as usize)? as usize;
+                            if bit_valid(bits, start + physical)
+                                && cmp_ord(vals[physical], rhs, &cmp_op)
+                            {
+                                out.push(logical);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (FixedColumnSlice::UInt(vals, bits, start), Cell::UInt(rhs)) => {
+                        let rhs = *rhs;
+                        for (step, &logical) in indices.iter().enumerate() {
+                            if (step & 63) == 0 {
+                                check_cancel(cancel)?;
+                            }
+                            let physical = chunk.selected().get(logical as usize)? as usize;
+                            if bit_valid(bits, start + physical)
+                                && cmp_ord(vals[physical], rhs, &cmp_op)
+                            {
+                                out.push(logical);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (FixedColumnSlice::Float(vals, bits, start), Cell::Float(rhs)) => {
+                        let rhs = *rhs;
+                        for (step, &logical) in indices.iter().enumerate() {
+                            if (step & 63) == 0 {
+                                check_cancel(cancel)?;
+                            }
+                            let physical = chunk.selected().get(logical as usize)? as usize;
+                            if bit_valid(bits, start + physical)
+                                && cmp_ord(vals[physical], rhs, &cmp_op)
+                            {
+                                out.push(logical);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (FixedColumnSlice::DateDays(vals, bits, start), Cell::Date(s)) => {
+                        let Some(rhs) = crate::batch::canonical_date_days(s) else {
+                            return Ok(false);
+                        };
+                        for (step, &logical) in indices.iter().enumerate() {
+                            if (step & 63) == 0 {
+                                check_cancel(cancel)?;
+                            }
+                            let physical = chunk.selected().get(logical as usize)? as usize;
+                            if bit_valid(bits, start + physical)
+                                && cmp_ord(vals[physical], rhs, &cmp_op)
+                            {
+                                out.push(logical);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (FixedColumnSlice::Decimal64(vals, _, bits, start), Cell::Decimal(s)) => {
+                        let Some(rhs) = crate::decimal::FixedDecimal::parse(s)
+                            .and_then(|d| i64::try_from(d.coefficient).ok())
+                        else {
+                            return Ok(false);
+                        };
+                        for (step, &logical) in indices.iter().enumerate() {
+                            if (step & 63) == 0 {
+                                check_cancel(cancel)?;
+                            }
+                            let physical = chunk.selected().get(logical as usize)? as usize;
+                            if bit_valid(bits, start + physical)
+                                && cmp_ord(vals[physical], rhs, &cmp_op)
+                            {
+                                out.push(logical);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    (FixedColumnSlice::Decimal128(vals, _, bits, start), Cell::Decimal(s)) => {
+                        let Some(rhs) =
+                            crate::decimal::FixedDecimal::parse(s).map(|d| d.coefficient)
+                        else {
+                            return Ok(false);
+                        };
+                        for (step, &logical) in indices.iter().enumerate() {
+                            if (step & 63) == 0 {
+                                check_cancel(cancel)?;
+                            }
+                            let physical = chunk.selected().get(logical as usize)? as usize;
+                            if bit_valid(bits, start + physical)
+                                && cmp_ord(vals[physical], rhs, &cmp_op)
+                            {
+                                out.push(logical);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            Self::And(left, right) if right.supports_infallible_fast_select(chunk) => {
+                if !left.supports_infallible_fast_select(chunk) {
+                    return Ok(false);
+                }
+                let mut mid = Vec::with_capacity(indices.len());
+                if !left.eval_fast_over_indices(chunk, indices, cancel, &mut mid)? {
+                    return Ok(false);
+                }
+                if mid.is_empty() {
+                    return Ok(true);
+                }
+                right.eval_fast_over_indices(chunk, &mid, cancel, out)
+            }
+            _ => Ok(false),
+        }
+    }
+
     pub(super) fn select_with_env(
         &self,
         chunk: &DataChunk,
@@ -1634,6 +1917,41 @@ impl BoundPredicate {
         let _scratch = scratch.budget.reserve(bytes)?;
         let patterns = crate::like::Patterns::default();
         let mut rows = Vec::with_capacity(count);
+        if count != 0 {
+            if self.supports_infallible_fast_select(chunk) {
+                let all: Vec<u32> = (0..count)
+                    .map(|i| u32::try_from(i).map_err(|_| bad("selection too large")))
+                    .collect::<Result<_>>()?;
+                if self.eval_fast_over_indices(chunk, &all, cancel, &mut rows)? {
+                    return SelectionVector::from_indices(&scratch.budget, &rows);
+                }
+                rows.clear();
+            } else if let Self::And(left, right) = self
+                && right.supports_infallible_fast_select(chunk)
+            {
+                let mut left_rows = Vec::with_capacity(count);
+                for i in 0..count {
+                    check_cancel(cancel)?;
+                    if left.row_with_env(
+                        chunk,
+                        chunk.selected().get(i)? as usize,
+                        env,
+                        cancel,
+                        &patterns,
+                    )? == Some(true)
+                    {
+                        left_rows.push(u32::try_from(i).map_err(|_| bad("selection too large"))?);
+                    }
+                }
+                if left_rows.is_empty() {
+                    return SelectionVector::from_indices(&scratch.budget, &rows);
+                }
+                if right.eval_fast_over_indices(chunk, &left_rows, cancel, &mut rows)? {
+                    return SelectionVector::from_indices(&scratch.budget, &rows);
+                }
+                rows.clear();
+            }
+        }
         #[cfg(test)]
         let batch_enabled = !crate::exec_guard::batch_subquery_disabled();
         #[cfg(not(test))]
@@ -2490,5 +2808,113 @@ mod r1_regression_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn vectorized_fast_select_matches_row_eval_across_types_and_nulls() {
+        let slot = |i: u16, kind: Kind| BoundExpr::Slot {
+            slot: SlotId(i),
+            kind,
+        };
+        let constant =
+            |kind: Kind, value: Cell| BoundExpr::Const(TypedScalar::new(kind, value).unwrap());
+        let cmp = |left: BoundExpr, op: BinaryOperator, right: BoundExpr| BoundPredicate::Compare {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let budget = Budget::new(4 * 1024 * 1024);
+        let cancel = AtomicBool::new(false);
+        let rows_data = vec![
+            vec![
+                Cell::Int(10),
+                Cell::Date("2026-01-01".into()),
+                Cell::Decimal("1.50".into()),
+            ],
+            vec![Cell::Null, Cell::Null, Cell::Null],
+            vec![
+                Cell::Int(20),
+                Cell::Date("2026-06-15".into()),
+                Cell::Decimal("2.50".into()),
+            ],
+            vec![
+                Cell::Int(30),
+                Cell::Date("2026-12-31".into()),
+                Cell::Decimal("3.50".into()),
+            ],
+        ];
+        let input = crate::execute::chunk(
+            &rows_data,
+            vec![Kind::Int, Kind::Date, Kind::Decimal(10, 2)],
+            &budget,
+        );
+        let predicates = vec![
+            BoundPredicate::IsNull {
+                expr: Box::new(slot(0, Kind::Int)),
+                negated: false,
+            },
+            BoundPredicate::IsNull {
+                expr: Box::new(slot(0, Kind::Int)),
+                negated: true,
+            },
+            cmp(
+                slot(0, Kind::Int),
+                BinaryOperator::GtEq,
+                constant(Kind::Int, Cell::Int(20)),
+            ),
+            cmp(
+                constant(Kind::Date, Cell::Date("2026-06-15".into())),
+                BinaryOperator::LtEq,
+                slot(1, Kind::Date),
+            ),
+            cmp(
+                slot(2, Kind::Decimal(10, 2)),
+                BinaryOperator::Eq,
+                constant(Kind::Decimal(10, 2), Cell::Decimal("2.50".into())),
+            ),
+            BoundPredicate::And(
+                Box::new(cmp(
+                    slot(0, Kind::Int),
+                    BinaryOperator::Gt,
+                    constant(Kind::Int, Cell::Int(10)),
+                )),
+                Box::new(cmp(
+                    slot(2, Kind::Decimal(10, 2)),
+                    BinaryOperator::Lt,
+                    constant(Kind::Decimal(10, 2), Cell::Decimal("3.50".into())),
+                )),
+            ),
+            cmp(
+                slot(0, Kind::Int),
+                BinaryOperator::Eq,
+                constant(Kind::Int, Cell::Null),
+            ),
+        ];
+        let mut scratch = ExprScratch::new(&budget);
+        let env = EvalEnv {
+            division_by_zero_is_error: true,
+            subqueries: None,
+            context: None,
+            view: None,
+            fulltext: None,
+        };
+        let patterns = crate::like::Patterns::default();
+        for pred in predicates {
+            assert!(pred.supports_infallible_fast_select(&input));
+            let fast = pred.select(&input, &mut scratch, &cancel).unwrap();
+            let mut expected = Vec::new();
+            for i in 0..input.selected().len() {
+                let physical = input.selected().get(i).unwrap() as usize;
+                if pred
+                    .row_with_env(&input, physical, &env, &cancel, &patterns)
+                    .unwrap()
+                    == Some(true)
+                {
+                    expected.push(i as u32);
+                }
+            }
+            let got: Vec<u32> = (0..fast.len()).map(|i| fast.get(i).unwrap()).collect();
+            assert_eq!(got, expected);
+        }
     }
 }

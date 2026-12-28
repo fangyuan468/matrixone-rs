@@ -9,15 +9,15 @@ use sqlparser::ast::{
 };
 
 use super::{
-    CORR_PLACEHOLDER_PREFIX, OUTER_SLOT_PREFIX, SUBQUERY_PLACEHOLDER_PREFIX, SharedCompile,
-    SharedSubqueryBuild,
+    SharedCompile, SharedSubqueryBuild,
     aggregate::{PostAggregate, agg_slot_index, contains_aggregate, simple_function_args},
     expr::{
         CompileEnv, collect_slots, collect_slots_with, combine_conjuncts,
-        compile_bound_expr_with_custom, fold_constant_ast, outer_slot_index, placeholder_index,
-        slot_index, slot_lookup_map, split_conjuncts, supported_column_kind, supported_key_kind,
+        compile_bound_expr_with_custom, fold_constant_ast, outer_slot_index, slot_index,
+        slot_lookup_map, split_conjuncts, supported_column_kind, supported_key_kind,
     },
     join::{assemble_join_pipeline, build_leaf_node, classify_inner_predicates, plan_join_order},
+    logical::InternalRef,
     select::{
         BoundClauses, CompiledSelectPlan, JoinTree, ParsedSource, compile_select_input,
         compile_select_with_state, expand_select_wildcards, parse_select_inputs,
@@ -182,10 +182,7 @@ pub(super) fn detached_probe(expr: &Expr) -> Option<(usize, &[Expr])> {
     let Expr::Tuple(args) = expr.as_ref() else {
         return None;
     };
-    Some((
-        placeholder_index(marker, SUBQUERY_PLACEHOLDER_PREFIX)?,
-        args,
-    ))
+    Some((InternalRef::subquery_slot(marker)?, args))
 }
 
 fn detach_subquery(
@@ -402,9 +399,7 @@ fn detach_subquery(
     });
     *expr = Expr::InList {
         expr: Box::new(Expr::Tuple(args)),
-        list: vec![Expr::Value(Value::Placeholder(format!(
-            "{SUBQUERY_PLACEHOLDER_PREFIX}{index}"
-        )))],
+        list: vec![InternalRef::Subquery(index).to_expr()],
         negated: false,
     };
     Ok(Some(slots))
@@ -2612,7 +2607,7 @@ pub(super) fn bind_correlated_expr(
                 ColumnLookup::NotFound => match resolve(outer_inputs, outer_ranges) {
                     ColumnLookup::Found { slot, .. } => {
                         *used_outer = true;
-                        format!("{OUTER_SLOT_PREFIX}{slot}")
+                        InternalRef::outer_slot_name(slot)
                     }
                     _ => return false,
                 },
@@ -3407,9 +3402,7 @@ pub(super) fn rewrite_corr_scalar_in_expr(
             )? {
                 let idx = corr_joins.len();
                 corr_joins.push(spec);
-                *expr = Expr::Value(Value::Placeholder(format!(
-                    "{CORR_PLACEHOLDER_PREFIX}{idx}"
-                )));
+                *expr = InternalRef::CorrelatedJoin(idx).to_expr();
             }
             Ok(())
         }
@@ -3548,9 +3541,9 @@ pub(super) fn rewrite_corr_scalar_in_expr(
 }
 
 pub(super) fn replace_corr_placeholders(expr: &mut Expr, corr_joins: &[CorrelatedJoinSpec]) {
-    if let Some(idx) = placeholder_index(expr, CORR_PLACEHOLDER_PREFIX) {
+    if let Some(idx) = InternalRef::correlated_slot(expr) {
         let syn_g = corr_joins[idx].syn_global;
-        *expr = Expr::Identifier(Ident::new(format!("__mors_join_{syn_g}")));
+        *expr = InternalRef::JoinSlot(syn_g).to_expr();
         return;
     }
     match expr {

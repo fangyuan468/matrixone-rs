@@ -213,6 +213,13 @@ impl FlatLease {
             len,
         })
     }
+    pub(crate) fn fixed_slice(&self) -> Option<super::FixedColumnSlice<'_>> {
+        self.owner.batch.columns[self.column].fixed_slice(self.start, self.len)
+    }
+    pub(crate) fn validity_slice(&self) -> Option<(Option<&[u64]>, usize)> {
+        let bits = self.owner.batch.columns[self.column].validity_bitmap()?;
+        Some((bits, self.start))
+    }
     pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
         if row >= self.len {
             return Err(bad("invalid lease row"));

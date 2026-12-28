@@ -233,7 +233,7 @@ impl<'a> Source<'a> {
         let types = format!("{}:{}", K::NAME, V::NAME);
         let valid = |found: &[u8]| {
             found == types.as_bytes()
-                || (def.name() == crate::storage::DATABASE_IDS.name()
+                || (def.name() == super::DATABASE_IDS.name()
                     && types == "&str:u64"
                     && found == DATABASE_IDS_WITH_CREATE_SQL)
         };
@@ -373,7 +373,7 @@ impl ReadTransaction {
     {
         use crate::types::{Error, storage};
         let table = self
-            .open_table_with_io(crate::storage::CATALOG, gate)
+            .open_table_with_io(super::CATALOG, gate)
             .map_err(super::scan_read_error)?;
         let logical = key_bytes::<&str>(&table.prefix, &key);
         self.scan_borrowed_record_with_io(&logical, gate, |bytes| {
@@ -388,13 +388,13 @@ impl ReadTransaction {
         })
     }
     pub(crate) fn open_workspace_entries(&self) -> Result<Table<'_, &'static str, u8>> {
-        self.open_workspace_table(crate::storage::SECONDARY_ENTRIES)
+        self.open_workspace_table(super::SECONDARY_ENTRIES)
     }
     fn open_workspace_table<K: Key + 'static, V: Value + 'static>(
         &self,
         def: TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>> {
-        if def.name() != crate::storage::SECONDARY_ENTRIES.name() {
+        if def.name() != super::SECONDARY_ENTRIES.name() {
             return Err(io::Error::other("workspace table not permitted"));
         }
         if self.sql_writes().is_none() {
@@ -422,22 +422,14 @@ impl ReadTransaction {
 impl WriteTransaction {
     /// Stored in the same batch as the database identity and its creation text.
     pub(crate) fn database_create_sql_enabled(&self) -> Result<bool> {
-        let marker = [
-            b"\0".as_slice(),
-            crate::storage::DATABASE_IDS.name().as_bytes(),
-        ]
-        .concat();
+        let marker = [b"\0".as_slice(), super::DATABASE_IDS.name().as_bytes()].concat();
         Ok(Source::Write(self).get(&marker)?.as_deref() == Some(DATABASE_IDS_WITH_CREATE_SQL))
     }
 
     pub(crate) fn enable_database_create_sql(&self) -> Result<()> {
         if !self.database_create_sql_enabled()? {
-            self.open_table(crate::storage::DATABASE_IDS)?;
-            let marker = [
-                b"\0".as_slice(),
-                crate::storage::DATABASE_IDS.name().as_bytes(),
-            ]
-            .concat();
+            self.open_table(super::DATABASE_IDS)?;
+            let marker = [b"\0".as_slice(), super::DATABASE_IDS.name().as_bytes()].concat();
             self.physical_put(marker, DATABASE_IDS_WITH_CREATE_SQL)?;
         }
         Ok(())

@@ -64,9 +64,7 @@ LEGACY_MODULE_ALLOW_FILES = frozenset()
 # sources (including nested subdirectories). Never add an edge; remove entries
 # as cycles are broken.
 LEGACY_KERNEL_CYCLE_EDGES = frozenset({
-    ("bind", "fulltext"),
     ("context", "execute"),
-    ("rocks", "object_ids"),
     ("rocks", "storage"),
 })
 

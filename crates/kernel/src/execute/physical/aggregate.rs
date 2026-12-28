@@ -640,7 +640,10 @@ impl<'a> DistinctCounts<'a> {
             self.buckets
                 .resize(PARTITIONS * BUCKETS_PER_PART, SpillBucket::default());
         }
-        let parts = self.parts.as_mut().unwrap();
+        let parts = self
+            .parts
+            .as_mut()
+            .ok_or_else(|| bad("missing spilled count-distinct partitions"))?;
         let hash = self.keys.hasher().hash_one(&key);
         #[cfg(test)]
         let hash = if FORCE_DISTINCT_COLLISIONS.get() {

@@ -487,6 +487,9 @@ pub(super) fn documents(
     }
 }
 
+pub(crate) type PredicateEval<'a> =
+    dyn Fn(&Expr, &Schema, &[Cell], EvalContext<'_>) -> Result<Option<bool>> + 'a;
+
 pub(crate) fn candidates(
     view: &View<'_>,
     table: &str,
@@ -494,6 +497,7 @@ pub(crate) fn candidates(
     selection: &Expr,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+    eval_predicate: &PredicateEval<'_>,
 ) -> Result<Option<Vec<String>>> {
     // A disjunction is safe only when every arm has an indexed superset.
     // Union identities, then let the normal executor re-evaluate the OR.
@@ -510,10 +514,12 @@ pub(crate) fn candidates(
         right,
     } = unwrapped
     {
-        let Some(left) = candidates(view, table, schema, left, context, cancel)? else {
+        let Some(left) = candidates(view, table, schema, left, context, cancel, eval_predicate)?
+        else {
             return Ok(None);
         };
-        let Some(right) = candidates(view, table, schema, right, context, cancel)? else {
+        let Some(right) = candidates(view, table, schema, right, context, cancel, eval_predicate)?
+        else {
             return Ok(None);
         };
         let mut rows = BTreeSet::new();
@@ -541,7 +547,8 @@ pub(crate) fn candidates(
                     op: BinaryOperator::Or,
                     ..
                 }
-            ) && let Some(rows) = candidates(view, table, schema, arm, context, cancel)?
+            ) && let Some(rows) =
+                candidates(view, table, schema, arm, context, cancel, eval_predicate)?
             {
                 return Ok(Some(rows));
             }
@@ -707,9 +714,7 @@ pub(crate) fn candidates(
         view.for_each_row(table, cancel, None, None, &mut |(key, row)| {
             let mut matches = true;
             for predicate in &predicates {
-                match crate::expr::eval(predicate, Some(schema), &row, context)
-                    .and_then(crate::expr::truth)
-                {
+                match eval_predicate(predicate, schema, &row, context) {
                     Ok(Some(true)) => {}
                     Ok(_) => matches = false,
                     Err(_) => {

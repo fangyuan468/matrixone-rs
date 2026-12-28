@@ -629,6 +629,13 @@ pub(super) fn execute(
                     &physical,
                     database_id,
                     at,
+                    &mut |tx, count| {
+                        crate::object_ids::reserve_column_ids_in(
+                            tx,
+                            crate::object_ids::ColumnIdKind::Row,
+                            count,
+                        )
+                    },
                 )
                 .map_err(invalid)?;
                 check_cancel(&session.cancel)?;
@@ -673,8 +680,14 @@ pub(super) fn execute(
                 .ok_or_else(|| storage("missing relation identity"))?;
             tx.history_reject_replaced_target(&physical, current_id, at)
                 .map_err(invalid)?;
-            tx.restore_history_policy(&policy_key, &physical, at)
-                .map_err(invalid)?;
+            tx.restore_history_policy(&policy_key, &physical, at, &mut |tx, count| {
+                crate::object_ids::reserve_column_ids_in(
+                    tx,
+                    crate::object_ids::ColumnIdKind::Row,
+                    count,
+                )
+            })
+            .map_err(invalid)?;
         }
         Err(error) if error.code == 1146 => {
             view.database_exists(&database)?;

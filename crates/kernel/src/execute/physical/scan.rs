@@ -461,6 +461,10 @@ impl ScanOp {
                 filter,
                 context,
                 exec.cancel,
+                &|predicate, schema, row, ctx| {
+                    crate::expr::eval(predicate, Some(schema), row, ctx)
+                        .and_then(crate::expr::truth)
+                },
             )?
         {
             let key_bytes = keys.iter().map(String::capacity).sum::<usize>();

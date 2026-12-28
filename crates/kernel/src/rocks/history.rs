@@ -1203,6 +1203,11 @@ impl WriteTransaction {
         policy_key: &str,
         table: &str,
         at: u64,
+        reserve_row_ids: &mut dyn FnMut(
+            &WriteTransaction,
+            u64,
+        )
+            -> crate::types::Result<std::ops::RangeInclusive<u64>>,
     ) -> Result<()> {
         let bytes = self
             .tx
@@ -1243,6 +1248,7 @@ impl WriteTransaction {
                 .id
                 .ok_or_else(|| io::Error::other("missing history table identity"))?,
             at,
+            reserve_row_ids,
         )
     }
 
@@ -1255,6 +1261,11 @@ impl WriteTransaction {
         database: &str,
         database_id: u64,
         at: u64,
+        reserve_row_ids: &mut dyn FnMut(
+            &WriteTransaction,
+            u64,
+        )
+            -> crate::types::Result<std::ops::RangeInclusive<u64>>,
     ) -> Result<()> {
         let policy_bytes = self
             .tx
@@ -1393,6 +1404,7 @@ impl WriteTransaction {
                 policy_name,
                 std::str::from_utf8(name).map_err(io::Error::other)?,
                 at,
+                reserve_row_ids,
             )?;
         }
         Ok(())
@@ -1401,7 +1413,17 @@ impl WriteTransaction {
     /// Reconstruct all row identities while holding the same single-writer
     /// transaction used for publishing the restored rows. Caller must abort on
     /// any error. This deliberately excludes indexed and dependent tables.
-    pub(crate) fn restore_history(&self, table: &str, id: u64, at: u64) -> Result<()> {
+    pub(crate) fn restore_history(
+        &self,
+        table: &str,
+        id: u64,
+        at: u64,
+        reserve_row_ids: &mut dyn FnMut(
+            &WriteTransaction,
+            u64,
+        )
+            -> crate::types::Result<std::ops::RangeInclusive<u64>>,
+    ) -> Result<()> {
         let rule_bytes = self
             .tx
             .get(key(RULE, table.as_bytes()))
@@ -1492,13 +1514,7 @@ impl WriteTransaction {
             table,
             &schema,
             &desired,
-            &mut |count| {
-                crate::object_ids::reserve_column_ids_in(
-                    self,
-                    crate::object_ids::ColumnIdKind::Row,
-                    count,
-                )
-            },
+            &mut |count| reserve_row_ids(self, count),
             &mut || {
                 #[cfg(test)]
                 crate::ownership::checkpoint("pitr_restore_row")?;
@@ -2236,7 +2252,13 @@ mod tests {
             );
             drop(read);
             let tx = db.begin_write()?;
-            tx.restore_history("default.t", id, physical)?;
+            tx.restore_history("default.t", id, physical, &mut |tx, count| {
+                crate::object_ids::reserve_column_ids_in(
+                    tx,
+                    crate::object_ids::ColumnIdKind::Row,
+                    count,
+                )
+            })?;
             let tx_id = *crate::object_ids::reserve_column_ids_in(
                 &tx,
                 crate::object_ids::ColumnIdKind::Transaction,

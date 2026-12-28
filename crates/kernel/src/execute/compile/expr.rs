@@ -7,10 +7,10 @@ use sqlparser::ast::{
 };
 
 use super::{
-    CORR_PLACEHOLDER_PREFIX, OUTER_SLOT_PREFIX, SUBQUERY_PLACEHOLDER_PREFIX,
     aggregate::{
         contains_aggregate, is_aggregate_name, is_distinct_function, simple_function_args,
     },
+    logical::InternalRef,
     subquery::detached_probe,
 };
 use crate::{
@@ -25,17 +25,11 @@ use crate::{
 };
 
 pub(super) fn slot_index(expr: &Expr) -> Option<usize> {
-    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    id.value.strip_prefix("__mors_join_")?.parse().ok()
+    InternalRef::join_slot(expr)
 }
 
 pub(super) fn outer_slot_index(expr: &Expr) -> Option<usize> {
-    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    id.value.strip_prefix(OUTER_SLOT_PREFIX)?.parse().ok()
+    InternalRef::outer_slot(expr)
 }
 
 pub(super) fn placeholder_index(expr: &Expr, prefix: &str) -> Option<usize> {
@@ -428,18 +422,11 @@ pub(super) fn collect_slots_with(
                     ControlFlow::Continue(())
                 }
                 Expr::Identifier(id) => {
-                    if let Some(index) = id
-                        .value
-                        .strip_prefix("__mors_join_")
-                        .and_then(|s| s.parse::<usize>().ok())
-                    {
+                    if let Some(index) = InternalRef::join_slot_from_name(&id.value) {
                         self.out.insert(index);
                         ControlFlow::Continue(())
                     } else if let Some(outer_set) = self.outer_out.as_deref_mut()
-                        && let Some(index) = id
-                            .value
-                            .strip_prefix(OUTER_SLOT_PREFIX)
-                            .and_then(|s| s.parse::<usize>().ok())
+                        && let Some(index) = InternalRef::outer_slot_from_name(&id.value)
                     {
                         outer_set.insert(index);
                         ControlFlow::Continue(())
@@ -481,7 +468,7 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
             Expr::Identifier(Ident::new(&field.name))
         }
         Expr::Value(_) | Expr::TypedString { .. } => {
-            if placeholder_index(expr, SUBQUERY_PLACEHOLDER_PREFIX).is_some() {
+            if InternalRef::subquery_slot(expr).is_some() {
                 return None;
             }
             expr.clone()
@@ -852,9 +839,7 @@ fn compile_scalar_fallback(
             if matches!(node, Expr::Function(function) if function.over.is_some()) {
                 return ControlFlow::Break(());
             }
-            if placeholder_index(node, SUBQUERY_PLACEHOLDER_PREFIX).is_some()
-                || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
-            {
+            if InternalRef::is_subquery_or_corr(node) {
                 return ControlFlow::Break(());
             }
             if let Some(lookup) = self.custom

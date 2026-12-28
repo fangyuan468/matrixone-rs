@@ -36,6 +36,8 @@ pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new
 pub(crate) const DATABASE_CREATE_SQL: TableDefinition<u64, &str> =
     TableDefinition::new("database_create_sql_v1");
 pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+pub(crate) const SECONDARY_ENTRIES: TableDefinition<&str, u8> =
+    TableDefinition::new("secondary_indexes_v1");
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 
@@ -1011,6 +1013,7 @@ impl Inner {
 struct WriterLease(Arc<Inner>, bool, bool);
 impl Drop for WriterLease {
     fn drop(&mut self) {
+        let _order = crate::lock_order::enter(crate::lock_order::LockLevel::RocksWriting);
         let mut state = self.0.writing.lock().unwrap_or_else(|err| err.into_inner());
         if self.1 {
             state.shared -= 1;
@@ -1131,6 +1134,7 @@ impl ReadTransaction {
         } else {
             owner.visibility.read()?
         };
+        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut protection = owner
             .column_protection
             .lock()
@@ -1147,6 +1151,7 @@ impl ReadTransaction {
             .unwrap_or(0);
         *protection.snapshots.entry(watermark).or_default() += 1;
         drop(protection);
+        drop(_prot_order);
         drop(_visible);
         // SAFETY: the private snapshot is dropped before _owner and the Arc
         // allocation does not move when the transaction moves between sessions.

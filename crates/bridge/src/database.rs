@@ -32,11 +32,47 @@ struct Connection {
 // One slot per session, already sized for Reply. Avoid boxing on every continuation.
 #[allow(clippy::large_enum_variant)]
 enum PendingPayload {
-    Reply(Reply),
+    Reply {
+        reply: Reply,
+        _bytes: typed_batch::PendingBytesGuard,
+    },
     PreEncodedBatches {
         batches: VecDeque<Vec<u8>>,
         bytes: typed_batch::PendingBytesGuard,
     },
+}
+
+fn estimate_reply_bytes(reply: &Reply) -> usize {
+    let mut total = 0usize;
+    for row in &reply.rows {
+        total = total.saturating_add(std::mem::size_of::<Vec<Cell>>());
+        for cell in row {
+            total = total.saturating_add(std::mem::size_of::<Cell>());
+            let extra = match cell {
+                Cell::Text(s)
+                | Cell::Json(s)
+                | Cell::Decimal(s)
+                | Cell::Date(s)
+                | Cell::DateTime(s)
+                | Cell::Timestamp(s) => s.len(),
+                Cell::Binary(b) => b.len(),
+                Cell::Vector(v) => v.len().saturating_mul(std::mem::size_of::<f32>()),
+                Cell::Vector64(v) => v.len().saturating_mul(std::mem::size_of::<f64>()),
+                _ => 0,
+            };
+            total = total.saturating_add(extra);
+        }
+    }
+    total
+}
+
+fn pending_reply_payload(reply: Reply) -> Result<PendingPayload> {
+    let mut bytes = typed_batch::PendingBytesGuard::default();
+    bytes.try_reserve(estimate_reply_bytes(&reply))?;
+    Ok(PendingPayload::Reply {
+        reply,
+        _bytes: bytes,
+    })
 }
 struct Pending {
     payload: PendingPayload,
@@ -530,13 +566,16 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .ok_or_else(|| internal("no result continuation"))?
             };
             let value = match stored.payload {
-                PendingPayload::Reply(reply) => frame_reply(
-                    &connection,
-                    reply,
-                    stored.stage,
-                    stored.sequence,
-                    stored.status,
-                ),
+                PendingPayload::Reply { reply, _bytes } => {
+                    drop(_bytes);
+                    frame_reply(
+                        &connection,
+                        reply,
+                        stored.stage,
+                        stored.sequence,
+                        stored.status,
+                    )
+                }
                 PendingPayload::PreEncodedBatches {
                     mut batches,
                     mut bytes,
@@ -546,7 +585,13 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                         .ok_or_else(|| internal("missing pre-encoded typed batch"))?;
                     bytes.release(frame.len());
                     let (payload, stage) = if batches.is_empty() {
-                        (PendingPayload::Reply(Reply::default()), 3)
+                        (
+                            PendingPayload::Reply {
+                                reply: Reply::default(),
+                                _bytes: typed_batch::PendingBytesGuard::default(),
+                            },
+                            3,
+                        )
                     } else {
                         (PendingPayload::PreEncodedBatches { batches, bytes }, 2)
                     };
@@ -818,11 +863,12 @@ fn frame_reply(
 ) -> Result<Vec<u8>> {
     if stage == 1 {
         let frame = typed_batch::encode_schema(&reply)?;
+        let payload = pending_reply_payload(reply)?;
         *connection
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-            payload: PendingPayload::Reply(reply),
+            payload,
             stage: 2,
             sequence: 1,
             status,
@@ -830,19 +876,25 @@ fn frame_reply(
         return Ok(frame);
     }
     if stage == 2 {
-        let next = typed_batch::detach_typed_batch(&mut reply)?.map(|rest| Pending {
-            payload: PendingPayload::Reply(rest),
-            stage: 2,
-            sequence: sequence + 1,
-            status,
-        });
+        let next = match typed_batch::detach_typed_batch(&mut reply)? {
+            Some(rest) => Some(Pending {
+                payload: pending_reply_payload(rest)?,
+                stage: 2,
+                sequence: sequence + 1,
+                status,
+            }),
+            None => None,
+        };
         let frame = typed_batch::encode_batch(&reply, sequence)?;
         *connection
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = next.or_else(|| {
             Some(Pending {
-                payload: PendingPayload::Reply(Reply::default()),
+                payload: PendingPayload::Reply {
+                    reply: Reply::default(),
+                    _bytes: typed_batch::PendingBytesGuard::default(),
+                },
                 stage: 3,
                 sequence: sequence + 1,
                 status,
@@ -855,7 +907,10 @@ fn frame_reply(
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-            payload: PendingPayload::Reply(Reply::default()),
+            payload: PendingPayload::Reply {
+                reply: Reply::default(),
+                _bytes: typed_batch::PendingBytesGuard::default(),
+            },
             stage: 4,
             sequence: sequence + 1,
             status,
@@ -867,11 +922,12 @@ fn frame_reply(
     }
     if let Some(rest) = reply.detach_continuation()? {
         reply.cursor = 1;
+        let payload = pending_reply_payload(rest)?;
         *connection
             .pending
             .lock()
             .map_err(|_| internal("session poisoned"))? = Some(Pending {
-            payload: PendingPayload::Reply(rest),
+            payload,
             stage: 0,
             sequence: 0,
             status,

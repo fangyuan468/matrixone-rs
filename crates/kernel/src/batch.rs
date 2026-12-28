@@ -663,7 +663,77 @@ enum Vector {
     Projected(VectorData<RawCell>),
 }
 
+pub(crate) enum FixedColumnSlice<'a> {
+    Int(&'a [i64], Option<&'a [u64]>, usize),
+    UInt(&'a [u64], Option<&'a [u64]>, usize),
+    Float(&'a [f64], Option<&'a [u64]>, usize),
+    DateDays(&'a [i32], Option<&'a [u64]>, usize),
+    Decimal64(&'a [i64], usize, Option<&'a [u64]>, usize),
+    Decimal128(&'a [i128], usize, Option<&'a [u64]>, usize),
+}
+
 impl Vector {
+    pub(crate) fn fixed_slice(&self, start: usize, len: usize) -> Option<FixedColumnSlice<'_>> {
+        let end = start.checked_add(len)?;
+        match self {
+            Self::Int(v) => Some(FixedColumnSlice::Int(
+                v.values.get(start..end)?,
+                v.validity.as_deref(),
+                start,
+            )),
+            Self::UInt(v) => Some(FixedColumnSlice::UInt(
+                v.values.get(start..end)?,
+                v.validity.as_deref(),
+                start,
+            )),
+            Self::Float(v) => Some(FixedColumnSlice::Float(
+                v.values.get(start..end)?,
+                v.validity.as_deref(),
+                start,
+            )),
+            Self::Date(DateColumn::Days(v)) => Some(FixedColumnSlice::DateDays(
+                v.values.get(start..end)?,
+                v.validity.as_deref(),
+                start,
+            )),
+            Self::Decimal(DecimalColumn::Narrow(v, scale)) => Some(FixedColumnSlice::Decimal64(
+                v.values.get(start..end)?,
+                *scale,
+                v.validity.as_deref(),
+                start,
+            )),
+            Self::Decimal(DecimalColumn::Fixed(v, scale)) => Some(FixedColumnSlice::Decimal128(
+                v.values.get(start..end)?,
+                *scale,
+                v.validity.as_deref(),
+                start,
+            )),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn validity_bitmap(&self) -> Option<Option<&[u64]>> {
+        match self {
+            Self::Ignored => None,
+            Self::Int(v) | Self::Time(v) => Some(v.validity.as_deref()),
+            Self::UInt(v) => Some(v.validity.as_deref()),
+            Self::Float(v) => Some(v.validity.as_deref()),
+            Self::Date(DateColumn::Days(v)) => Some(v.validity.as_deref()),
+            Self::Date(DateColumn::Legacy(v)) | Self::DateTime(v) | Self::Timestamp(v) => {
+                Some(v.validity.as_deref())
+            }
+            Self::Decimal(DecimalColumn::Narrow(v, _)) => Some(v.validity.as_deref()),
+            Self::Decimal(DecimalColumn::Fixed(v, _)) => Some(v.validity.as_deref()),
+            Self::Decimal(DecimalColumn::Legacy(v)) => Some(v.validity.as_deref()),
+            Self::Text(v) => Some(v.validity.as_deref()),
+            Self::Binary(v)
+            | Self::Json(v)
+            | Self::Float32(v)
+            | Self::Vector64(v)
+            | Self::Projected(v) => Some(v.validity.as_deref()),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Ignored => 0,
@@ -1509,6 +1579,20 @@ impl ChunkVector {
             return Err(bad("expected one output column"));
         }
         Ok(charged.columns.remove(0))
+    }
+    pub(crate) fn flat_fixed_slice(&self) -> Option<FixedColumnSlice<'_>> {
+        match self {
+            Self::Flat(v) => v.fixed_slice(),
+            #[cfg(test)]
+            Self::Const(_) | Self::Dict { .. } => None,
+        }
+    }
+    pub(crate) fn flat_validity(&self) -> Option<(Option<&[u64]>, usize)> {
+        match self {
+            Self::Flat(v) => v.validity_slice(),
+            #[cfg(test)]
+            Self::Const(_) | Self::Dict { .. } => None,
+        }
     }
     pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
         match self {

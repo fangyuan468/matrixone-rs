@@ -39,7 +39,7 @@ pub(crate) struct PendingBytesGuard {
 }
 
 impl PendingBytesGuard {
-    fn try_reserve(&mut self, add: usize) -> KernelResult<()> {
+    pub(crate) fn try_reserve(&mut self, add: usize) -> KernelResult<()> {
         if add == 0 {
             return Ok(());
         }

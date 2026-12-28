@@ -1,6 +1,7 @@
 //! Physical visibility gate for snapshots and non-locking latest reads.
 //!
 //! Only the commit owner may close the gate around native publication.
+use crate::lock_order::{LockLevel, LockOrderGuard, enter as lock_enter};
 use std::io;
 use std::sync::{
     RwLock, RwLockReadGuard,
@@ -16,7 +17,9 @@ pub(super) struct Visibility {
 
 pub(super) struct ReadGuard<'a> {
     _gate: RwLockReadGuard<'a, ()>,
+    _gate_order: Option<LockOrderGuard>,
     _reader_gate: Option<RwLockReadGuard<'a, ()>>,
+    _reader_order: Option<LockOrderGuard>,
 }
 
 impl Visibility {
@@ -30,10 +33,12 @@ impl Visibility {
     }
 
     pub(super) fn read(&self) -> io::Result<ReadGuard<'_>> {
+        let gate_order = lock_enter(LockLevel::VisibilityGate);
         let gate = self
             .gate
             .read()
             .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
+        let reader_order = lock_enter(LockLevel::VisibilityReaderGate);
         let reader_gate = self
             .reader_gate
             .read()
@@ -41,19 +46,24 @@ impl Visibility {
         self.check_open()?;
         Ok(ReadGuard {
             _gate: gate,
+            _gate_order: Some(gate_order),
             _reader_gate: Some(reader_gate),
+            _reader_order: Some(reader_order),
         })
     }
 
     /// Do not wait while the caller holds a native key lock.
     pub(super) fn try_read(&self) -> io::Result<ReadGuard<'_>> {
+        // Non-blocking try_read never waits, so it cannot participate in a lock-order deadlock.
         let gate = self.gate.try_read().map_err(|_| {
             io::Error::other("physical visibility gate unavailable; abort transaction")
         })?;
         self.check_open()?;
         Ok(ReadGuard {
             _gate: gate,
+            _gate_order: None,
             _reader_gate: None,
+            _reader_order: None,
         })
     }
 
@@ -80,6 +90,7 @@ impl Visibility {
     /// Close blocking snapshot readers around a synchronous commit without
     /// aborting concurrent shared writers calling `try_read`.
     pub(super) fn close_readers(&self) -> io::Result<ClosedReaders<'_>> {
+        let reader_order = lock_enter(LockLevel::VisibilityReaderGate);
         let reader_gate = self
             .reader_gate
             .write()
@@ -88,6 +99,7 @@ impl Visibility {
         Ok(ClosedReaders {
             visibility: self,
             _reader_gate: reader_gate,
+            _reader_order: reader_order,
             durable: false,
             entered: false,
         })
@@ -133,6 +145,7 @@ impl Drop for Closed<'_> {
 pub(super) struct ClosedReaders<'a> {
     visibility: &'a Visibility,
     _reader_gate: std::sync::RwLockWriteGuard<'a, ()>,
+    _reader_order: LockOrderGuard,
     durable: bool,
     entered: bool,
 }

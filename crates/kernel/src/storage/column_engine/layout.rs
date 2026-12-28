@@ -1469,11 +1469,13 @@ fn binary_search_block_indexed(
             .checked_sub(proof.first_rank)
             .filter(|&n| n < u64::from(block.rows))
             .ok_or_else(|| invalid("primary key outside dense block"))?;
-        return Ok(Some((
-            offset as u32,
-            block.min_row_id.unwrap() + offset,
-            proof.sequence,
-        )));
+        let min_row_id = block
+            .min_row_id
+            .ok_or_else(|| invalid("dense block missing min_row_id"))?;
+        let row_id = min_row_id
+            .checked_add(offset)
+            .ok_or_else(|| invalid("dense block row_id overflow"))?;
+        return Ok(Some((offset as u32, row_id, proof.sequence)));
     }
     let schema = block_schema_for(view.snapshot(), tenant, table, catalog, block)?;
     let pk_kinds = primary_kinds_for_block(block, &schema)?;

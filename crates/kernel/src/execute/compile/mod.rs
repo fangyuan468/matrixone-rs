@@ -14,6 +14,7 @@ mod expr;
 mod group;
 mod join;
 mod join_order;
+mod logical;
 mod select;
 mod set;
 mod subquery;
@@ -22,10 +23,6 @@ mod tests;
 
 pub(super) use select::{CompileMode, compile_select};
 pub(super) use subquery::{bind_subquery_for_row, describe_subquery_for_row, projection_nulls};
-
-pub(super) const SUBQUERY_PLACEHOLDER_PREFIX: &str = "__mors_subquery_";
-pub(super) const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
-pub(super) const OUTER_SLOT_PREFIX: &str = "__mors_outer_";
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct TableMask(Vec<u64>);

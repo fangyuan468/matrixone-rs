@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-12-29 — 开发阶段 5 柱地基加固（预算闭环、逆依赖缩减至 2 条、Debug 锁序检查、向量化过滤快路径与编译期强类型引用）
+
+- **第 1 柱（内存与稳定性防线）**：将 `crates/bridge/src/database.rs` 的 JSON `PendingPayload::Reply` 续传队列纳入 128 MiB 全局 `PendingBytesGuard` 配额，并在 `column_tests.rs` 补齐 `json` 格式超限回归测试；为 `crates/kernel/src/execute/spill.rs` 的外排多路归并加入 `Budget` 预留与 64 路自适应分层 k-way 归并；将 `execute/join.rs`、`execute/physical/aggregate.rs` 与 `storage/column_engine/layout.rs` 中非局部 `Option::unwrap()` 收口为显式错误返回。
+- **第 2 柱（严格分层 DAG）**：在 `fulltext/postings.rs` 注入谓词求值闭包切断 `fulltext → expr`（消灭 `bind → fulltext` 环），在 `rocks/history.rs` 注入 `reserve_row_ids` 闭包消灭 `rocks → object_ids` 环，并下沉 `SECONDARY_ENTRIES` 消除 `rocks/table.rs` 对 `storage` 的生产依赖；`scripts/code_inventory.py` 的 `LEGACY_KERNEL_CYCLE_EDGES` 从 4 条缩减至 2 条并在 `test_code_inventory.py` 锁定防回流。
+- **第 3 柱（并发锁序契约）**：新增 `crates/kernel/src/lock_order.rs`（仅在 `debug_assertions` 下启用的线程本地锁序检查器，Release 零开销），在 `engine/admission.rs`、`rocks/visibility.rs` 与 `rocks.rs` 挂接 `WriteGate → RocksWriting → VisibilityGate → VisibilityReaderGate → ColumnProtection` 严格递增断言。
+- **第 4 柱（真列批过滤快路径）**：在 `batch.rs` 与 `batch/lease.rs` 为 `ChunkVector` 暴露零拷贝 `FixedColumnSlice` 与 validity 位图视图；在 `execute/expression.rs` 的 `BoundPredicate::select_with_env` 实现定长列（`Int`/`UInt`/`Float`/`DateDays`/`Decimal64`/`Decimal128`）比较、`IS [NOT] NULL` 和不可失败 `AND` 的级联收窄快路径，保留除零与副作用报错语义并补充单测。
+- **第 5 柱（编译期逻辑引用收口）**：新增 `crates/kernel/src/execute/compile/logical.rs`（强类型 `InternalRef`），统一收敛 `compile/mod.rs`、`compile/expr.rs` 与 `compile/subquery.rs` 散落的占位符前缀字符串构造与解析。
+- 已通过 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-28 — 技术债收口、Bridge 预编码内存上限与内核环边缩减
 
 - 清理低风险工程债：以安全 `Vec<&mut Expr>` 重写 `crates/kernel/src/execute/compile/expr.rs` 的 `balance_boolean_chains` 移除两处裸指针 `unsafe`；移除无消费方的 `crates/kernel/src/execute/plan.rs`（`CheckedReadSelectCtes`），将 `session_view::check_read_cte_inputs` 收口为返回 `Result<bool>`；同步修正 `docs/architecture.md` 关于 Go 流式写出不再累积 `RowDatas` 的过时描述。

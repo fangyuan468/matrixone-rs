@@ -389,8 +389,13 @@ fn column_result_paths() {
     }
     let _reset = LimitReset;
     typed_batch::set_pending_typed_limit_for_test(256 * 1024);
-    for fmt in ["typed_batch", "typed_batch_or_json"] {
-        let e = request(cap_handle, multi, vec![], false, fmt).unwrap_err();
+    let multi_json = "SELECT repeat('a',60000) FROM generate_series(1,200) g";
+    for (fmt, query) in [
+        ("typed_batch", multi),
+        ("typed_batch_or_json", multi),
+        ("json", multi_json),
+    ] {
+        let e = request(cap_handle, query, vec![], false, fmt).unwrap_err();
         assert_eq!((e.code, e.state), (1037, "HY001"));
         no_pending(cap_handle);
         assert_eq!(typed_batch::pending_typed_bytes(), 0);

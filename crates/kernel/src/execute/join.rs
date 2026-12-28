@@ -1923,7 +1923,8 @@ impl NestedLoopJoinOp {
         }
 
         // Spilled build path: spill probe to disk (or keep in memory if small), then block nested loop.
-        let mut build_parts = build_spiller.unwrap();
+        let mut build_parts =
+            build_spiller.ok_or_else(|| bad("missing spilled nested loop build partitions"))?;
         build_parts.finish_writers()?;
         let mut probe_chunks: Vec<DataChunk> = Vec::new();
         let mut probe_bytes = 0usize;
@@ -1968,7 +1969,9 @@ impl NestedLoopJoinOp {
         }
 
         let mut global_probe_matched = vec![false; probe_rows];
-        let mut build_reader = build_parts.open_partition(0)?.unwrap();
+        let mut build_reader = build_parts
+            .open_partition(0)?
+            .ok_or_else(|| bad("missing spilled nested loop build partition"))?;
         let block_limit = (threshold / 2).max(64 * 1024);
         let mut rec = Vec::new();
 
@@ -1988,12 +1991,16 @@ impl NestedLoopJoinOp {
                     )?)?;
                     batch_holder = Some((DataBatch::new_empty(&self.build_schema, None)?, ticket));
                 }
-                let (batch, _) = batch_holder.as_mut().unwrap();
+                let (batch, _) = batch_holder
+                    .as_mut()
+                    .ok_or_else(|| bad("missing nested loop build batch"))?;
                 let mut cur = spill::Cursor::new(&rec);
                 cur.push_to_batch(batch, build_cols)?;
                 block_bytes += rec.len().max(32);
                 if batch.rows() == CHUNK_ROWS {
-                    let (b, t) = batch_holder.take().unwrap();
+                    let (b, t) = batch_holder
+                        .take()
+                        .ok_or_else(|| bad("missing nested loop build batch"))?;
                     block.push(DataChunk::from_batch(b, t)?);
                 }
             }

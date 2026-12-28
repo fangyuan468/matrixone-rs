@@ -9,6 +9,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
+use crate::batch::lease::Budget;
 use crate::batch::{BatchValue, DataBatch, DataChunk, SlotId};
 use crate::decimal::FixedDecimal;
 use crate::sort::{SortDirection, compare_sort_values};
@@ -697,14 +698,89 @@ impl ExternalSortRuns {
     pub(super) fn merge_into(
         self,
         directions: &[SortDirection],
+        budget: &Budget,
         cancel: &AtomicBool,
         mut emit: impl FnMut(&[Cell]) -> Result<()>,
     ) -> Result<()> {
-        self.merge_with_keys(directions, cancel, |_keys, row| emit(&row))
+        self.merge_with_keys(directions, budget, cancel, |_keys, row| emit(&row))
     }
 
     pub(super) fn merge_with_keys(
         mut self,
+        directions: &[SortDirection],
+        budget: &Budget,
+        cancel: &AtomicBool,
+        emit: impl FnMut(Vec<Cell>, Vec<Cell>) -> Result<()>,
+    ) -> Result<()> {
+        const MAX_MERGE_WAY: usize = 64;
+        let mut next_run_id = self.runs.len();
+
+        while self.runs.len() > 1 {
+            let cap = self.runs.len().min(MAX_MERGE_WAY);
+            let mut way = cap;
+            let mut ticket = None;
+            while way >= 2 {
+                let need = way.saturating_mul(PARTITION_BUFFER_BYTES);
+                if let Ok(res) = budget.reserve(need) {
+                    ticket = Some(res);
+                    break;
+                }
+                if way == 2 {
+                    break;
+                }
+                way = (way / 2).max(2);
+            }
+            if way == self.runs.len() {
+                let _ticket = match ticket {
+                    Some(res) => res,
+                    None => budget.reserve(way.saturating_mul(PARTITION_BUFFER_BYTES))?,
+                };
+                return Self::merge_batch(self.runs, directions, cancel, emit);
+            }
+            let _ticket = match ticket {
+                Some(res) => res,
+                None => budget.reserve(way.saturating_mul(PARTITION_BUFFER_BYTES))?,
+            };
+            let batch: Vec<PartitionFile> = self.runs.drain(..way).collect();
+            let path = self.dir.file_path(&format!("run{next_run_id}.bin"));
+            next_run_id += 1;
+            let mut merged = PartitionFile::new(path);
+            let mut buf = Vec::with_capacity(256);
+            Self::merge_batch(batch, directions, cancel, |keys, row| {
+                buf.clear();
+                let klen = u32::try_from(keys.len())
+                    .map_err(|_| Error::resource("sort key length overflow"))?;
+                buf.extend_from_slice(&klen.to_le_bytes());
+                for k in &keys {
+                    encode_cell(k, &mut buf)?;
+                }
+                let rlen = u32::try_from(row.len())
+                    .map_err(|_| Error::resource("sort row length overflow"))?;
+                buf.extend_from_slice(&rlen.to_le_bytes());
+                for c in &row {
+                    encode_cell(c, &mut buf)?;
+                }
+                let rec_len = u32::try_from(buf.len())
+                    .map_err(|_| Error::resource("sort record exceeds 4 GiB"))?;
+                merged.write_bytes(&rec_len.to_le_bytes())?;
+                merged.write_bytes(&buf)?;
+                merged.rows += 1;
+                self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
+                Ok(())
+            })?;
+            merged.finish_writer()?;
+            self.runs.push(merged);
+        }
+
+        if self.runs.is_empty() {
+            return Ok(());
+        }
+        let _ticket = budget.reserve(PARTITION_BUFFER_BYTES)?;
+        Self::merge_batch(self.runs, directions, cancel, emit)
+    }
+
+    fn merge_batch(
+        mut runs: Vec<PartitionFile>,
         directions: &[SortDirection],
         cancel: &AtomicBool,
         mut emit: impl FnMut(Vec<Cell>, Vec<Cell>) -> Result<()>,
@@ -755,10 +831,10 @@ impl ExternalSortRuns {
             Ok((keys, row))
         };
 
-        let mut readers: Vec<Option<BufReader<File>>> = Vec::with_capacity(self.runs.len());
+        let mut readers: Vec<Option<BufReader<File>>> = Vec::with_capacity(runs.len());
         let mut buf = Vec::new();
-        let mut heap = BinaryHeap::with_capacity(self.runs.len());
-        for (idx, file) in self.runs.iter_mut().enumerate() {
+        let mut heap = BinaryHeap::with_capacity(runs.len());
+        for (idx, file) in runs.iter_mut().enumerate() {
             let mut reader = file.open_reader()?;
             if let Some(r) = reader.as_mut()
                 && read_record(r, &mut buf)?
@@ -789,7 +865,7 @@ impl ExternalSortRuns {
                     });
                 } else {
                     readers[idx] = None;
-                    self.runs[idx].remove();
+                    runs[idx].remove();
                 }
             }
         }

@@ -318,7 +318,7 @@ impl SortOp {
 
             #[cfg(all(test, target_os = "linux"))]
             let _merge = crate::c08_multilane_audit_tests::phases::enter("merge");
-            external.merge_into(&directions, exec.cancel, |row| {
+            external.merge_into(&directions, exec.budget, exec.cancel, |row| {
                 if seen < self.offset {
                     seen += 1;
                     return Ok(());
