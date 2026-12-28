@@ -481,7 +481,7 @@ impl<'a> ScanSource<'a> {
 
     pub(crate) fn cold_block_may_match(&self, block: &super::column_catalog::BlockMeta) -> bool {
         {
-            let mut metrics = self.metrics.lock().unwrap();
+            let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
             metrics.metrics.cold_blocks_seen = metrics.metrics.cold_blocks_seen.saturating_add(1);
         }
         #[cfg(test)]
@@ -494,13 +494,13 @@ impl<'a> ScanSource<'a> {
     }
 
     pub(crate) fn record_pruned_block(&self) {
-        let mut metrics = self.metrics.lock().unwrap();
+        let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
         metrics.metrics.cold_blocks_pruned = metrics.metrics.cold_blocks_pruned.saturating_add(1);
     }
 
     #[cfg(test)]
     pub(crate) fn test_read_trace(&self) -> ReadTrace {
-        let state = self.metrics.lock().unwrap();
+        let state = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
         ReadTrace {
             blocks: state.scanned_blocks.clone(),
             columns: state.seen_columns.clone(),
@@ -582,11 +582,10 @@ impl<'a> ScanSource<'a> {
                 budget,
                 io,
             )?;
-            self.metrics.lock().unwrap().record_column(
-                block.block_id,
-                col_id,
-                input.bytes.len(),
-            )?;
+            self.metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_column(block.block_id, col_id, input.bytes.len())?;
             let (col, ticket) = {
                 format::decode_fixed_span(
                     &Kind::Uint64,
@@ -602,7 +601,7 @@ impl<'a> ScanSource<'a> {
                 compressed: input.bytes.len() as u64,
                 decoded: (col.len() * std::mem::size_of::<u64>()) as u64,
             };
-            let mut metrics = self.metrics.lock().unwrap();
+            let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(test)]
             if !metrics.scanned_blocks.contains(&block.block_id) {
                 metrics.scanned_blocks.push(block.block_id);
@@ -709,7 +708,7 @@ impl<'a> ScanSource<'a> {
                     .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
             })?;
             {
-                let mut metrics = self.metrics.lock().unwrap();
+                let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
                 metrics.metrics.compressed_bytes = metrics
                     .metrics
                     .compressed_bytes
@@ -749,7 +748,7 @@ impl<'a> ScanSource<'a> {
             hot_bytes: std::sync::Mutex::new(hot_bytes),
         };
         {
-            let mut metrics = self.metrics.lock().unwrap();
+            let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
             if morsel.is_hot() {
                 metrics.metrics.hot_rows = metrics.metrics.hot_rows.saturating_add(len as u64);
             } else {
@@ -806,7 +805,7 @@ impl<'a> ScanSource<'a> {
             };
             let ticket = ticket_value;
             let values = values_value;
-            let mut metrics = self.metrics.lock().unwrap();
+            let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(test)]
             if !metrics.scanned_blocks.contains(&block.block_id) {
                 metrics.scanned_blocks.push(block.block_id);
@@ -879,7 +878,7 @@ impl<'a> ScanSource<'a> {
             })?,
             ColdValues::Fixed(_) => unreachable!(),
         };
-        let mut metrics = self.metrics.lock().unwrap();
+        let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
         metrics.metrics.decoded_bytes =
             metrics.metrics.decoded_bytes.saturating_add(decoded as u64);
         Ok(CachedColumn {
@@ -893,7 +892,10 @@ impl<'a> ScanSource<'a> {
     }
 
     pub(crate) fn metrics(&self) -> ScanMetrics {
-        self.metrics.lock().unwrap().metrics
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .metrics
     }
 
     // Visibility inputs are read once per cold block, and hot input once per
@@ -906,7 +908,7 @@ impl<'a> ScanSource<'a> {
     ) -> Result<ReadBytes> {
         match &morsel.kind {
             MorselKind::Cold { block, .. } => {
-                let mut state = block.state.lock().unwrap();
+                let mut state = block.state.lock().unwrap_or_else(|e| e.into_inner());
                 check_cancel(cancel)?;
                 let mut bytes = std::mem::take(&mut state.visibility_bytes);
                 if let Some(mask) = mask {
@@ -919,7 +921,7 @@ impl<'a> ScanSource<'a> {
                 Ok(bytes)
             }
             MorselKind::Hot { .. } => {
-                let mut bytes = morsel.hot_bytes.lock().unwrap();
+                let mut bytes = morsel.hot_bytes.lock().unwrap_or_else(|e| e.into_inner());
                 check_cancel(cancel)?;
                 Ok(std::mem::take(&mut *bytes))
             }
@@ -1022,7 +1024,7 @@ impl<'a> ScanSource<'a> {
                 visible_offsets,
                 ..
             } => {
-                let mut state = block.state.lock().unwrap();
+                let mut state = block.state.lock().unwrap_or_else(|e| e.into_inner());
                 for (col_idx, &required) in mask.as_slice().iter().enumerate() {
                     if !required {
                         continue;
@@ -2913,10 +2915,10 @@ fn parallel_count_cold_attempt(
                             stop.store(true, Ordering::Release);
                         }
                         #[cfg(test)]
-                        worker_stats.lock().unwrap().push((
+                        worker_stats.lock().unwrap_or_else(|e| e.into_inner()).push((
                             crate::exec_guard::snapshot_stats(), batches, std::thread::current().id(),
                         ));
-                        results.lock().unwrap()[index] = Some(result);
+                        results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(result);
                     }
                 });
             }
@@ -2924,7 +2926,8 @@ fn parallel_count_cold_attempt(
         #[cfg(test)]
         {
             let mut thread_ids = std::collections::HashSet::new();
-            for (stats, batches, id) in worker_stats.into_inner().unwrap() {
+            for (stats, batches, id) in worker_stats.into_inner().unwrap_or_else(|e| e.into_inner())
+            {
                 for _ in 0..stats.blocks_total {
                     crate::exec_guard::record_block_seen();
                 }
@@ -2953,10 +2956,10 @@ fn parallel_count_cold_attempt(
         // with the full budget; never use the user's cancellation flag to stop peers.
         if stop.load(Ordering::Acquire) {
             check_cancel(cancel)?;
-            *retry = retryable_parallel_errors(&results.lock().unwrap());
+            *retry = retryable_parallel_errors(&results.lock().unwrap_or_else(|e| e.into_inner()));
             return Ok(None);
         }
-        for result in results.into_inner().unwrap() {
+        for result in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
             let (counts, _, _, _) = match result {
                 None => return Ok(None),
                 Some(Ok(value)) => value,
@@ -3168,7 +3171,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             stop.store(true, Ordering::Release);
                         }
                         #[cfg(test)]
-                        worker_stats.lock().unwrap().push((
+                        worker_stats.lock().unwrap_or_else(|e| e.into_inner()).push((
                             crate::exec_guard::snapshot_stats(),
                             batches,
                             std::thread::current().id(),
@@ -3184,7 +3187,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                                 }
                             }),
                         ));
-                        results.lock().unwrap()[index] = Some(result);
+                        results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(result);
                     }
                 });
             }
@@ -3192,7 +3195,9 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
         #[cfg(test)]
         {
             let mut thread_ids = std::collections::HashSet::new();
-            for (stats, batches, id, budget_failure) in worker_stats.into_inner().unwrap() {
+            for (stats, batches, id, budget_failure) in
+                worker_stats.into_inner().unwrap_or_else(|e| e.into_inner())
+            {
                 PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
                 for _ in 0..stats.blocks_total {
                     crate::exec_guard::record_block_seen();
@@ -3215,10 +3220,10 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
         }
         if stop.load(Ordering::Acquire) {
             check_cancel(cancel)?;
-            *retry = retryable_parallel_errors(&results.lock().unwrap());
+            *retry = retryable_parallel_errors(&results.lock().unwrap_or_else(|e| e.into_inner()));
             return Ok(None);
         }
-        for result in results.into_inner().unwrap() {
+        for result in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
             let Some(Ok(state)) = result else {
                 return Ok(None);
             };
@@ -3488,7 +3493,7 @@ fn parallel_aggregate_cold_attempt<
                         stop.store(true, Ordering::Release);
                     }
                     #[cfg(test)]
-                    worker_stats.lock().unwrap().push((
+                    worker_stats.lock().unwrap_or_else(|e| e.into_inner()).push((
                         crate::exec_guard::snapshot_stats(),
                         batches,
                         std::thread::current().id(),
@@ -3593,7 +3598,7 @@ fn parallel_aggregate_cold_attempt<
                 let mut thread_ids = std::collections::HashSet::new();
                 let mut productive_ids = std::collections::HashSet::new();
                 for (stats, batches, id, success, budget_failure) in
-                    std::mem::take(&mut *worker_stats.lock().unwrap())
+                    std::mem::take(&mut *worker_stats.lock().unwrap_or_else(|e| e.into_inner()))
                 {
                     PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
                     for _ in 0..stats.blocks_total {

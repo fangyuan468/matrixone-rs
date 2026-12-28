@@ -223,7 +223,7 @@ pub(crate) fn bind_inner_slots_scoped(
             }
             if let Expr::MatchAgainst { columns, .. } = expr {
                 for col in columns.iter_mut() {
-                    if let Some((q, n)) = crate::fulltext::column_parts(col) {
+                    if let Some((q, n)) = crate::schema::fulltext_column_parts(col) {
                         let q_ident = Ident::new(q);
                         let n_ident = Ident::new(n);
                         match (self.resolve)(Some(&q_ident), &n_ident) {

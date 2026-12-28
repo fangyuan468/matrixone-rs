@@ -3128,7 +3128,7 @@ fn eval_uncached(
             opt_search_modifier,
         } => context
             .fulltext
-            .ok_or_else(crate::fulltext::missing_index)?
+            .ok_or_else(crate::types::fulltext_missing_index)?
             .eval(columns, match_value, opt_search_modifier, row, context),
         Expr::Function(f) => {
             let values = args(f)?;

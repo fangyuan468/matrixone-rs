@@ -1019,7 +1019,10 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
     ) -> Result<T> {
         if let Some(shared) = &plan.shared {
             // Shared only by closed, deterministic RHS plans in this statement.
-            let mut state = shared.0.lock().unwrap();
+            let mut state = shared
+                .0
+                .lock()
+                .map_err(|_| crate::types::storage("shared subquery build lock poisoned"))?;
             let slot = &mut state[usize::from(hashed)];
             if slot.is_none() {
                 *slot = Some(self.build(plan, hashed)?);

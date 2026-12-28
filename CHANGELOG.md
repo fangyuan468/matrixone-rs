@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-28 — 代码质量加固：消除生产路径锁毒化 panic、补齐 Go panic 堆栈与边界校验、缩减 2 条 fulltext 逆依赖
+
+- 将 `dual_scan.rs`（含全局 `ADMISSION` 锁与 `Drop`）、`rocks/sql_writes.rs`、`storage/column_engine/read.rs`、`execute/physical/{pipeline,runtime_filter,scan}.rs` 和 `execute/subquery.rs` 生产路径中的 `.lock().unwrap()` / `.into_inner().unwrap()` 改为显式毒化恢复或返回错误，消除跨 FFI 毒化及 `Drop` 二次 panic 致进程中止的风险。
+- 在 `internal/gateway/server.go` 的顶层 `recover()` 中记录 panic 值与 `debug.Stack()`；在 `internal/kernel/typed_batch.go` 的 `nativeBytes` 中补齐 `MaxNativeRequestBytes` 校验、`runtime.KeepAlive` 及仅在 `b.status == 0` 时释放 buffer，与 `internal/kernel/database.go` 对齐。
+- 下沉 `fulltext` 的错误构造与限定列名编码至 `types.rs` 与 `schema.rs`，切断 `expr → fulltext` 和 `labels → fulltext` 两条逆依赖，将 `scripts/code_inventory.py` 的 `LEGACY_KERNEL_CYCLE_EDGES` 从 9 条缩减至 7 条。
+- 已通过 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-28 — P1-A Go 网关逐批流式写出 MySQL 行
 
 - 在 `internal/gateway/mysqlproto/resp.go` 新增 `ResultsetStream` 与 `StreamedResult`，在 `internal/gateway/result.go` 与 `internal/gateway/server.go` 接入 `typed_batch_or_json` 逐行流式编码写出，不再把所有批次囤积在 `mysql.Resultset.RowDatas` 中等待查询结束才发包。

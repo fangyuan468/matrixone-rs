@@ -48,7 +48,13 @@ class DependencyCycleTests(unittest.TestCase):
     def test_tracked_kernel_graph_matches_shrinking_cycle_baseline(self):
         graph = build_kernel_dependency_graph(read_tracked_sources())
         self.assertEqual(check_kernel_dependency_cycles(graph), [])
-        for forbidden in (("execute", "engine"), ("storage", "execute"), ("expr", "storage")):
+        for forbidden in (
+            ("execute", "engine"),
+            ("storage", "execute"),
+            ("expr", "storage"),
+            ("expr", "fulltext"),
+            ("labels", "fulltext"),
+        ):
             self.assertNotIn(forbidden, LEGACY_KERNEL_CYCLE_EDGES)
             self.assertNotIn(forbidden[1], graph.get(forbidden[0], set()))
 

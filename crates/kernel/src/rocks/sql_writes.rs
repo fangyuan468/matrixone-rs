@@ -379,7 +379,7 @@ impl SqlWrites {
             size.checked_add(2 * std::mem::size_of::<Undo>())
                 .ok_or_else(budget_error)?,
         )?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let old = state.kv.insert(
             key.clone(),
             Entry {
@@ -393,7 +393,7 @@ impl SqlWrites {
     pub(crate) fn get_kv(&self, key: &[u8]) -> Option<Option<Payload>> {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .kv
             .get(key)
             .map(|v| v.value.clone())
@@ -404,7 +404,7 @@ impl SqlWrites {
         high: &[u8],
         reverse: bool,
     ) -> Option<(SqlKey, Option<Payload>)> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut range = state
             .kv
             .range::<[u8], _>((Bound::Included(low), Bound::Excluded(high)));
@@ -431,7 +431,7 @@ impl SqlWrites {
             size.checked_add(2 * std::mem::size_of::<Undo>())
                 .ok_or_else(budget_error)?,
         )?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(origin) = delta.as_ref().and_then(|d| d.origin) {
             let id = (key.tenant, key.table, origin.row_id);
             if state
@@ -477,7 +477,7 @@ impl SqlWrites {
         table: u64,
         id: u64,
     ) -> Option<(ColumnKey, ColumnDelta)> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let k = s.by_id.get(&(tenant, table, id))?;
         Some((k.clone(), s.columns.get(k)?.value.clone()))
     }
@@ -487,7 +487,7 @@ impl SqlWrites {
         name: String,
         binding: RelationBinding,
     ) -> io::Result<()> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.bindings.contains_key(&(tenant, name.clone())) {
             return Ok(());
         }
@@ -510,7 +510,7 @@ impl SqlWrites {
     /// Copy the live column map without reserving more workspace. A full
     /// transaction still has to answer `SELECT` after the next write is refused.
     pub(crate) fn column_entries(&self) -> Vec<(ColumnKey, ColumnDelta)> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state
             .columns
             .iter()
@@ -518,10 +518,14 @@ impl SqlWrites {
             .collect()
     }
     pub(crate) fn checkpoint(&self) -> usize {
-        self.state.lock().unwrap().undo.len()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .undo
+            .len()
     }
     pub(crate) fn rollback_to(&self, checkpoint: usize) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         assert!(checkpoint <= s.undo.len());
         while s.undo.len() > checkpoint {
             match s.undo.pop().unwrap() {
@@ -553,7 +557,7 @@ impl SqlWrites {
     }
     pub(crate) fn discard_undo_prefix(&self, count: usize) {
         if count != 0 {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.undo.drain(..count);
             // Refunded undo records no longer cover an oversized backing buffer.
             if state.undo.capacity() > state.undo.len().saturating_mul(2) {
@@ -562,10 +566,10 @@ impl SqlWrites {
         }
     }
     pub(crate) fn discard_undo(&self) {
-        self.state.lock().unwrap().undo = Vec::new();
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).undo = Vec::new();
     }
     pub(crate) fn is_empty(&self) -> bool {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.kv.is_empty() && s.columns.is_empty()
     }
     #[cfg(test)]
@@ -578,7 +582,7 @@ impl SqlWrites {
         Vec<((u64, String), RelationBinding)>,
         Charge,
     )> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let size =
             s.kv.keys()
                 .map(|key| key.len())
@@ -606,7 +610,7 @@ impl SqlWrites {
     }
 
     pub(crate) fn read_state(&self) -> std::sync::MutexGuard<'_, SqlWriteState> {
-        self.state.lock().unwrap()
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

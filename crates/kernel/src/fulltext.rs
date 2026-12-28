@@ -11,37 +11,11 @@ use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) const SCORE_KIND: Kind = Kind::Float32;
 
-pub(crate) fn missing_index() -> Error {
-    Error::new(
-        20105,
-        "HY000",
-        "not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
-    )
-}
-
-// sqlparser 0.53 represents MATCH columns as Ident rather than ObjectName.
-// The marker survives the existing SQL shape round-trip; public input using it
-// directly in MATCH is rejected before normalization.
-const QUALIFIED_COLUMN: &str = "__mors_fulltext_qualified_v1:";
-
-pub(crate) fn qualified_column(qualifier: &str, column: &str) -> Ident {
-    Ident::with_quote(
-        '`',
-        format!(
-            "{QUALIFIED_COLUMN}{}",
-            serde_json::to_string(&(qualifier, column)).expect("identifier serialization")
-        ),
-    )
-}
-
-pub(crate) fn column_parts(column: &Ident) -> Option<(String, String)> {
-    (column.quote_style == Some('`')).then_some(())?;
-    serde_json::from_str(column.value.strip_prefix(QUALIFIED_COLUMN)?).ok()
-}
-
-pub(crate) fn internal_column_name(name: &str) -> bool {
-    name.starts_with(QUALIFIED_COLUMN)
-}
+pub(crate) use crate::schema::{
+    fulltext_internal_column_name as internal_column_name,
+    fulltext_qualified_column as qualified_column,
+};
+pub(crate) use crate::types::fulltext_missing_index as missing_index;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {

@@ -750,6 +750,14 @@ pub(crate) fn bad(message: impl Into<String>) -> Error {
     Error::new(1064, "42000", message)
 }
 
+pub(crate) fn fulltext_missing_index() -> Error {
+    Error::new(
+        20105,
+        "HY000",
+        "not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+    )
+}
+
 #[cfg(test)]
 mod frame_tests {
     use super::*;

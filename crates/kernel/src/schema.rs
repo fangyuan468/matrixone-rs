@@ -4,6 +4,30 @@ use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Token, Word};
 use std::collections::HashSet;
 
+// sqlparser 0.53 represents MATCH columns as Ident rather than ObjectName.
+// The marker survives the existing SQL shape round-trip; public input using it
+// directly in MATCH is rejected before normalization.
+const FULLTEXT_QUALIFIED_COLUMN: &str = "__mors_fulltext_qualified_v1:";
+
+pub(crate) fn fulltext_qualified_column(qualifier: &str, column: &str) -> Ident {
+    Ident::with_quote(
+        '`',
+        format!(
+            "{FULLTEXT_QUALIFIED_COLUMN}{}",
+            serde_json::to_string(&(qualifier, column)).expect("identifier serialization")
+        ),
+    )
+}
+
+pub(crate) fn fulltext_column_parts(column: &Ident) -> Option<(String, String)> {
+    (column.quote_style == Some('`')).then_some(())?;
+    serde_json::from_str(column.value.strip_prefix(FULLTEXT_QUALIFIED_COLUMN)?).ok()
+}
+
+pub(crate) fn fulltext_internal_column_name(name: &str) -> bool {
+    name.starts_with(FULLTEXT_QUALIFIED_COLUMN)
+}
+
 pub(crate) fn relation_error(name: &str, error: Error) -> Error {
     match error.code {
         1049 => {

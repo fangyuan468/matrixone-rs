@@ -146,18 +146,21 @@ impl RuntimeFilterTable {
         kind: Kind,
         filter: Arc<KeyRangeBloom>,
     ) {
-        self.entries.lock().unwrap().push(RuntimeFilterEntry {
-            scan_id,
-            col,
-            kind,
-            filter,
-        });
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(RuntimeFilterEntry {
+                scan_id,
+                col,
+                kind,
+                filter,
+            });
     }
 
     pub(super) fn filters_for(&self, scan_id: usize) -> Vec<(usize, Kind, Arc<KeyRangeBloom>)> {
         self.entries
             .lock()
-            .unwrap()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .filter(|entry| entry.scan_id == scan_id)
             .map(|entry| (entry.col, entry.kind.clone(), entry.filter.clone()))

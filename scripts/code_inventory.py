@@ -66,8 +66,6 @@ LEGACY_MODULE_ALLOW_FILES = frozenset()
 LEGACY_KERNEL_CYCLE_EDGES = frozenset({
     ("bind", "fulltext"),
     ("context", "execute"),
-    ("expr", "fulltext"),
-    ("labels", "fulltext"),
     ("object_ids", "storage"),
     ("query", "execute"),
     ("rocks", "object_ids"),

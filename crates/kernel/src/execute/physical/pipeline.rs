@@ -529,7 +529,10 @@ impl SpoolNode {
             return Ok(());
         }
         let storage = {
-            let mut guard = self.state.lock().unwrap();
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| crate::types::storage("spool state lock poisoned"))?;
             if guard.is_none() {
                 *guard = Some(Arc::new(self.materialize(exec)?));
             }

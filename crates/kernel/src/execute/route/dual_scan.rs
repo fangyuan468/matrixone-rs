@@ -27,14 +27,16 @@ pub(super) struct BudgetUser;
 
 impl BudgetUser {
     pub(super) fn enter(cancel: &AtomicBool) -> Result<Self> {
-        let mut state = ADMISSION.lock().unwrap();
+        let mut state = ADMISSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.waiting += 1;
         while state.exclusive && check_cancel(cancel).is_ok() {
             // No CPU permit is held while waiting. Cancellation is independent
             // of the completion of a synchronous read in the admitted pair.
             (state, _) = AVAILABLE
                 .wait_timeout(state, Duration::from_millis(10))
-                .unwrap();
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         state.waiting -= 1;
         check_cancel(cancel)?;
@@ -43,7 +45,9 @@ impl BudgetUser {
     }
 
     pub(super) fn try_exclusive(&self) -> Option<Exclusive<'_>> {
-        let mut state = ADMISSION.lock().unwrap();
+        let mut state = ADMISSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.active != 1 || state.waiting != 0 || state.exclusive {
             return None;
         }
@@ -54,7 +58,10 @@ impl BudgetUser {
 
 impl Drop for BudgetUser {
     fn drop(&mut self) {
-        ADMISSION.lock().unwrap().active -= 1;
+        ADMISSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active -= 1;
     }
 }
 
@@ -64,7 +71,10 @@ pub(super) struct Exclusive<'a> {
 
 impl Drop for Exclusive<'_> {
     fn drop(&mut self) {
-        ADMISSION.lock().unwrap().exclusive = false;
+        ADMISSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .exclusive = false;
         AVAILABLE.notify_all();
     }
 }

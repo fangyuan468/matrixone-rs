@@ -601,7 +601,9 @@ impl ScanOp {
                                 let fetch_io = |read: &mut dyn FnMut() -> Result<()>| {
                                     coordinator.borrow_mut().without_cpu(read)
                                 };
-                                let mut pages = shared_pages.lock().unwrap();
+                                let mut pages = shared_pages.lock().map_err(|_| {
+                                    crate::types::storage("cold page cursor lock poisoned")
+                                })?;
                                 pages.next_scan_block(scan_ctx.budget, Some(&fetch_io))
                             })?;
                             let Some(block) = block else {

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -66,10 +67,17 @@ func nativeBytes(request any) ([]byte, error) {
 	if len(in) == 0 {
 		return nil, errors.New("empty native request")
 	}
+	if len(in) > MaxNativeRequestBytes {
+		return nil, &Error{1037, "HY001", "native request exceeds 8 MiB"}
+	}
 	b := C.mors_call((*C.uint8_t)(unsafe.Pointer(&in[0])), C.uint64_t(len(in)))
-	defer C.mors_buffer_free(b.token)
-	if b.status != 0 || b.data == nil || b.struct_size != C.sizeof_MorsBuffer || b.len > MaxResultBytes {
+	runtime.KeepAlive(in)
+	if b.status != 0 {
 		return nil, errors.New("native response allocation failed")
+	}
+	defer C.mors_buffer_free(b.token)
+	if b.data == nil || b.struct_size != C.sizeof_MorsBuffer || b.len > MaxResultBytes {
+		return nil, errors.New("invalid native response layout or size")
 	}
 	return C.GoBytes(unsafe.Pointer(b.data), C.int(b.len)), nil
 }

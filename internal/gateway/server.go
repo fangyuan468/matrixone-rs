@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -96,8 +97,8 @@ func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel
 		mu.Unlock()
 		wg.Go(func() {
 			defer func() {
-				if recover() != nil {
-					log.Print("closing malformed protocol connection after handler panic")
+				if r := recover(); r != nil {
+					log.Printf("closing connection after handler panic: %v\n%s", r, debug.Stack())
 				}
 			}()
 			defer func() { _ = conn.Close(); mu.Lock(); delete(conns, conn); mu.Unlock() }()
