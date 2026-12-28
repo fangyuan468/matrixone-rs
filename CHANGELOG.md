@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-28 — 并发与扩展性承重墙加固（行锁索引化、冷块缓存哈希 LRU、Bridge/网关 1024 连接与锁拆分）
+
+- 在 `crates/kernel/src/engine/row_locks.rs` 为点锁（`Row`/`SharedRow`）、`Range` 与 `Exclusive` 锁建立二级索引，将点锁冲突检测、覆盖判断与 FIFO 等待检查从全表 $O(\text{事务数}\times\text{持锁数})$ 线性扫描降为按 key 索引查找，完整保留 `rollback_to`、`Drop` 清理与死锁环检测语义。
+- 将 `crates/kernel/src/storage/column_engine/object.rs` 的 `ObjectCache` 从 `VecDeque` 线性查找改为 `HashMap` + `BTreeMap` LRU，保持 512 句柄 / 32 MiB 预算不变。
+- 将 `crates/bridge/src/database.rs` 的单一全局 `REGISTRY` 锁拆分为独立的 `ENGINES`、`SESSIONS`（`RwLock` 读并发）、`BUFFERS`（$O(1)$ 字节计数）与 `LOADS` 锁及原子句柄分配器，并将上限提升至 32 引擎 / 1024 会话 / 256 流 / 1024 缓冲（128 MiB）；同步将 `internal/gateway/server.go` 与 `cmd/mors/main.go` 的 `MaxConnections` 提升至 1024（默认保持 64），补充 70 并发连接真实 MySQL 测试。
+- 已通过 `make inventory` 与全量 `make check-docker` 验证。
+
 ### 2026-12-28 — 代码质量加固：消除生产路径锁毒化 panic、补齐 Go panic 堆栈与边界校验、缩减 2 条 fulltext 逆依赖
 
 - 将 `dual_scan.rs`（含全局 `ADMISSION` 锁与 `Drop`）、`rocks/sql_writes.rs`、`storage/column_engine/read.rs`、`execute/physical/{pipeline,runtime_filter,scan}.rs` 和 `execute/subquery.rs` 生产路径中的 `.lock().unwrap()` / `.into_inner().unwrap()` 改为显式毒化恢复或返回错误，消除跨 FFI 毒化及 `Drop` 二次 panic 致进程中止的风险。

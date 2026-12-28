@@ -50,7 +50,7 @@ func run() error {
 	user := flags.String("user", "local", "single local principal")
 	allowNonLoopback := flags.Bool("allow-non-loopback", false, "explicitly permit container or other non-loopback listeners")
 	disableLocalInfile := flags.Bool("disable-local-infile", false, "reject client LOCAL INFILE uploads")
-	maxConnections := flags.Int("max-connections", gateway.DefaultMaxConnections, "maximum concurrent connections (1–64)")
+	maxConnections := flags.Int("max-connections", gateway.DefaultMaxConnections, "maximum concurrent connections (1–1024)")
 	transactionIsolation := flags.String("transaction-isolation", "READ-COMMITTED", "default transaction isolation (REPEATABLE-READ or READ-COMMITTED)")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		return err

@@ -344,7 +344,7 @@ fn column_result_paths() {
         "typed_batch_or_json",
     );
     let buffer = response(result).unwrap();
-    let error: Value = serde_json::from_slice(&registry().unwrap().buffers[&buffer.token]).unwrap();
+    let error: Value = serde_json::from_slice(&buffers().unwrap().map[&buffer.token]).unwrap();
     assert_eq!(mors_buffer_free(buffer.token), 0);
     assert_eq!(error["error"]["code"], 1317);
     eprintln!("cancel after first chunk: 1317");
@@ -356,7 +356,7 @@ fn column_result_paths() {
         request(handle, multi, vec![], false, "typed_batch_or_json").unwrap();
         let buf = response(Ok(fetch(handle))).unwrap();
         assert_eq!(mors_buffer_free(buf.token), 0);
-        assert!(!registry().unwrap().buffers.contains_key(&buf.token));
+        assert!(!buffers().unwrap().map.contains_key(&buf.token));
         assert!(matches!(
             conn.pending.lock().unwrap().as_ref().unwrap().payload,
             PendingPayload::PreEncodedBatches(_)

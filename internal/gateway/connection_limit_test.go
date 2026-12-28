@@ -66,3 +66,28 @@ func TestConfiguredConnectionLimitReleasesSlots(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestMoreThan64ConnectionsAllowedUpToMax(t *testing.T) {
+	db, stop := startTestServerWithLimit(t, t.TempDir(), 80)
+	defer stop()
+	db.SetMaxOpenConns(80)
+	var connections []*sql.Conn
+	defer func() {
+		for _, conn := range connections {
+			_ = conn.Close()
+		}
+	}()
+	for i := 0; i < 70; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		conn, err := db.Conn(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("open session %d: %v", i+1, err)
+		}
+		connections = append(connections, conn)
+	}
+	var value int
+	if err := connections[69].QueryRowContext(context.Background(), "SELECT 1").Scan(&value); err != nil || value != 1 {
+		t.Fatalf("session 70 query: value=%d err=%v", value, err)
+	}
+}

@@ -66,29 +66,282 @@ impl Lock {
     }
 }
 
+type KeyRange = (Vec<u8>, Vec<u8>);
+
 #[derive(Default)]
 struct State {
     next_id: u64,
     next_waiter: u64,
     holders: BTreeMap<u64, Vec<Lock>>,
+    // Secondary indexes avoid O(txns * held_locks) scans on point-lock acquisition.
+    row_exclusive: BTreeMap<Vec<u8>, BTreeMap<u64, usize>>,
+    row_shared: BTreeMap<Vec<u8>, BTreeMap<u64, usize>>,
+    ranges: BTreeMap<u64, Vec<KeyRange>>,
+    exclusives: BTreeSet<u64>,
     waiters: VecDeque<(u64, u64, Lock)>,
 }
 
 impl State {
+    fn index_lock(&mut self, txn: u64, lock: &Lock) {
+        match lock {
+            Lock::Row(key) => {
+                *self
+                    .row_exclusive
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(txn)
+                    .or_default() += 1;
+            }
+            Lock::SharedRow(key) => {
+                *self
+                    .row_shared
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(txn)
+                    .or_default() += 1;
+            }
+            Lock::Range { start, end } => {
+                self.ranges
+                    .entry(txn)
+                    .or_default()
+                    .push((start.clone(), end.clone()));
+            }
+            Lock::Exclusive => {
+                self.exclusives.insert(txn);
+            }
+            Lock::Intent => {}
+        }
+    }
+
+    fn unindex_lock(&mut self, txn: u64, lock: &Lock) {
+        fn dec(index: &mut BTreeMap<Vec<u8>, BTreeMap<u64, usize>>, key: &[u8], txn: u64) {
+            if let Some(txns) = index.get_mut(key) {
+                if let Some(count) = txns.get_mut(&txn) {
+                    *count -= 1;
+                    if *count == 0 {
+                        txns.remove(&txn);
+                    }
+                }
+                if txns.is_empty() {
+                    index.remove(key);
+                }
+            }
+        }
+        match lock {
+            Lock::Row(key) => dec(&mut self.row_exclusive, key, txn),
+            Lock::SharedRow(key) => dec(&mut self.row_shared, key, txn),
+            Lock::Range { start, end } => {
+                if let Some(list) = self.ranges.get_mut(&txn) {
+                    if let Some(pos) = list.iter().rposition(|(s, e)| s == start && e == end) {
+                        list.swap_remove(pos);
+                    }
+                    if list.is_empty() {
+                        self.ranges.remove(&txn);
+                    }
+                }
+            }
+            Lock::Exclusive => {
+                if !self
+                    .holders
+                    .get(&txn)
+                    .is_some_and(|held| held.iter().any(|l| matches!(l, Lock::Exclusive)))
+                {
+                    self.exclusives.remove(&txn);
+                }
+            }
+            Lock::Intent => {}
+        }
+    }
+
+    fn grant(&mut self, txn: u64, lock: Lock) {
+        self.index_lock(txn, &lock);
+        self.holders.entry(txn).or_default().push(lock);
+    }
+
+    fn truncate(&mut self, txn: u64, checkpoint: usize) {
+        let removed = if let Some(held) = self.holders.get_mut(&txn) {
+            let drained = if checkpoint < held.len() {
+                held.split_off(checkpoint)
+            } else {
+                Vec::new()
+            };
+            if held.is_empty() {
+                self.holders.remove(&txn);
+            }
+            drained
+        } else {
+            return;
+        };
+        for lock in &removed {
+            self.unindex_lock(txn, lock);
+        }
+    }
+
+    fn release_txn(&mut self, txn: u64) {
+        if let Some(removed) = self.holders.remove(&txn) {
+            for lock in &removed {
+                self.unindex_lock(txn, lock);
+            }
+        }
+    }
+
+    fn holds_covering(&self, txn: u64, requested: &Lock) -> bool {
+        if self.exclusives.contains(&txn) {
+            return true;
+        }
+        match requested {
+            Lock::Row(key) => self
+                .row_exclusive
+                .get(key)
+                .is_some_and(|txns| txns.contains_key(&txn)),
+            Lock::SharedRow(key) => {
+                self.row_shared
+                    .get(key)
+                    .is_some_and(|txns| txns.contains_key(&txn))
+                    || self
+                        .row_exclusive
+                        .get(key)
+                        .is_some_and(|txns| txns.contains_key(&txn))
+                    || self.ranges.get(&txn).is_some_and(|list| {
+                        list.iter().any(|(start, end)| {
+                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
+                        })
+                    })
+            }
+            _ => self
+                .holders
+                .get(&txn)
+                .is_some_and(|held| held.iter().any(|v| v.covers(requested))),
+        }
+    }
+
+    fn txn_conflicts_with(&self, txn: u64, pending: &Lock) -> bool {
+        if self.exclusives.contains(&txn) {
+            return true;
+        }
+        match pending {
+            Lock::Row(key) => {
+                self.row_exclusive
+                    .get(key)
+                    .is_some_and(|txns| txns.contains_key(&txn))
+                    || self
+                        .row_shared
+                        .get(key)
+                        .is_some_and(|txns| txns.contains_key(&txn))
+                    || self.ranges.get(&txn).is_some_and(|list| {
+                        list.iter().any(|(start, end)| {
+                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
+                        })
+                    })
+            }
+            Lock::SharedRow(key) => {
+                self.row_exclusive
+                    .get(key)
+                    .is_some_and(|txns| txns.contains_key(&txn))
+                    || self.ranges.get(&txn).is_some_and(|list| {
+                        list.iter().any(|(start, end)| {
+                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
+                        })
+                    })
+            }
+            Lock::Intent => false,
+            Lock::Exclusive => self.holders.contains_key(&txn),
+            Lock::Range { .. } => self
+                .holders
+                .get(&txn)
+                .is_some_and(|held| held.iter().any(|held| held.conflicts(pending))),
+        }
+    }
+
     // This is the same FIFO admission predicate used when granting a lock.
     fn blockers(&self, ticket: u64, transaction: u64, lock: &Lock, mut visit: impl FnMut(u64)) {
-        for (&id, held) in &self.holders {
-            if id != transaction && held.iter().any(|held| held.conflicts(lock)) {
+        for &id in &self.exclusives {
+            if id != transaction {
                 visit(id);
+            }
+        }
+        match lock {
+            Lock::Row(key) => {
+                if let Some(txns) = self.row_exclusive.get(key) {
+                    for &id in txns.keys() {
+                        if id != transaction {
+                            visit(id);
+                        }
+                    }
+                }
+                if let Some(txns) = self.row_shared.get(key) {
+                    for &id in txns.keys() {
+                        if id != transaction {
+                            visit(id);
+                        }
+                    }
+                }
+                for (&id, list) in &self.ranges {
+                    if id != transaction
+                        && list.iter().any(|(start, end)| {
+                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
+                        })
+                    {
+                        visit(id);
+                    }
+                }
+            }
+            Lock::SharedRow(key) => {
+                if let Some(txns) = self.row_exclusive.get(key) {
+                    for &id in txns.keys() {
+                        if id != transaction {
+                            visit(id);
+                        }
+                    }
+                }
+                for (&id, list) in &self.ranges {
+                    if id != transaction
+                        && list.iter().any(|(start, end)| {
+                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
+                        })
+                    {
+                        visit(id);
+                    }
+                }
+            }
+            Lock::Range { start, end } => {
+                for (_, txns) in self.row_exclusive.range(start.clone()..=end.clone()) {
+                    for &id in txns.keys() {
+                        if id != transaction {
+                            visit(id);
+                        }
+                    }
+                }
+                for (_, txns) in self.row_shared.range(start.clone()..=end.clone()) {
+                    for &id in txns.keys() {
+                        if id != transaction {
+                            visit(id);
+                        }
+                    }
+                }
+                for (&id, list) in &self.ranges {
+                    if id != transaction
+                        && list.iter().any(|(s, e)| {
+                            start.as_slice() <= e.as_slice() && s.as_slice() <= end.as_slice()
+                        })
+                    {
+                        visit(id);
+                    }
+                }
+            }
+            Lock::Intent => {}
+            Lock::Exclusive => {
+                for &id in self.holders.keys() {
+                    if id != transaction {
+                        visit(id);
+                    }
+                }
             }
         }
         for (_, id, pending) in self.waiters.iter().take_while(|(id, _, _)| *id != ticket) {
             if *id != transaction
                 && pending.conflicts(lock)
-                && !self
-                    .holders
-                    .get(&transaction)
-                    .is_some_and(|held| held.iter().any(|held| held.conflicts(pending)))
+                && !self.txn_conflicts_with(transaction, pending)
             {
                 visit(*id);
             }
@@ -209,12 +462,7 @@ impl Transaction {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(held) = state.holders.get_mut(&self.id) {
-            held.truncate(checkpoint);
-            if held.is_empty() {
-                state.holders.remove(&self.id);
-            }
-        }
+        state.truncate(self.id, checkpoint);
         self.charges
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -302,12 +550,7 @@ impl Transaction {
             .map_err(|_| storage("logical lock poisoned"))?;
         // tryHold: a transaction already holding an equal or broader lock
         // does not queue behind waiters that need its own release.
-        if check_held
-            && state
-                .holders
-                .get(&self.id)
-                .is_some_and(|held| held.iter().any(|v| v.covers(&lock)))
-        {
+        if check_held && state.holds_covering(self.id, &lock) {
             check_cancel(cancel)?;
             if let Some(stopped) = stopped {
                 check_cancel(stopped)?;
@@ -340,8 +583,7 @@ impl Transaction {
             state.blockers(waiter, self.id, &lock, |_| blocked = true);
             if !blocked {
                 state.waiters.retain(|(id, _, _)| *id != waiter);
-                let held = state.holders.entry(self.id).or_default();
-                held.push(lock);
+                state.grant(self.id, lock);
                 self.charges
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -408,7 +650,7 @@ impl Drop for Transaction {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.holders.remove(&self.id);
+        state.release_txn(self.id);
         state.waiters.retain(|(_, id, _)| *id != self.id);
         self.owner.changed.notify_all();
     }
@@ -1060,7 +1302,7 @@ mod tests {
     fn graph_detects_two_and_three_transaction_cycles_and_ignores_unrelated_waiters() {
         let mut state = State::default();
         for id in 1..=3 {
-            state.holders.insert(id, vec![Lock::Row(vec![id as u8])]);
+            state.grant(id, Lock::Row(vec![id as u8]));
         }
         state.waiters.push_back((1, 1, Lock::Row(vec![2])));
         state.waiters.push_back((2, 2, Lock::Row(vec![1])));
@@ -1077,8 +1319,8 @@ mod tests {
     #[test]
     fn graph_includes_fifo_blocker_using_actual_admission_rule() {
         let mut state = State::default();
-        state.holders.insert(1, vec![Lock::Row(vec![1])]);
-        state.holders.insert(3, vec![Lock::Row(vec![2])]);
+        state.grant(1, Lock::Row(vec![1]));
+        state.grant(3, Lock::Row(vec![2]));
         state.waiters.push_back((
             1,
             2,

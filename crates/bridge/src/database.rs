@@ -11,7 +11,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -60,14 +60,43 @@ impl TypedStatus {
         }
     }
 }
+const MAX_ENGINES: usize = 32;
+const MAX_SESSIONS: usize = 1024;
+const MAX_LOCAL_STREAMS: usize = 256;
+const MAX_BUFFERS: usize = 1024;
+const MAX_UNRELEASED_BUFFER_BYTES: usize = 128 * 1024 * 1024;
+
 #[derive(Default)]
-struct Registry {
-    next: u64,
-    engines: BTreeMap<u64, Arc<Engine>>,
-    sessions: BTreeMap<u64, Arc<Connection>>,
-    buffers: BTreeMap<u64, Box<[u8]>>,
-    loads: BTreeMap<u64, LocalStream>,
+struct BufferRegistry {
+    map: BTreeMap<u64, Box<[u8]>>,
+    total_bytes: usize,
 }
+
+impl BufferRegistry {
+    fn insert(&mut self, token: u64, bytes: Box<[u8]>) {
+        self.total_bytes += bytes.len();
+        if let Some(old) = self.map.insert(token, bytes) {
+            self.total_bytes -= old.len();
+        }
+    }
+
+    fn remove(&mut self, token: u64) -> Option<Box<[u8]>> {
+        let removed = self.map.remove(&token)?;
+        self.total_bytes -= removed.len();
+        Some(removed)
+    }
+}
+
+static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
+// Lock ordering when taking more than one map: ENGINES -> SESSIONS.
+static ENGINES: LazyLock<Mutex<BTreeMap<u64, Arc<Engine>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+static SESSIONS: LazyLock<RwLock<BTreeMap<u64, Arc<Connection>>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+static BUFFERS: LazyLock<Mutex<BufferRegistry>> =
+    LazyLock::new(|| Mutex::new(BufferRegistry::default()));
+static LOADS: LazyLock<Mutex<BTreeMap<u64, LocalStream>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 struct LocalStream {
     sender: SyncSender<Option<Vec<u8>>>,
@@ -113,12 +142,6 @@ impl Read for LoadReader {
         }
     }
 }
-static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
-    Mutex::new(Registry {
-        next: 1,
-        ..Default::default()
-    })
-});
 type Result<T> = std::result::Result<T, Error>;
 fn internal(message: &str) -> Error {
     Error::new(1105, "HY000", message)
@@ -126,19 +149,36 @@ fn internal(message: &str) -> Error {
 fn invalid() -> Error {
     Error::new(1105, "HY000", "invalid or closed native handle")
 }
-fn registry() -> Result<std::sync::MutexGuard<'static, Registry>> {
-    REGISTRY
-        .lock()
-        .map_err(|_| internal("native handle registry is poisoned"))
+fn next_handle_id() -> Result<u64> {
+    NEXT_HANDLE_ID
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| internal("native handle space exhausted"))
 }
-impl Registry {
-    fn id(&mut self) -> Result<u64> {
-        let id = self.next;
-        self.next = id
-            .checked_add(1)
-            .ok_or_else(|| internal("native handle space exhausted"))?;
-        Ok(id)
-    }
+fn engines() -> Result<std::sync::MutexGuard<'static, BTreeMap<u64, Arc<Engine>>>> {
+    ENGINES
+        .lock()
+        .map_err(|_| internal("native engine registry is poisoned"))
+}
+fn sessions_read() -> Result<std::sync::RwLockReadGuard<'static, BTreeMap<u64, Arc<Connection>>>> {
+    SESSIONS
+        .read()
+        .map_err(|_| internal("native session registry is poisoned"))
+}
+fn sessions_write() -> Result<std::sync::RwLockWriteGuard<'static, BTreeMap<u64, Arc<Connection>>>>
+{
+    SESSIONS
+        .write()
+        .map_err(|_| internal("native session registry is poisoned"))
+}
+fn buffers() -> Result<std::sync::MutexGuard<'static, BufferRegistry>> {
+    BUFFERS
+        .lock()
+        .map_err(|_| internal("native buffer registry is poisoned"))
+}
+fn loads() -> Result<std::sync::MutexGuard<'static, BTreeMap<u64, LocalStream>>> {
+    LOADS
+        .lock()
+        .map_err(|_| internal("native stream registry is poisoned"))
 }
 fn service_isolation() -> TransactionIsolation {
     TransactionIsolation::ReadCommitted
@@ -263,11 +303,7 @@ enum Request {
     },
 }
 fn connection(handle: u64) -> Result<Arc<Connection>> {
-    registry()?
-        .sessions
-        .get(&handle)
-        .cloned()
-        .ok_or_else(invalid)
+    sessions_read()?.get(&handle).cloned().ok_or_else(invalid)
 }
 
 enum SessionIdentity {
@@ -282,11 +318,7 @@ fn open_session(
     no_database: bool,
     interactive: bool,
 ) -> Result<Value> {
-    let engine = registry()?
-        .engines
-        .get(&handle)
-        .cloned()
-        .ok_or_else(invalid)?;
+    let engine = engines()?.get(&handle).cloned().ok_or_else(invalid)?;
     // Opening a tenant checks durable metadata. Do not hold the registry lock
     // across storage I/O: cancellation and close must remain independently usable.
     let mut session = match identity {
@@ -301,12 +333,13 @@ fn open_session(
         session.clear_current_database();
     }
     let wait_timeout = session.initialize_client_timeout(interactive);
-    let mut registry = registry()?;
+    let engines_guard = engines()?;
     // An engine may have closed while tenant metadata was being read.
-    if !registry.engines.contains_key(&handle) {
+    if !engines_guard.contains_key(&handle) {
         return Err(invalid());
     }
-    if registry.sessions.len() >= 64 {
+    let mut sessions = sessions_write()?;
+    if sessions.len() >= MAX_SESSIONS {
         return Err(internal("too many native sessions"));
     }
     let connection = Arc::new(Connection {
@@ -316,8 +349,8 @@ fn open_session(
         engine,
         closed: AtomicBool::new(false),
     });
-    let id = registry.id()?;
-    registry.sessions.insert(id, connection);
+    let id = next_handle_id()?;
+    sessions.insert(id, connection);
     Ok(json!({"handle": id, "wait_timeout": wait_timeout}))
 }
 
@@ -336,8 +369,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             stream,
             sql,
         } => {
-            let receiver = registry()?
-                .loads
+            let receiver = loads()?
                 .get_mut(&stream)
                 .and_then(|entry| entry.receiver.take())
                 .ok_or_else(invalid)?;
@@ -556,13 +588,13 @@ fn invoke_value(request: Request) -> Result<Value> {
             Ok(json!({"path": session.local_infile(&sql)?}))
         }
         Request::LocalStart => {
-            let mut registry = registry()?;
-            if registry.loads.len() >= 64 {
+            let mut loads = loads()?;
+            if loads.len() >= MAX_LOCAL_STREAMS {
                 return Err(internal("too many local streams"));
             }
-            let id = registry.id()?;
+            let id = next_handle_id()?;
             let (sender, receiver) = mpsc::sync_channel(4);
-            registry.loads.insert(
+            loads.insert(
                 id,
                 LocalStream {
                     sender,
@@ -575,8 +607,7 @@ fn invoke_value(request: Request) -> Result<Value> {
             if data.is_empty() || data.len() > 65536 {
                 return Err(internal("invalid local stream chunk"));
             }
-            let sender = registry()?
-                .loads
+            let sender = loads()?
                 .get(&stream)
                 .map(|entry| entry.sender.clone())
                 .ok_or_else(invalid)?;
@@ -586,8 +617,7 @@ fn invoke_value(request: Request) -> Result<Value> {
             Ok(json!({}))
         }
         Request::LocalFinish { stream } => {
-            let sender = registry()?
-                .loads
+            let sender = loads()?
                 .get(&stream)
                 .map(|entry| entry.sender.clone())
                 .ok_or_else(invalid)?;
@@ -597,7 +627,7 @@ fn invoke_value(request: Request) -> Result<Value> {
             Ok(json!({}))
         }
         Request::LocalAbort { stream } => {
-            registry()?.loads.remove(&stream);
+            loads()?.remove(&stream);
             Ok(json!({}))
         }
         Request::LocalExecute { .. }
@@ -613,12 +643,12 @@ fn invoke_value(request: Request) -> Result<Value> {
                 return Err(internal("invalid data directory"));
             }
             let engine = Engine::open_service(Path::new(&path), transaction_isolation, new)?;
-            let mut registry = registry()?;
-            if registry.engines.len() >= 8 {
+            let mut engines = engines()?;
+            if engines.len() >= MAX_ENGINES {
                 return Err(internal("too many open engines"));
             }
-            let id = registry.id()?;
-            registry.engines.insert(id, engine);
+            let id = next_handle_id()?;
+            engines.insert(id, engine);
             Ok(json!({"handle": id}))
         }
         Request::EngineOpen {
@@ -632,12 +662,12 @@ fn invoke_value(request: Request) -> Result<Value> {
                 Some(isolation) => Engine::open_with_isolation(Path::new(&path), isolation)?,
                 None => Engine::open(Path::new(&path))?,
             };
-            let mut registry = registry()?;
-            if registry.engines.len() >= 8 {
+            let mut engines = engines()?;
+            if engines.len() >= MAX_ENGINES {
                 return Err(internal("too many open engines"));
             }
-            let id = registry.id()?;
-            registry.engines.insert(id, engine);
+            let id = next_handle_id()?;
+            engines.insert(id, engine);
             Ok(json!({"handle": id}))
         }
         Request::Verify { path } => {
@@ -648,7 +678,7 @@ fn invoke_value(request: Request) -> Result<Value> {
             serde_json::to_value(report).map_err(|_| internal("verify serialization failed"))
         }
         Request::EngineClose { handle } => {
-            registry()?.engines.remove(&handle).ok_or_else(invalid)?;
+            engines()?.remove(&handle).ok_or_else(invalid)?;
             Ok(json!({}))
         }
         Request::SessionOpen {
@@ -683,13 +713,9 @@ fn invoke_value(request: Request) -> Result<Value> {
             account,
             admin,
         } => {
-            let instance = registry()?
-                .engines
-                .get(&engine)
-                .cloned()
-                .ok_or_else(invalid)?;
+            let instance = engines()?.get(&engine).cloned().ok_or_else(invalid)?;
             let identity = instance.internal_account_admin(&account, &admin)?;
-            if !registry()?.engines.contains_key(&engine) {
+            if !engines()?.contains_key(&engine) {
                 return Err(invalid());
             }
             Ok(match identity {
@@ -703,13 +729,9 @@ fn invoke_value(request: Request) -> Result<Value> {
             user,
             role,
         } => {
-            let instance = registry()?
-                .engines
-                .get(&engine)
-                .cloned()
-                .ok_or_else(invalid)?;
+            let instance = engines()?.get(&engine).cloned().ok_or_else(invalid)?;
             let identity = instance.internal_login_user(&account, &user, role.as_deref())?;
-            if !registry()?.engines.contains_key(&engine) {
+            if !engines()?.contains_key(&engine) {
                 return Err(invalid());
             }
             Ok(match identity {
@@ -724,43 +746,31 @@ fn invoke_value(request: Request) -> Result<Value> {
             user,
             verifier,
         } => {
-            let instance = registry()?
-                .engines
-                .get(&engine)
-                .cloned()
-                .ok_or_else(invalid)?;
+            let instance = engines()?.get(&engine).cloned().ok_or_else(invalid)?;
             instance.initialize_bootstrap(&user, verifier)?;
-            if !registry()?.engines.contains_key(&engine) {
+            if !engines()?.contains_key(&engine) {
                 return Err(invalid());
             }
             Ok(json!({}))
         }
         Request::BootstrapLookup { engine } => {
-            let instance = registry()?
-                .engines
-                .get(&engine)
-                .cloned()
-                .ok_or_else(invalid)?;
+            let instance = engines()?.get(&engine).cloned().ok_or_else(invalid)?;
             let verifier = instance.bootstrap_verifier()?;
-            if !registry()?.engines.contains_key(&engine) {
+            if !engines()?.contains_key(&engine) {
                 return Err(invalid());
             }
             Ok(json!({"verifier": verifier}))
         }
         Request::AuthAttempt { engine, attempt } => {
-            let instance = registry()?
-                .engines
-                .get(&engine)
-                .cloned()
-                .ok_or_else(invalid)?;
+            let instance = engines()?.get(&engine).cloned().ok_or_else(invalid)?;
             instance.record_auth_attempt(&attempt)?;
-            if !registry()?.engines.contains_key(&engine) {
+            if !engines()?.contains_key(&engine) {
                 return Err(invalid());
             }
             Ok(json!({}))
         }
         Request::SessionClose { handle } => {
-            let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;
+            let connection = sessions_write()?.remove(&handle).ok_or_else(invalid)?;
             connection.closed.store(true, Ordering::Release);
             connection.engine.cancel(&connection.cancel);
             // Arc keeps in-flight users alive. Dropping Session rolls back an open transaction.
@@ -902,14 +912,13 @@ fn response(result: Result<Vec<u8>>) -> Result<MorsBuffer> {
         .map_err(|_| internal("JSON serialization failure"))?;
     }
     let bytes = bytes.into_boxed_slice();
-    let mut registry = registry()?;
-    if registry.buffers.len() >= 64
-        || registry.buffers.values().map(|b| b.len()).sum::<usize>() + bytes.len()
-            > 16 * 1024 * 1024
+    let mut buffers = buffers()?;
+    if buffers.map.len() >= MAX_BUFFERS
+        || buffers.total_bytes.saturating_add(bytes.len()) > MAX_UNRELEASED_BUFFER_BYTES
     {
         return Err(internal("unreleased response budget exceeded"));
     }
-    let token = registry.id()?;
+    let token = next_handle_id()?;
     let result = MorsBuffer {
         struct_size: std::mem::size_of::<MorsBuffer>() as u32,
         status: 0,
@@ -917,7 +926,7 @@ fn response(result: Result<Vec<u8>>) -> Result<MorsBuffer> {
         len: bytes.len() as u64,
         token,
     };
-    registry.buffers.insert(token, bytes);
+    buffers.insert(token, bytes);
     Ok(result)
 }
 
@@ -947,9 +956,9 @@ pub unsafe extern "C" fn mors_call(input: *const u8, len: u64) -> MorsBuffer {
 /// Free exactly the Rust-owned buffer associated with this token. Never dereferences caller memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn mors_buffer_free(token: u64) -> i32 {
-    catch_unwind(|| match registry() {
-        Ok(mut r) => {
-            if r.buffers.remove(&token).is_some() {
+    catch_unwind(|| match buffers() {
+        Ok(mut b) => {
+            if b.remove(token).is_some() {
                 0
             } else {
                 -1
@@ -1059,7 +1068,7 @@ mod tests {
         .unwrap();
         let handle = opened["handle"].as_u64().unwrap();
         {
-            let engine = registry().unwrap().engines.get(&handle).unwrap().clone();
+            let engine = engines().unwrap().get(&handle).unwrap().clone();
             engine.create_tenant_namespace(11).unwrap();
         }
         invoke(Request::BootstrapInitialize {
@@ -1322,9 +1331,9 @@ mod tests {
             // SAFETY: the input is live for the entire synchronous call.
             let buffer = unsafe { mors_call(bytes.as_ptr(), bytes.len() as u64) };
             assert_eq!(buffer.status, 0);
-            let value = registry().unwrap().buffers[&buffer.token].to_vec();
+            let value = buffers().unwrap().map[&buffer.token].to_vec();
             assert_eq!(mors_buffer_free(buffer.token), 0);
-            assert!(!registry().unwrap().buffers.contains_key(&buffer.token));
+            assert!(!buffers().unwrap().map.contains_key(&buffer.token));
             value
         };
         assert_eq!(call(request("SELECT 1", false, false))[10], 1);

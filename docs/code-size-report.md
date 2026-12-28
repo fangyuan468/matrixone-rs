@@ -10,7 +10,7 @@
 | [cmd/mors-compare/main.go](../cmd/mors-compare/main.go) | 83 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 154 |
 | [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 400 |
-| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1354 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1363 |
 | [crates/bridge/src/database/column_tests.rs](../crates/bridge/src/database/column_tests.rs) | 374 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 34 |
 | [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 1203 |
@@ -81,7 +81,7 @@
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 1259 |
 | [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 3249 |
 | [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 2395 |
-| [crates/kernel/src/engine/row_locks.rs](../crates/kernel/src/engine/row_locks.rs) | 2291 |
+| [crates/kernel/src/engine/row_locks.rs](../crates/kernel/src/engine/row_locks.rs) | 2533 |
 | [crates/kernel/src/engine/select_lock.rs](../crates/kernel/src/engine/select_lock.rs) | 225 |
 | [crates/kernel/src/engine/select_source.rs](../crates/kernel/src/engine/select_source.rs) | 174 |
 | [crates/kernel/src/engine/select_source_tests.rs](../crates/kernel/src/engine/select_source_tests.rs) | 563 |
@@ -201,7 +201,7 @@
 | [crates/kernel/src/storage/column_engine/layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) | 4578 |
 | [crates/kernel/src/storage/column_engine/layout_tests.rs](../crates/kernel/src/storage/column_engine/layout_tests.rs) | 3348 |
 | [crates/kernel/src/storage/column_engine/mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) | 1296 |
-| [crates/kernel/src/storage/column_engine/object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 1395 |
+| [crates/kernel/src/storage/column_engine/object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 1404 |
 | [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 3705 |
 | [crates/kernel/src/storage/column_engine/read_authoritative_tests.rs](../crates/kernel/src/storage/column_engine/read_authoritative_tests.rs) | 3220 |
 | [crates/kernel/src/storage/column_engine/read_rocks_scan_tests.rs](../crates/kernel/src/storage/column_engine/read_rocks_scan_tests.rs) | 856 |
@@ -437,7 +437,7 @@
 | [internal/gateway/char_test.go](../internal/gateway/char_test.go) | 112 |
 | [internal/gateway/charset_collation_test.go](../internal/gateway/charset_collation_test.go) | 133 |
 | [internal/gateway/conditional_test.go](../internal/gateway/conditional_test.go) | 365 |
-| [internal/gateway/connection_limit_test.go](../internal/gateway/connection_limit_test.go) | 68 |
+| [internal/gateway/connection_limit_test.go](../internal/gateway/connection_limit_test.go) | 93 |
 | [internal/gateway/correlated_catalog_test.go](../internal/gateway/correlated_catalog_test.go) | 225 |
 | [internal/gateway/data_branch_merge_test.go](../internal/gateway/data_branch_merge_test.go) | 37 |
 | [internal/gateway/data_branch_test.go](../internal/gateway/data_branch_test.go) | 80 |
@@ -625,6 +625,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 618 个代码文件，357654 行。
+合计 618 个代码文件，357939 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

@@ -21,7 +21,7 @@ import (
 )
 
 // MaxConnections matches the bridge's process-wide native session limit.
-const MaxConnections = 64
+const MaxConnections = 1024
 const DefaultMaxConnections = 64
 const commandWriteTimeout = 30 * time.Second
 

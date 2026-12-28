@@ -1,6 +1,6 @@
 //! Immutable local objects for independently addressable MCOL column blocks.
 //! The catalog publishes references only after `persist` succeeds.
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -58,29 +58,53 @@ struct CachedObject {
 
 #[derive(Default)]
 struct ObjectCache {
-    entries: VecDeque<(PathBuf, Arc<CachedObject>)>,
+    entries: HashMap<PathBuf, (u64, Arc<CachedObject>)>,
+    lru: BTreeMap<u64, PathBuf>,
+    next_tick: u64,
     bytes: usize,
 }
 
 impl ObjectCache {
     fn remove(&mut self, path: &Path) {
-        if let Some(index) = self.entries.iter().position(|(key, _)| key == path) {
-            let (_, entry) = self.entries.remove(index).unwrap();
+        if let Some((tick, entry)) = self.entries.remove(path) {
+            self.lru.remove(&tick);
             self.bytes -= entry.directory.len();
         }
+    }
+    fn touch(&mut self, path: &Path, identity: FileIdentity) -> Option<Arc<CachedObject>> {
+        let matches = self
+            .entries
+            .get(path)
+            .is_some_and(|(_, entry)| entry.identity == identity);
+        if !matches {
+            self.remove(path);
+            return None;
+        }
+        let (old_tick, entry) = self.entries.get_mut(path).expect("checked entry");
+        self.lru.remove(old_tick);
+        self.next_tick = self.next_tick.wrapping_add(1);
+        *old_tick = self.next_tick;
+        let result = Arc::clone(entry);
+        self.lru.insert(self.next_tick, path.to_path_buf());
+        Some(result)
     }
     fn insert(&mut self, path: PathBuf, entry: Arc<CachedObject>) {
         self.remove(&path);
         while self.entries.len() >= CACHE_HANDLES
             || self.bytes + entry.directory.len() > CACHE_BYTES
         {
-            let Some((_, old)) = self.entries.pop_front() else {
+            let Some((_, oldest_path)) = self.lru.pop_first() else {
                 return;
             };
-            self.bytes -= old.directory.len();
+            if let Some((_, old)) = self.entries.remove(&oldest_path) {
+                self.bytes -= old.directory.len();
+            }
         }
+        self.next_tick = self.next_tick.wrapping_add(1);
+        let tick = self.next_tick;
         self.bytes += entry.directory.len();
-        self.entries.push_back((path, entry));
+        self.lru.insert(tick, path.clone());
+        self.entries.insert(path, (tick, entry));
     }
 }
 
@@ -170,22 +194,7 @@ fn cached_object_with_io(
         }
     };
     // The guard must be dropped inside the handoff, before reacquiring CPU.
-    let hit = super::column_engine_read::scan_io(io, || {
-        let mut cache = cache_lock();
-        if let Some(index) = cache
-            .entries
-            .iter()
-            .position(|(key, entry)| key == path && entry.identity == identity)
-        {
-            let item = cache.entries.remove(index).unwrap();
-            let result = Arc::clone(&item.1);
-            cache.entries.push_back(item);
-            Ok(Some(result))
-        } else {
-            cache.remove(path);
-            Ok(None)
-        }
-    })?;
+    let hit = super::column_engine_read::scan_io(io, || Ok(cache_lock().touch(path, identity)))?;
     if let Some(hit) = hit {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Ok((hit, 0));
