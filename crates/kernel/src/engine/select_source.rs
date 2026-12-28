@@ -160,7 +160,7 @@ pub(super) fn execute_with_sink(
     crate::execute::route::Route::select_general_for_caller(
         query,
         view,
-        Some(&session.engine.sequences),
+        Some(session.engine.system_tables()),
         context,
         &session.cancel,
         prepare,

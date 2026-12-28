@@ -55,7 +55,7 @@ impl<'a> Source<'a> {
                 };
                 let mut options = ReadOptions::default();
                 if let Some(snapshot) = &tx.statement_snapshot {
-                    options.set_snapshot(&snapshot.snapshot);
+                    options.set_snapshot(&*snapshot.snapshot);
                 }
                 tx.tx.get_opt(key, &options)
             }
@@ -140,7 +140,7 @@ impl<'a> Source<'a> {
             if let Self::Write(tx) = self
                 && let Some(snapshot) = &tx.statement_snapshot
             {
-                opts.set_snapshot(&snapshot.snapshot);
+                opts.set_snapshot(&*snapshot.snapshot);
             }
             opts
         };

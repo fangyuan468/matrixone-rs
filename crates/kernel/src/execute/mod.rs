@@ -22,7 +22,7 @@ pub(crate) mod window;
 
 #[cfg(test)]
 pub(crate) use physical::CHUNK_ROWS as TEST_CHUNK_ROWS;
-pub(crate) use physical::PhysicalPlan;
+pub(crate) use physical::{PhysicalPlan, SystemTableAccess};
 #[cfg(test)]
 pub(crate) use physical::{
     TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_HASH_JOIN_BUILD_HOOK, TEST_SORT_RUN_HOOK,

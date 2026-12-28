@@ -250,7 +250,14 @@ fn staged_dml(column: bool) {
         unreachable!()
     };
     let range_reply = crate::execute::route::Route::new()
-        .select(&range, &view, &sequences, context, &cancel, None)
+        .select(
+            &range,
+            &view,
+            crate::execute::SystemTableAccess::new(&sequences, |_, _, _, _| Ok(None)),
+            context,
+            &cancel,
+            None,
+        )
         .unwrap();
     assert_eq!(
         range_reply.rows,

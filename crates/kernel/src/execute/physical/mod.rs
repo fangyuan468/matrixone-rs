@@ -110,9 +110,31 @@ pub(super) struct ExecutionStats {
 pub(super) type CandidateInput<'a> =
     dyn Fn(Option<&AtomicBool>, &mut dyn FnMut(DataChunk) -> Result<()>) -> Result<()> + 'a;
 
+pub(crate) type VirtualSystemRowsFn = fn(
+    &View<'_>,
+    &str,
+    &Sequences,
+    &AtomicBool,
+) -> Result<Option<Vec<(String, crate::types::Row)>>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct SystemTableAccess<'a> {
+    pub(crate) sequences: &'a Sequences,
+    pub(crate) virtual_rows: VirtualSystemRowsFn,
+}
+
+impl<'a> SystemTableAccess<'a> {
+    pub(crate) fn new(sequences: &'a Sequences, virtual_rows: VirtualSystemRowsFn) -> Self {
+        Self {
+            sequences,
+            virtual_rows,
+        }
+    }
+}
+
 pub(super) struct ExecContext<'a, 'b, 'c> {
     pub(super) view: &'a View<'a>,
-    pub(super) sequences: Option<&'a Sequences>,
+    pub(super) system_tables: Option<SystemTableAccess<'a>>,
     pub(super) budget: &'a Budget,
     pub(super) cancel: &'a AtomicBool,
     pub(super) coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
@@ -130,7 +152,7 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
     pub(super) fn without_limit_stop(&self) -> ExecContext<'_, 'b, 'c> {
         ExecContext {
             view: self.view,
-            sequences: self.sequences,
+            system_tables: self.system_tables,
             budget: self.budget,
             cancel: self.cancel,
             coordinator: self.coordinator,
@@ -148,7 +170,7 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
     fn with_limit_stop<'s>(&'s self, limit_stop: &'s AtomicBool) -> ExecContext<'s, 'b, 'c> {
         ExecContext {
             view: self.view,
-            sequences: self.sequences,
+            system_tables: self.system_tables,
             budget: self.budget,
             cancel: self.cancel,
             coordinator: self.coordinator,
@@ -258,7 +280,7 @@ impl PhysicalPlan {
         &self,
         mut reply: Reply,
         view: &View<'_>,
-        sequences: Option<&Sequences>,
+        system_tables: Option<SystemTableAccess<'_>>,
         context: Option<EvalContext<'_>>,
         budget: &Budget,
         cancel: &AtomicBool,
@@ -273,7 +295,7 @@ impl PhysicalPlan {
         let dependent_candidate_rows = std::sync::atomic::AtomicUsize::new(0);
         let exec = ExecContext {
             view,
-            sequences,
+            system_tables,
             budget,
             cancel,
             coordinator: &coordinator,

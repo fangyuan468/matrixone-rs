@@ -111,7 +111,7 @@ pub(crate) fn projection_column(
 // Only the classified single-table COUNT executes during ANALYZE.
 pub(crate) fn explain_scalar(
     execution: &crate::execute::route::Route,
-    sequences: &crate::sequences::Sequences,
+    system_tables: crate::execute::SystemTableAccess<'_>,
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
@@ -138,7 +138,7 @@ pub(crate) fn explain_scalar(
     let start = std::time::Instant::now();
     let rows_count = if analyze && !prepare {
         execution
-            .select(query, view, sequences, context, context.cancel, None)?
+            .select(query, view, system_tables, context, context.cancel, None)?
             .rows
             .len()
     } else {
@@ -380,6 +380,150 @@ pub(crate) struct ParallelPredicate {
     pub(crate) prune: Vec<(usize, crate::storage::column_engine_read::PruneOp)>,
 }
 
+/// The interpreter evaluates every AND operand, including after false or
+/// NULL. Do not prune any part if another part could raise an error.
+pub(crate) fn column_prune_expr(
+    expr: &Expr,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Vec<(usize, crate::storage::column_engine_read::PruneOp)> {
+    use crate::storage::column_engine_read::{PruneOp, PrunePredicate};
+    fn column(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<usize> {
+        match crate::bind::unparenthesized(expr) {
+            Expr::Identifier(name)
+                if name.quote_style.is_some() || !name.value.starts_with('@') =>
+            {
+                crate::schema::field_index(schema, &name.value).ok()
+            }
+            Expr::CompoundIdentifier(parts)
+                if (2..=3).contains(&parts.len())
+                    && parts
+                        .iter()
+                        .all(|part| part.quote_style.is_some() || !part.value.starts_with('@')) =>
+            {
+                crate::context::resolve_scope(
+                    Some(schema),
+                    context.scope_columns,
+                    &parts[parts.len() - 2].value,
+                    &parts[parts.len() - 1].value,
+                )
+                .ok()?
+                .map(|column| column.index())
+            }
+            _ => None,
+        }
+    }
+    fn literal(expr: &Expr, kind: &Kind, context: EvalContext<'_>) -> Option<Cell> {
+        let expr = crate::bind::unparenthesized(expr);
+        fn simple(expr: &Expr) -> bool {
+            match crate::bind::unparenthesized(expr) {
+                Expr::Value(_) | Expr::TypedString { .. } => true,
+                Expr::UnaryOp {
+                    op: UnaryOperator::Plus | UnaryOperator::Minus,
+                    expr,
+                } => simple(expr),
+                _ => false,
+            }
+        }
+        if !simple(expr) {
+            return None;
+        }
+        let value = if matches!(kind, Kind::Decimal(..)) {
+            match crate::decimal::comparison_literal(expr).ok()? {
+                Some(value) => Cell::Decimal(value),
+                None => match expr {
+                    Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => {
+                        Cell::Decimal(v.clone())
+                    }
+                    _ => return None,
+                },
+            }
+        } else {
+            let value = crate::expr::eval(expr, None, &[], context).ok()?;
+            match kind {
+                Kind::Date => crate::date::comparison(value).ok()?,
+                Kind::DateTime(scale) => crate::datetime::comparison(value, *scale).ok()?,
+                Kind::Timestamp(scale) => {
+                    crate::timestamp::comparison(value, *scale, context.time_zone).ok()?
+                }
+                Kind::Time(scale) if matches!(value, Cell::Text(_)) => {
+                    crate::time::comparison(value, *scale).ok()?
+                }
+                _ => value,
+            }
+        };
+        PrunePredicate::supports(kind, &value).then_some(value)
+    }
+    fn visit(
+        expr: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+        out: &mut Vec<(usize, PruneOp)>,
+    ) -> Option<()> {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                visit(left, schema, context, out)?;
+                visit(right, schema, context, out)
+            }
+            Expr::BinaryOp { left, op, right } => {
+                let (index, value, reverse) = if let Some(index) = column(left, schema, context) {
+                    (index, right.as_ref(), false)
+                } else {
+                    (column(right, schema, context)?, left.as_ref(), true)
+                };
+                let kind = &schema.fields.get(index)?.kind;
+                let value = literal(value, kind, context)?;
+                let op = match (op, reverse) {
+                    (BinaryOperator::Eq, _) => PruneOp::Eq(value),
+                    (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => PruneOp::Lt(value),
+                    (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => {
+                        PruneOp::Le(value)
+                    }
+                    (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => PruneOp::Gt(value),
+                    (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => {
+                        PruneOp::Ge(value)
+                    }
+                    _ => return None,
+                };
+                out.push((index, op));
+                Some(())
+            }
+            Expr::Between {
+                expr,
+                low,
+                high,
+                negated: false,
+            } => {
+                let index = column(expr, schema, context)?;
+                let kind = &schema.fields.get(index)?.kind;
+                let low = literal(low, kind, context)?;
+                let high = literal(high, kind, context)?;
+                out.push((index, PruneOp::Ge(low)));
+                out.push((index, PruneOp::Le(high)));
+                Some(())
+            }
+            Expr::IsNull(inner) => {
+                out.push((column(inner, schema, context)?, PruneOp::IsNull));
+                Some(())
+            }
+            Expr::IsNotNull(inner) => {
+                out.push((column(inner, schema, context)?, PruneOp::IsNotNull));
+                Some(())
+            }
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    if visit(expr, schema, context, &mut out).is_none() {
+        out.clear();
+    }
+    out
+}
+
 impl ParallelPredicate {
     pub(crate) fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
         // Bound the input walk separately from the generated fixed-size program.
@@ -404,7 +548,7 @@ impl ParallelPredicate {
             len: 0,
             columns: vec![false; schema.fields.len()],
             #[cfg(test)]
-            prune: crate::expr::CompiledFilter::column_prune_expr(expr, schema, context),
+            prune: column_prune_expr(expr, schema, context),
         };
         fn column(expr: &Expr, schema: &Schema) -> Option<usize> {
             let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {

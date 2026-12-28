@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-28 — P0 内核模块边界治理与事务析构顺序加固
+
+- 扩展 `scripts/code_inventory.py` 对 `crates/kernel/src/**/*.rs` 全子目录的跨顶层模块依赖环与 ABI 边界检查，更新 benchmark 防特判 `execute/` 路径，并引入只减不增的 `LEGACY_KERNEL_CYCLE_EDGES`（9 条遗留逆边）锁死循环依赖回归。
+- 切断 3 条核心跨层逆依赖：提取 `cpu_pool.rs` 消除 `storage → execute`，将 `column_prune_expr` 移至 `query.rs` 消除 `expr → storage`，以 `SystemTableAccess` 注入虚拟系统表访问消除 `execute → engine`，将原 31 模块大环缩减为严格分层的两处局部遗留环。
+- 在 `rocks.rs` 中用 `ManuallyDrop` 配合显式 `Drop` 固化 `ReadTransaction::snapshot` 与 `WriteTransaction::tx` 先于 `_owner` / `lease` 释放，消除依赖结构体字段声明顺序的 `unsafe` 维护隐患。
+- 未改动磁盘存储格式 91、C ABI 15.3 或 SQL 外部行为；已通过 `make check-docker`、`make inventory` 及 `scripts/test_code_inventory.py` 新增正反例验证。
+
 ### 2026-12-27 — E-14.12 相关子查询的内连接过滤和目录读取
 
 - 相关标量子查询与 EXISTS 可以在局部等值内连接中使用安全的附加过滤，并按原有权限与事务读视图读取受控目录列。[ADR 0217](docs/adr/0217-correlated-inner-join-candidates.md)

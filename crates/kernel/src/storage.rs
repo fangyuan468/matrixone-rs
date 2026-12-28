@@ -241,7 +241,7 @@ fn parallel_count_workers() -> Option<usize> {
 }
 
 fn parallel_workers(minimum: usize) -> Option<usize> {
-    let workers = crate::execute::scheduler::CpuPool::shared().limit();
+    let workers = crate::cpu_pool::CpuPool::shared().limit();
     #[cfg(test)]
     let workers = column_engine_read::PARALLEL_COUNT_TEST_LIMIT
         .with(|slot| slot.get().map_or(workers, |limit| workers.min(limit)));

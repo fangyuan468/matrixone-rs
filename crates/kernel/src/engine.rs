@@ -182,6 +182,12 @@ impl Drop for Engine {
     }
 }
 
+impl Engine {
+    pub(super) fn system_tables(&self) -> crate::execute::SystemTableAccess<'_> {
+        crate::execute::SystemTableAccess::new(&self.sequences, virtual_system_rows)
+    }
+}
+
 #[derive(Default)]
 struct WriteGate {
     shared: usize,

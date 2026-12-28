@@ -60,6 +60,21 @@ BENCHMARK_STRING_RE = re.compile(
 # baseline. Never add a path.
 LEGACY_MODULE_ALLOW_FILES = frozenset()
 
+# Shrinking baseline of upward cross-module edges across all kernel production
+# sources (including nested subdirectories). Never add an edge; remove entries
+# as cycles are broken.
+LEGACY_KERNEL_CYCLE_EDGES = frozenset({
+    ("bind", "fulltext"),
+    ("context", "execute"),
+    ("expr", "fulltext"),
+    ("labels", "fulltext"),
+    ("object_ids", "storage"),
+    ("query", "execute"),
+    ("rocks", "object_ids"),
+    ("rocks", "storage"),
+    ("views", "execute"),
+})
+
 
 def is_kernel_production_rs(name: str) -> bool:
     """Return True for non-test Rust production sources under crates/kernel/src/."""
@@ -584,7 +599,9 @@ def check_benchmark_special_cases(name: str, source: str):
     failures = []
     execution_scope = (name in {"crates/kernel/src/query.rs", "crates/kernel/src/join.rs",
                                 "crates/kernel/src/aggregate.rs"}
-                       or name.startswith(("crates/kernel/src/join/", "crates/kernel/src/aggregate/"))
+                       or name.startswith(("crates/kernel/src/execute/",
+                                           "crates/kernel/src/join/",
+                                           "crates/kernel/src/aggregate/"))
                        or name in {"crates/kernel/src/engine/subquery.rs",
                                    "crates/kernel/src/engine/derived_query.rs"})
     table_match_arms = set()
@@ -665,6 +682,50 @@ def dependency_cycles(graph):
     return failures
 
 
+def build_kernel_dependency_graph(sources):
+    """Build top-level module dependency graph across all kernel production files."""
+    graph = {}
+    for name, source in sources.items():
+        if not is_kernel_production_rs(name):
+            continue
+        rel = Path(name).relative_to("crates/kernel/src")
+        module = rel.stem if len(rel.parts) == 1 else rel.parts[0]
+        deps = graph.setdefault(module, set())
+        tokens = _strip_cfg_test_tokens(_lex_rust(source))
+        for i in range(len(tokens) - 4):
+            if (tokens[i][:2] == ("IDENT", "crate")
+                    and tokens[i + 1][:2] == ("PUNCT", ":")
+                    and tokens[i + 2][:2] == ("PUNCT", ":")
+                    and tokens[i + 3][0] == "IDENT"
+                    and tokens[i + 4][:2] == ("PUNCT", ":")):
+                dep = tokens[i + 3][1]
+                if dep != module:
+                    deps.add(dep)
+    return graph
+
+
+def check_kernel_dependency_cycles(graph, allowed_edges=None):
+    """Enforce acyclic kernel module graph modulo the shrinking legacy edge baseline."""
+    allowed = LEGACY_KERNEL_CYCLE_EDGES if allowed_edges is None else frozenset(allowed_edges)
+    failures = []
+    filtered = {}
+    present_edges = set()
+    for module, deps in graph.items():
+        kept = set()
+        for dep in deps:
+            edge = (module, dep)
+            present_edges.add(edge)
+            if edge not in allowed:
+                kept.add(dep)
+        filtered[module] = kept
+    failures.extend(dependency_cycles(filtered))
+    for src, dst in sorted(allowed - present_edges):
+        failures.append(
+            f"shrinking kernel cycle edge ({src!r}, {dst!r}) no longer exists; remove it"
+        )
+    return failures
+
+
 def read_tracked_sources(root=None):
     """Read tracked and untracked source files the inventory gate checks."""
     root = ROOT if root is None else Path(root)
@@ -693,14 +754,14 @@ def main():
         if name.endswith(".rs") and "#[unsafe(no_mangle)]" in source:
             if not name.startswith("crates/bridge/src/"):
                 failures.append(f"{name}: C exports belong to crates/bridge")
-        if Path(name).parent.as_posix() == "crates/kernel/src":
-            graph[Path(name).stem] = set(re.findall(r"crate::([a-z_]+)::", source))
+        if is_kernel_production_rs(name):
             if re.search(r'extern "C"|mors_bridge::', source):
                 failures.append(f"{name}: kernel must not depend on the ABI")
         failures.extend(check_benchmark_special_cases(name, source))
 
-    # Direct module references in this codebase; compiler/vet still check real types/imports.
-    failures.extend(dependency_cycles(graph))
+    # Full top-level module graph across all kernel production sources (including subdirs).
+    graph = build_kernel_dependency_graph(sources)
+    failures.extend(check_kernel_dependency_cycles(graph))
     failures.extend(check_production_module_allows(sources))
     for failure in failures:
         print(failure, file=sys.stderr)

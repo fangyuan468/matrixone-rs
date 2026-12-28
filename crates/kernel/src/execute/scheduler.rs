@@ -1,197 +1,19 @@
 //! Bound CPU use across sessions and hand off one owned morsel at a time.
 use std::collections::VecDeque;
+#[cfg(test)]
+use std::sync::Condvar;
 use std::sync::{
-    Arc, Condvar, Mutex, OnceLock,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, SyncSender, sync_channel},
 };
 
+#[cfg(test)]
+use crate::cpu_pool::configured_worker_limit;
+pub(crate) use crate::cpu_pool::{CpuPermit, CpuPool};
 use crate::types::{Error, Result, check_cancel, storage};
 
-const DEFAULT_PARALLEL_WORKERS: usize = 2;
-
-pub(crate) fn effective_worker_limit() -> usize {
-    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-    configured_worker_limit(
-        available,
-        std::env::var("MORS_PARALLEL_WORKERS").ok().as_deref(),
-    )
-}
-
-fn configured_worker_limit(available: usize, configured: Option<&str>) -> usize {
-    let available = available.max(1);
-    let requested = configured
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(DEFAULT_PARALLEL_WORKERS);
-    available.min(requested).max(1)
-}
-
-pub(crate) struct CpuPool {
-    limit: usize,
-    active: Mutex<usize>,
-    waiters: Mutex<VecDeque<u64>>,
-    next_waiter: std::sync::atomic::AtomicU64,
-    available: Condvar,
-    #[cfg(test)]
-    wait_count: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    wait_nanos: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    max_active: std::sync::atomic::AtomicUsize,
-}
-
 impl CpuPool {
-    fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            active: Mutex::new(0),
-            waiters: Mutex::new(VecDeque::new()),
-            next_waiter: std::sync::atomic::AtomicU64::new(0),
-            available: Condvar::new(),
-            #[cfg(test)]
-            wait_count: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            wait_nanos: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            max_active: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    pub(crate) fn shared() -> &'static Self {
-        static POOL: OnceLock<CpuPool> = OnceLock::new();
-        POOL.get_or_init(|| Self::new(effective_worker_limit()))
-    }
-
-    pub(crate) fn limit(&self) -> usize {
-        self.limit
-    }
-
-    #[cfg(test)]
-    pub(crate) fn active_for_test(&self) -> usize {
-        *self.active.lock().unwrap_or_else(|err| err.into_inner())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wait_stats_for_test(&self) -> (u64, u64) {
-        (
-            self.wait_count.load(Ordering::Relaxed),
-            self.wait_nanos.load(Ordering::Relaxed),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reset_max_active_for_test(&self) {
-        self.max_active.store(0, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn max_active_for_test(&self) -> usize {
-        self.max_active.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn with_permit<T>(
-        &self,
-        cancel: &AtomicBool,
-        run: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let _permit = self.acquire(cancel)?;
-        run()
-    }
-
-    fn acquire(&self, cancel: &AtomicBool) -> Result<CpuPermit<'_>> {
-        self.acquire_with_stop(cancel, None)
-    }
-
-    fn acquire_with_stop(
-        &self,
-        cancel: &AtomicBool,
-        stop: Option<&AtomicBool>,
-    ) -> Result<CpuPermit<'_>> {
-        check_cancel(cancel)?;
-        if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
-            return Err(storage("morsel worker stopped"));
-        }
-        let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        let ticket = self.next_waiter.fetch_add(1, Ordering::Relaxed);
-        #[cfg(test)]
-        let queued_at = std::time::Instant::now();
-        #[cfg(test)]
-        let mut waited = false;
-        self.waiters
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .push_back(ticket);
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                self.remove_waiter(ticket);
-                self.available.notify_all();
-                #[cfg(test)]
-                if waited {
-                    self.wait_nanos
-                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                }
-                return Err(check_cancel(cancel).unwrap_err());
-            }
-            if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
-                self.remove_waiter(ticket);
-                self.available.notify_all();
-                #[cfg(test)]
-                if waited {
-                    self.wait_nanos
-                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                }
-                return Err(storage("morsel worker stopped"));
-            }
-            let first = self
-                .waiters
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .front()
-                .copied()
-                == Some(ticket);
-            if *active < self.limit && first {
-                self.waiters
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .pop_front();
-                *active += 1;
-                #[cfg(test)]
-                self.max_active.fetch_max(*active, Ordering::Relaxed);
-                #[cfg(test)]
-                if waited {
-                    self.wait_nanos
-                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                }
-                return Ok(CpuPermit { pool: self });
-            }
-            #[cfg(test)]
-            {
-                waited = true;
-                self.wait_count.fetch_add(1, Ordering::Relaxed);
-            }
-            active = self
-                .available
-                .wait(active)
-                .unwrap_or_else(|err| err.into_inner());
-        }
-    }
-
-    fn remove_waiter(&self, ticket: u64) {
-        let mut waiters = self.waiters.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(index) = waiters.iter().position(|queued| *queued == ticket) {
-            waiters.remove(index);
-        }
-    }
-
-    pub(super) fn wake(&self) {
-        let _lock = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        self.available.notify_all();
-    }
-
-    pub(super) fn has_idle_worker(&self) -> bool {
-        self.limit >= 2
-    }
-
     /// A raw correlated subquery can invoke another column plan on the
     /// producer thread. It runs synchronously under the producer's permit.
     pub(super) fn run_nested<T>(
@@ -236,21 +58,6 @@ fn signal_stop(pool: &CpuPool, stop: &AtomicBool) {
     pool.wake();
 }
 
-struct CpuPermit<'a> {
-    pool: &'a CpuPool,
-}
-impl Drop for CpuPermit<'_> {
-    fn drop(&mut self) {
-        let mut active = self
-            .pool
-            .active
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        *active -= 1;
-        self.pool.available.notify_all();
-    }
-}
-
 pub(super) struct Coordinator<'a> {
     // Nested plans borrow the caller's CPU and must never acquire another permit.
     nested: bool,
@@ -284,16 +91,16 @@ impl<'a> Coordinator<'a> {
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
         let (pool, cancel) = (self.pool, self.cancel);
-        if self.permit.is_none() || pool.limit < 2 {
+        if self.permit.is_none() || pool.limit() < 2 {
             return produce(self, None);
         }
         std::thread::scope(|scope| {
             let run = Arc::new(run);
             let stop = Arc::new(AtomicBool::new(false));
             let fatal_error = Arc::new(Mutex::new(None));
-            let mut lanes = Vec::with_capacity(pool.limit - 1);
-            let mut tasks = Vec::with_capacity(pool.limit - 1);
-            for index in 0..pool.limit - 1 {
+            let mut lanes = Vec::with_capacity(pool.limit() - 1);
+            let mut tasks = Vec::with_capacity(pool.limit() - 1);
+            for index in 0..pool.limit() - 1 {
                 let (supply, next) = sync_channel(1);
                 let (complete, results) = sync_channel(1);
                 let run = Arc::clone(&run);

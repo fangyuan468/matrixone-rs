@@ -345,7 +345,7 @@ impl TestClosedGroup<'_> {
         f(tx)
     }
 
-    pub(crate) fn commit(&mut self, tx: WriteTransaction) -> Result<()> {
+    pub(crate) fn commit(&mut self, mut tx: WriteTransaction) -> Result<()> {
         self.check(&tx)?;
         if tx.poisoned.get() || tx.test_closed_access.get() || !tx.test_history_empty() {
             return Err(io::Error::other("test group transaction not eligible"));
@@ -355,7 +355,8 @@ impl TestClosedGroup<'_> {
             .as_mut()
             .ok_or_else(|| io::Error::other("test group gate open"))?
             .before_native_commit();
-        tx.tx.commit().map_err(io::Error::other)
+        // SAFETY: after entering native commit, tx is dropped when this call returns.
+        unsafe { tx.tx.commit_retaining() }.map_err(io::Error::other)
     }
 
     pub(crate) fn flush(&mut self) -> Result<()> {
@@ -905,7 +906,7 @@ impl Database {
         let tx =
             unsafe { std::mem::transmute::<rocksdb::Transaction<'_, TransactionDB>, NativeTx>(tx) };
         let mut write = WriteTransaction {
-            tx,
+            tx: std::mem::ManuallyDrop::new(tx),
             lease,
             native_savepoint_depth: Cell::new(0),
             native_write_limit: Cell::new(None),
@@ -1018,7 +1019,8 @@ impl Drop for WriterLease {
     }
 }
 pub(crate) struct ReadTransaction {
-    snapshot: SnapshotWithThreadMode<'static, TransactionDB>,
+    // Dropped explicitly in `Drop::drop` before `_owner` releases the DB Arc.
+    snapshot: std::mem::ManuallyDrop<SnapshotWithThreadMode<'static, TransactionDB>>,
     sql_writes: Option<Arc<sql_writes::SqlWrites>>,
     _owner: Arc<Inner>,
     pub(crate) column_access: AtomicUsize,
@@ -1047,6 +1049,11 @@ impl Drop for PendingSeal {
 
 impl Drop for ReadTransaction {
     fn drop(&mut self) {
+        // SAFETY: `snapshot` is exclusively owned by this ReadTransaction and
+        // must be dropped before `_owner` can release the underlying DB Arc.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.snapshot);
+        }
         if self.foreground {
             self._owner.foreground_reads.fetch_sub(1, Ordering::Relaxed);
         }
@@ -1144,7 +1151,7 @@ impl ReadTransaction {
             >(snapshot)
         };
         Ok(Self {
-            snapshot,
+            snapshot: std::mem::ManuallyDrop::new(snapshot),
             sql_writes: None,
             _owner: owner,
             column_access: AtomicUsize::new(0),
@@ -1154,9 +1161,9 @@ impl ReadTransaction {
     }
 }
 pub(crate) struct WriteTransaction {
-    // Rust drops fields in declaration order. Native keys must be released
-    // before private cleanup, and the lease must cover all such cleanup.
-    tx: NativeTx,
+    // Dropped explicitly in `Drop::drop` before private cleanup and `lease`
+    // release the underlying TransactionDB Arc.
+    tx: std::mem::ManuallyDrop<NativeTx>,
     native_savepoint_depth: Cell<usize>,
     native_write_limit: Cell<Option<usize>>,
     native_limit_savepoints: RefCell<Vec<Option<usize>>>,
@@ -1186,6 +1193,16 @@ pub(crate) struct WriteTransaction {
     column_snapshot: ReadTransaction,
     workspace_charge: RefCell<Option<sql_writes::Charge>>,
     lease: WriterLease,
+}
+
+impl Drop for WriteTransaction {
+    fn drop(&mut self) {
+        // SAFETY: `tx` is exclusively owned by this WriteTransaction and must
+        // be dropped before `lease` can release the underlying DB Arc.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.tx);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

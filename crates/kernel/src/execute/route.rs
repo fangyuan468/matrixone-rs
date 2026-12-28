@@ -409,7 +409,7 @@ impl BoundRowSubquery {
         row: &[Cell],
         left: &[Cell],
         view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
+        system_tables: super::SystemTableAccess<'_>,
         context: EvalContext<'_>,
         budget: &RowSubqueryBudget,
     ) -> Result<Cell> {
@@ -421,7 +421,7 @@ impl BoundRowSubquery {
             },
             left,
             view,
-            sequences,
+            system_tables,
             context,
             budget,
         )
@@ -432,7 +432,7 @@ impl BoundRowSubquery {
         mut read: impl FnMut(usize) -> Result<Cell>,
         left: &[Cell],
         view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
+        system_tables: super::SystemTableAccess<'_>,
         context: EvalContext<'_>,
         budget: &RowSubqueryBudget,
     ) -> Result<Cell> {
@@ -460,7 +460,7 @@ impl BoundRowSubquery {
             })
             .collect::<Result<Vec<_>>>()?;
         args.extend_from_slice(left);
-        self.with_runtime(view, sequences, context, budget, |runtime| {
+        self.with_runtime(view, system_tables, context, budget, |runtime| {
             runtime.probe(0, self.hash_mark, &args)
         })
     }
@@ -468,7 +468,7 @@ impl BoundRowSubquery {
     fn with_runtime<T>(
         &self,
         view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
+        system_tables: super::SystemTableAccess<'_>,
         context: EvalContext<'_>,
         budget: &RowSubqueryBudget,
         consume: impl FnOnce(&super::subquery::SubqueryRuntime<'_, '_, '_, '_>) -> Result<T>,
@@ -484,7 +484,7 @@ impl BoundRowSubquery {
             let stats = ExecutionStats::default();
             let exec = ExecContext {
                 view,
-                sequences: Some(sequences),
+                system_tables: Some(system_tables),
                 budget: &budget.budget,
                 cancel: context.cancel,
                 coordinator: &coordinator,
@@ -579,7 +579,7 @@ impl Route {
         &self,
         query: &Query,
         view: &View<'_>,
-        sequences: Option<&crate::sequences::Sequences>,
+        system_tables: Option<super::SystemTableAccess<'_>>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
         sink: Option<&mut crate::types::RowSink<'_>>,
@@ -665,7 +665,7 @@ impl Route {
             plan.run(
                 reply,
                 view,
-                sequences,
+                system_tables,
                 Some(context),
                 &budget,
                 cancel,
@@ -810,7 +810,7 @@ impl Route {
     pub(crate) fn select_general_for_caller(
         query: &Query,
         view: &View<'_>,
-        sequences: Option<&crate::sequences::Sequences>,
+        system_tables: Option<super::SystemTableAccess<'_>>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
         prepare: bool,
@@ -831,7 +831,7 @@ impl Route {
         let mut reply = route.select_general_inner(
             query,
             view,
-            sequences,
+            system_tables,
             context,
             cancel,
             stream,
@@ -855,7 +855,7 @@ impl Route {
         &self,
         query: &Query,
         view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
+        system_tables: super::SystemTableAccess<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
         column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
@@ -863,7 +863,7 @@ impl Route {
         self.select_general_inner(
             query,
             view,
-            Some(sequences),
+            Some(system_tables),
             context,
             cancel,
             None,

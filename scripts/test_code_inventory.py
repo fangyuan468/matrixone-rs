@@ -1,8 +1,11 @@
 import unittest
 
 from code_inventory import (
+    LEGACY_KERNEL_CYCLE_EDGES,
     LEGACY_MODULE_ALLOW_FILES,
+    build_kernel_dependency_graph,
     check_benchmark_special_cases,
+    check_kernel_dependency_cycles,
     check_production_module_allows,
     dependency_cycles,
     is_boundary_production_rs,
@@ -22,6 +25,32 @@ class DependencyCycleTests(unittest.TestCase):
             dependency_cycles(graph),
             ["kernel dependency cycle: a -> b -> a", "kernel dependency cycle: c -> c"],
         )
+
+    def test_nested_kernel_subdirs_participate_in_cycle_detection(self):
+        sources = {
+            "crates/kernel/src/execute/physical/scan.rs": "fn f() { crate::engine::helper(); }\n",
+            "crates/kernel/src/engine/session_execute.rs": "fn g() { crate::execute::run(); }\n",
+            "crates/kernel/src/storage/read_tests.rs": "fn t() { crate::execute::run(); }\n",
+        }
+        graph = build_kernel_dependency_graph(sources)
+        self.assertEqual(graph, {"execute": {"engine"}, "engine": {"execute"}})
+        self.assertEqual(
+            check_kernel_dependency_cycles(graph, allowed_edges=set()),
+            ["kernel dependency cycle: engine -> execute -> engine"],
+        )
+
+    def test_shrinking_cycle_allowlist_rejects_stale_edges(self):
+        graph = {"a": {"b"}, "b": set()}
+        failures = check_kernel_dependency_cycles(graph, allowed_edges={("b", "a")})
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("no longer exists; remove it", failures[0])
+
+    def test_tracked_kernel_graph_matches_shrinking_cycle_baseline(self):
+        graph = build_kernel_dependency_graph(read_tracked_sources())
+        self.assertEqual(check_kernel_dependency_cycles(graph), [])
+        for forbidden in (("execute", "engine"), ("storage", "execute"), ("expr", "storage")):
+            self.assertNotIn(forbidden, LEGACY_KERNEL_CYCLE_EDGES)
+            self.assertNotIn(forbidden[1], graph.get(forbidden[0], set()))
 
 
 class BenchmarkSpecialCaseGuardTests(unittest.TestCase):
@@ -196,6 +225,10 @@ fn production() { let _ = r##"q21 } // not a comment"##; }
         self.assertEqual(len(failures), 4, failures)
         self.assertTrue(all("implement a general mechanism" in f for f in failures))
         self.assertEqual(check_benchmark_special_cases("crates/kernel/src/roles.rs", source), [])
+        exec_failures = check_benchmark_special_cases(
+            "crates/kernel/src/execute/compile/select.rs", source
+        )
+        self.assertEqual(len(exec_failures), 4, exec_failures)
 
 
 class ModuleAllowGuardTests(unittest.TestCase):

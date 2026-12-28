@@ -336,11 +336,11 @@ impl ScanOp {
         };
 
         if exec.view.virtual_system_table(&self.table)?.is_some() {
-            let sequences = exec.sequences.ok_or_else(|| {
+            let access = exec.system_tables.ok_or_else(|| {
                 Error::unsupported("virtual system table scan requires engine sequences")
             })?;
             let rows =
-                crate::engine::virtual_system_rows(exec.view, &self.table, sequences, exec.cancel)?
+                (access.virtual_rows)(exec.view, &self.table, access.sequences, exec.cancel)?
                     .ok_or_else(|| bad("virtual system table disappeared"))?;
             let needed = self.needed_mask();
             return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {

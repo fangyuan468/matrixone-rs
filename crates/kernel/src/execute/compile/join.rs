@@ -452,7 +452,7 @@ pub(super) fn build_leaf_node(
     for pred in leaf_predicates {
         if let Some(local) = remap_expr_to_local(pred, range.start, schema) {
             local_conjuncts.push(local.clone());
-            prune_ops.extend(crate::expr::CompiledFilter::column_prune_expr(
+            prune_ops.extend(crate::query::column_prune_expr(
                 &local,
                 schema,
                 cenv.context,

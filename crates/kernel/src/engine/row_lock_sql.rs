@@ -1484,7 +1484,7 @@ fn subquery_locks(
                         row,
                         left.as_slice(),
                         view,
-                        &session.engine.sequences,
+                        session.engine.system_tables(),
                         context,
                         &budget,
                     )?;

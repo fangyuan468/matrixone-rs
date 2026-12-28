@@ -490,7 +490,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             row,
             left,
             self.view,
-            &self.session.engine.sequences,
+            self.session.engine.system_tables(),
             context,
             self.row_subquery_budget
                 .get()

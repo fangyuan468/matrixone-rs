@@ -12,6 +12,7 @@ mod catalog_query;
 mod column_buffer;
 mod conditional;
 mod context;
+mod cpu_pool;
 mod database_privileges;
 mod date;
 mod datetime;

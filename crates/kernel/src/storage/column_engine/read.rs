@@ -2824,7 +2824,7 @@ fn parallel_count_cold_attempt(
                         crate::exec_guard::reset_stats();
                         let mut batches = 0usize;
                         let result = parallel_budget.reserve(worker_budget).and_then(|_ticket| {
-                            crate::execute::scheduler::CpuPool::shared().with_permit(cancel, || {
+                            crate::cpu_pool::CpuPool::shared().with_permit(cancel, || {
                                 #[cfg(test)]
                                 let active = active_workers.fetch_add(1, Ordering::AcqRel) + 1;
                                 #[cfg(test)]
@@ -3115,7 +3115,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                         #[cfg(test)]
                         let mut batches = 0usize;
                         let result = parallel_budget.reserve(worker_budget).and_then(|_ticket| {
-                            crate::execute::scheduler::CpuPool::shared().with_permit(cancel, || scan_rows_impl(
+                            crate::cpu_pool::CpuPool::shared().with_permit(cancel, || scan_rows_impl(
                             view,
                             tenant,
                             table,

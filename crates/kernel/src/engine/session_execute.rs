@@ -1141,7 +1141,7 @@ impl Session {
                     } else {
                         crate::query::explain_scalar(
                             &self.engine.execution,
-                            &self.engine.sequences,
+                            self.engine.system_tables(),
                             &query,
                             &view,
                             context,
@@ -1302,7 +1302,7 @@ impl Session {
                             return crate::execute::route::Route::select_general_for_caller(
                                 &query,
                                 &snapshot_view,
-                                Some(&self.engine.sequences),
+                                Some(self.engine.system_tables()),
                                 context,
                                 &self.cancel,
                                 prepare,
@@ -1447,7 +1447,7 @@ impl Session {
                         self.engine.execution.select(
                             query,
                             &view,
-                            &self.engine.sequences,
+                            self.engine.system_tables(),
                             context,
                             &self.cancel,
                             column_sink,

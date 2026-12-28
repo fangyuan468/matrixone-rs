@@ -529,7 +529,7 @@ pub(super) fn execute_snapshot(
         let reply = session.engine.execution.select(
             &rewritten,
             &view,
-            &session.engine.sequences,
+            session.engine.system_tables(),
             context,
             &session.cancel,
             None,
