@@ -59,7 +59,7 @@ func (c *Conn) HandleCommandWithDeadlines(writeTimeout time.Duration) error {
 		}
 	}
 	v := c.dispatch(data)
-	if c.Conn != nil && !c.Closed() && writeTimeout > 0 {
+	if v != StreamedResult && c.Conn != nil && !c.Closed() && writeTimeout > 0 {
 		if err := c.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 			return err
 		}

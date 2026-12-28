@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-28 — P1-A Go 网关逐批流式写出 MySQL 行
+
+- 在 `internal/gateway/mysqlproto/resp.go` 新增 `ResultsetStream` 与 `StreamedResult`，在 `internal/gateway/result.go` 与 `internal/gateway/server.go` 接入 `typed_batch_or_json` 逐行流式编码写出，不再把所有批次囤积在 `mysql.Resultset.RowDatas` 中等待查询结束才发包。
+- 保持 `COM_STMT_EXECUTE` 的 `ER_NEED_REPREPARE` 列元数据校验先于首包写出、小结果集末行与 EOF 同写、每批写超时续期及中途失败/取消安全关闭连接和清理 Rust pending 帧；JSON 回退路径、ABI 15.3 和协议契约不变。
+- 补充 `mysqlproto` 流式增量 flush / 状态更新 / `Abort` 单测与 `typedResult` 零 `RowDatas` 堆积对照单测；已通过 `make inventory` 与全量 `make check-docker` 验证。
+
 ### 2026-12-28 — P0 内核模块边界治理与事务析构顺序加固
 
 - 扩展 `scripts/code_inventory.py` 对 `crates/kernel/src/**/*.rs` 全子目录的跨顶层模块依赖环与 ABI 边界检查，更新 benchmark 防特判 `execute/` 路径，并引入只减不增的 `LEGACY_KERNEL_CYCLE_EDGES`（9 条遗留逆边）锁死循环依赖回归。

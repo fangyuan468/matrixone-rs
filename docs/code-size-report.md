@@ -473,8 +473,8 @@
 | [internal/gateway/mysqlproto/local.go](../internal/gateway/mysqlproto/local.go) | 40 |
 | [internal/gateway/mysqlproto/local_test.go](../internal/gateway/mysqlproto/local_test.go) | 103 |
 | [internal/gateway/mysqlproto/native_verifier_test.go](../internal/gateway/mysqlproto/native_verifier_test.go) | 124 |
-| [internal/gateway/mysqlproto/resp.go](../internal/gateway/mysqlproto/resp.go) | 194 |
-| [internal/gateway/mysqlproto/resp_test.go](../internal/gateway/mysqlproto/resp_test.go) | 71 |
+| [internal/gateway/mysqlproto/resp.go](../internal/gateway/mysqlproto/resp.go) | 301 |
+| [internal/gateway/mysqlproto/resp_test.go](../internal/gateway/mysqlproto/resp_test.go) | 164 |
 | [internal/gateway/mysqlproto/secure_challenge.go](../internal/gateway/mysqlproto/secure_challenge.go) | 26 |
 | [internal/gateway/mysqlproto/server_conf.go](../internal/gateway/mysqlproto/server_conf.go) | 82 |
 | [internal/gateway/mysqlproto/set_option_test.go](../internal/gateway/mysqlproto/set_option_test.go) | 50 |
@@ -493,7 +493,7 @@
 | [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
 | [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 1600 |
 | [internal/gateway/read_points_test.go](../internal/gateway/read_points_test.go) | 322 |
-| [internal/gateway/result.go](../internal/gateway/result.go) | 765 |
+| [internal/gateway/result.go](../internal/gateway/result.go) | 785 |
 | [internal/gateway/result_frame_test.go](../internal/gateway/result_frame_test.go) | 34 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 224 |
 | [internal/gateway/rocks_load_snapshot_test.go](../internal/gateway/rocks_load_snapshot_test.go) | 77 |
@@ -504,7 +504,7 @@
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 154 |
 | [internal/gateway/secondary_indexes_test.go](../internal/gateway/secondary_indexes_test.go) | 42 |
 | [internal/gateway/semi_anti_test.go](../internal/gateway/semi_anti_test.go) | 48 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 603 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 659 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 803 |
 | [internal/gateway/session_role_rules_test.go](../internal/gateway/session_role_rules_test.go) | 151 |
 | [internal/gateway/session_role_selection_test.go](../internal/gateway/session_role_selection_test.go) | 124 |
@@ -539,7 +539,7 @@
 | [internal/gateway/timestamp_test.go](../internal/gateway/timestamp_test.go) | 86 |
 | [internal/gateway/transaction_add_column_test.go](../internal/gateway/transaction_add_column_test.go) | 123 |
 | [internal/gateway/transaction_auto_increment_test.go](../internal/gateway/transaction_auto_increment_test.go) | 205 |
-| [internal/gateway/typed_streaming_test.go](../internal/gateway/typed_streaming_test.go) | 411 |
+| [internal/gateway/typed_streaming_test.go](../internal/gateway/typed_streaming_test.go) | 467 |
 | [internal/gateway/unicode_identifiers_test.go](../internal/gateway/unicode_identifiers_test.go) | 54 |
 | [internal/gateway/unsigned_bigint_test.go](../internal/gateway/unsigned_bigint_test.go) | 30 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
@@ -625,6 +625,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 618 个代码文件，357271 行。
+合计 618 个代码文件，357603 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

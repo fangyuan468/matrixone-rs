@@ -22,6 +22,7 @@ import (
 // MaxConnections matches the bridge's process-wide native session limit.
 const MaxConnections = 64
 const DefaultMaxConnections = 64
+const commandWriteTimeout = 30 * time.Second
 
 type ServeOptions struct {
 	MaxConnections     int
@@ -127,7 +128,7 @@ func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel
 				if err := conn.SetReadDeadline(time.Now().Add(h.idleTimeout)); err != nil {
 					return
 				}
-				if err := wire.HandleCommandWithDeadlines(30 * time.Second); err != nil {
+				if err := wire.HandleCommandWithDeadlines(commandWriteTimeout); err != nil {
 					return
 				}
 				bounded.finishCommand()
@@ -383,7 +384,38 @@ func watchQueryConnection(bounded *boundedConn, cancel context.CancelFunc) func(
 	}
 }
 
+func checkPreparedColumns(prepared *stmt.PreparedStmt, actualFields []*mysql.Field) error {
+	if prepared == nil {
+		return nil
+	}
+	fields, fieldErr := prepared.GetColumnFields()
+	if fieldErr != nil {
+		return protocolError(fieldErr)
+	}
+	if len(fields) != len(actualFields) {
+		return mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
+	}
+	calendar := func(typ byte) bool {
+		return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME || typ == mysql.MYSQL_TYPE_TIMESTAMP || typ == mysql.MYSQL_TYPE_TIME
+	}
+	for i, field := range fields {
+		// Connector/J retains prepare-time signedness and may decode calendar
+		// rows using the prepare-time type even if the table was replaced.
+		actual := actualFields[i]
+		calendarChanged := (field.Type != actual.Type && (calendar(field.Type) || calendar(actual.Type))) ||
+			(field.Type == actual.Type && (field.Type == mysql.MYSQL_TYPE_DATETIME || field.Type == mysql.MYSQL_TYPE_TIMESTAMP) && field.Decimal != actual.Decimal)
+		if calendarChanged || (field.Flag^actual.Flag)&mysql.UNSIGNED_FLAG != 0 {
+			return mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
+		}
+	}
+	return nil
+}
+
 func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Result, error) {
+	return h.queryWithPrepared(query, args, binaryRows, nil)
+}
+
+func (h *handler) queryWithPrepared(query string, args []any, binaryRows bool, prepared *stmt.PreparedStmt) (*mysql.Result, error) {
 	query, err := normalizeBinaryQuery(query)
 	if err != nil {
 		return nil, protocolError(err)
@@ -393,12 +425,53 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	stop := watchQueryConnection(h.bounded, cancel)
 	defer stop()
 	builder := typedResult{binary: binaryRows}
-	reply, typed, err := h.session.ExecuteStream(ctx, query, binaryRows, args, builder.schema, builder.batch)
+	var stream *server.ResultsetStream
+	var schemaErr error
+	onSchema := func(columns []kernel.Column) error {
+		if err := builder.schema(columns); err != nil {
+			return err
+		}
+		if err := checkPreparedColumns(prepared, builder.rs.Fields); err != nil {
+			schemaErr = err
+			return err
+		}
+		if h.wire != nil {
+			s, err := h.wire.BeginResultsetStream(builder.rs.Fields, commandWriteTimeout)
+			if err != nil {
+				return err
+			}
+			stream = s
+			builder.emit = stream.WriteRow
+		}
+		return nil
+	}
+	onBatch := func(b *kernel.TypedBatch) error {
+		if stream != nil {
+			if err := stream.RefreshWriteDeadline(); err != nil {
+				return err
+			}
+		}
+		return builder.batch(b)
+	}
+	reply, typed, err := h.session.ExecuteStream(ctx, query, binaryRows, args, onSchema, onBatch)
 	if err != nil {
+		if stream != nil {
+			stream.Abort()
+		}
+		if schemaErr != nil {
+			return nil, schemaErr
+		}
 		return nil, protocolError(err)
 	}
 	h.updateStatus(reply)
 	if typed {
+		if stream != nil {
+			if err := stream.Finish(); err != nil {
+				stream.Abort()
+				return nil, protocolError(err)
+			}
+			return server.StreamedResult, nil
+		}
 		out := buildResultHeader(reply)
 		out.Resultset = builder.rs
 		return out, nil
@@ -406,6 +479,11 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	out, err := result(reply, binaryRows)
 	if err != nil {
 		return nil, protocolError(err)
+	}
+	if out.Resultset != nil {
+		if err := checkPreparedColumns(prepared, out.Resultset.Fields); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -565,32 +643,10 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 			}
 		}
 	}
-	result, err := h.query(query, args, true)
+	result, err := h.queryWithPrepared(query, args, true, prepared)
 	if err == nil {
 		// go-mysql clears these arguments only after a successful callback.
 		h.bounded.releaseLongData(h.bounded.commandID)
-		if result.Resultset != nil {
-			fields, fieldErr := prepared.GetColumnFields()
-			if fieldErr != nil {
-				return nil, protocolError(fieldErr)
-			}
-			if len(fields) != len(result.Resultset.Fields) {
-				return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
-			}
-			for i, field := range fields {
-				// Connector/J retains prepare-time signedness and may decode calendar
-				// rows using the prepare-time type even if the table was replaced.
-				actual := result.Resultset.Fields[i]
-				calendar := func(typ byte) bool {
-					return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME || typ == mysql.MYSQL_TYPE_TIMESTAMP || typ == mysql.MYSQL_TYPE_TIME
-				}
-				calendarChanged := (field.Type != actual.Type && (calendar(field.Type) || calendar(actual.Type))) ||
-					(field.Type == actual.Type && (field.Type == mysql.MYSQL_TYPE_DATETIME || field.Type == mysql.MYSQL_TYPE_TIMESTAMP) && field.Decimal != actual.Decimal)
-				if calendarChanged || (field.Flag^actual.Flag)&mysql.UNSIGNED_FLAG != 0 {
-					return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
-				}
-			}
-		}
 	}
 	return result, err
 }

@@ -577,6 +577,8 @@ type typedResult struct {
 	columns []kernel.Column
 	rs      *mysql.Resultset
 	scratch []byte
+	rowBuf  []byte
+	emit    func([]byte) error
 }
 
 func (t *typedResult) schema(columns []kernel.Column) error {
@@ -586,8 +588,40 @@ func (t *typedResult) schema(columns []kernel.Column) error {
 	return err
 }
 
+func (t *typedResult) encodeRow(dst []byte, b *kernel.TypedBatch, row int) []byte {
+	start := len(dst)
+	if t.binary {
+		nullBitmapLen := 1 + (len(b.Columns)+9)/8
+		for k := 0; k < nullBitmapLen; k++ {
+			dst = append(dst, 0)
+		}
+	}
+	for j := range b.Columns {
+		c := &b.Columns[j]
+		if c.IsNull(row) {
+			if t.binary {
+				dst[start+1+(j+2)/8] |= 1 << ((j + 2) % 8)
+			} else {
+				dst = append(dst, 0xfb)
+			}
+			continue
+		}
+		dst = t.appendValue(dst, t.columns[j], c.Kind, c.Next(row))
+	}
+	return dst
+}
+
 func (t *typedResult) batch(b *kernel.TypedBatch) error {
 	if b.RowCount == 0 {
+		return nil
+	}
+	if t.emit != nil {
+		for i := 0; i < b.RowCount; i++ {
+			t.rowBuf = t.encodeRow(t.rowBuf[:0], b, i)
+			if err := t.emit(t.rowBuf); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	// Start with the wire payload and room for the row and length prefixes.
@@ -599,21 +633,7 @@ func (t *typedResult) batch(b *kernel.TypedBatch) error {
 	t.rs.RowDatas = slices.Grow(t.rs.RowDatas, b.RowCount)
 	for i := 0; i < b.RowCount; i++ {
 		start := len(slab)
-		if t.binary {
-			slab = append(slab, make([]byte, 1+(len(b.Columns)+9)/8)...)
-		}
-		for j := range b.Columns {
-			c := &b.Columns[j]
-			if c.IsNull(i) {
-				if t.binary {
-					slab[start+1+(j+2)/8] |= 1 << ((j + 2) % 8)
-				} else {
-					slab = append(slab, 0xfb)
-				}
-				continue
-			}
-			slab = t.appendValue(slab, t.columns[j], c.Kind, c.Next(i))
-		}
+		slab = t.encodeRow(slab, b, i)
 		t.rs.RowDatas = append(t.rs.RowDatas, slab[start:len(slab):len(slab)])
 	}
 	return nil

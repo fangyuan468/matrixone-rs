@@ -5,9 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 )
+
+// StreamedResult is a sentinel returned by Handler methods when the response
+// packets have already been streamed directly to the client connection.
+var StreamedResult = &mysql.Result{}
 
 func (c *Conn) writeOK(r *mysql.Result) error {
 	if r == nil {
@@ -110,6 +115,105 @@ func (c *bufferedResultConn) Write(p []byte) (int, error) {
 	return c.writer.Write(p)
 }
 
+// ResultsetStream writes a MySQL resultset incrementally without buffering all
+// rows in memory. Callers must invoke Finish or Abort once BeginResultsetStream
+// succeeds.
+type ResultsetStream struct {
+	conn         *Conn
+	socket       net.Conn
+	writer       *bufio.Writer
+	data         []byte
+	writeTimeout time.Duration
+	finished     bool
+}
+
+func (c *Conn) BeginResultsetStream(fields []*mysql.Field, writeTimeout time.Duration) (*ResultsetStream, error) {
+	if c.Conn == nil || c.Closed() {
+		return nil, fmt.Errorf("connection closed")
+	}
+	socket := c.Conn.Conn
+	if writeTimeout > 0 {
+		if err := socket.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			return nil, err
+		}
+	}
+	writer := bufio.NewWriterSize(socket, 16*1024)
+	c.Conn.Conn = &bufferedResultConn{Conn: socket, writer: writer}
+	s := &ResultsetStream{
+		conn:         c,
+		socket:       socket,
+		writer:       writer,
+		data:         make([]byte, 4, 1024),
+		writeTimeout: writeTimeout,
+	}
+	columnLen := mysql.PutLengthEncodedInt(uint64(len(fields)))
+	s.data = append(s.data[:4], columnLen...)
+	if err := c.WritePacket(s.data); err != nil {
+		s.Abort()
+		return nil, err
+	}
+	if err := c.writeFieldList(fields, s.data); err != nil {
+		s.Abort()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *ResultsetStream) RefreshWriteDeadline() error {
+	if s.finished || s.writeTimeout <= 0 {
+		return nil
+	}
+	return s.socket.SetWriteDeadline(time.Now().Add(s.writeTimeout))
+}
+
+func (s *ResultsetStream) WriteRow(row []byte) error {
+	if s.finished {
+		return fmt.Errorf("resultset stream already finished")
+	}
+	s.data = append(s.data[:4], row...)
+	return s.conn.WritePacket(s.data)
+}
+
+func (s *ResultsetStream) Finish() error {
+	if s.finished {
+		return nil
+	}
+	if err := s.RefreshWriteDeadline(); err != nil {
+		s.Abort()
+		return err
+	}
+	s.finished = true
+	if err := s.conn.writeEOF(); err != nil {
+		if s.conn.Conn != nil {
+			s.conn.Conn.Conn = s.socket
+			s.conn.Close()
+			s.conn.Conn = nil
+		}
+		return err
+	}
+	err := s.writer.Flush()
+	if s.conn.Conn != nil {
+		s.conn.Conn.Conn = s.socket
+		if err != nil {
+			s.conn.Close()
+			s.conn.Conn = nil
+		}
+	}
+	return err
+}
+
+func (s *ResultsetStream) Abort() {
+	if s.finished {
+		return
+	}
+	s.finished = true
+	if s.conn.Conn != nil {
+		s.conn.Conn.Conn = s.socket
+		s.conn.Close()
+		s.conn.Conn = nil
+	}
+}
+
 func (c *Conn) writeResultset(r *mysql.Resultset) (err error) {
 	// Match MO response batching so legacy borrowed-row readers can consume
 	// a small final row and its EOF before the next socket read.
@@ -180,6 +284,9 @@ func (c *Conn) WriteValue(value any) error {
 	case nil:
 		return c.writeOK(nil)
 	case *mysql.Result:
+		if v == StreamedResult {
+			return nil
+		}
 		if v != nil && v.HasResultset() {
 			return c.writeResultset(v.Resultset)
 		}

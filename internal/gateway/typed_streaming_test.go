@@ -409,3 +409,59 @@ func TestTypedStreamEdgeValues(t *testing.T) {
 		}
 	}
 }
+
+func TestTypedResultStreamingEmitMatchesBufferedAndAvoidsRowDatas(t *testing.T) {
+	varcharLen := uint32(32)
+	cols := []kernel.Column{
+		{Name: "id", Kind: "int"},
+		{Name: "name", Kind: "varchar", Length: &varcharLen},
+	}
+	payload := make([]byte, 16)
+	binary.LittleEndian.PutUint64(payload[0:8], 42)
+	binary.LittleEndian.PutUint64(payload[8:16], 99)
+	offsets := make([]byte, 12)
+	binary.LittleEndian.PutUint32(offsets[0:4], 0)
+	binary.LittleEndian.PutUint32(offsets[4:8], 5)
+	binary.LittleEndian.PutUint32(offsets[8:12], 5)
+	batch := &kernel.TypedBatch{
+		RowCount: 2,
+		Columns: []kernel.TypedColumn{
+			{Kind: 1, Nulls: []byte{0b00000011}, Payload: payload},
+			{Kind: 9, Nulls: []byte{0b00000001}, OffsetBytes: offsets, Payload: []byte("hello")},
+		},
+	}
+	for _, bin := range []bool{false, true} {
+		buffered := typedResult{binary: bin}
+		if err := buffered.schema(cols); err != nil {
+			t.Fatal(err)
+		}
+		if err := buffered.batch(batch); err != nil {
+			t.Fatal(err)
+		}
+		var emitted [][]byte
+		streamed := typedResult{
+			binary: bin,
+			emit: func(row []byte) error {
+				emitted = append(emitted, append([]byte(nil), row...))
+				return nil
+			},
+		}
+		if err := streamed.schema(cols); err != nil {
+			t.Fatal(err)
+		}
+		if err := streamed.batch(batch); err != nil {
+			t.Fatal(err)
+		}
+		if len(streamed.rs.RowDatas) != 0 {
+			t.Fatalf("binary=%v: streamed mode buffered %d rows in RowDatas", bin, len(streamed.rs.RowDatas))
+		}
+		if len(emitted) != len(buffered.rs.RowDatas) {
+			t.Fatalf("binary=%v: emitted=%d, want %d", bin, len(emitted), len(buffered.rs.RowDatas))
+		}
+		for i := range emitted {
+			if !bytes.Equal(emitted[i], buffered.rs.RowDatas[i]) {
+				t.Fatalf("binary=%v row %d mismatch: got %x want %x", bin, i, emitted[i], buffered.rs.RowDatas[i])
+			}
+		}
+	}
+}
