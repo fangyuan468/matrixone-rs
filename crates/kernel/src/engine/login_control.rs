@@ -86,7 +86,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         return Ok(());
     }
     let attempts = tx.open_table(ATTEMPTS).map_err(storage)?;
-    let users = tx.open_table(roles::USERS).map_err(storage)?;
+    let users = tx.open_table(account_tables::USERS).map_err(storage)?;
     let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
     for item in attempts.iter().map_err(storage)? {
         let (stored, value) = item.map_err(storage)?;
@@ -158,10 +158,10 @@ fn inspect(
                         .is_some_and(|v| v.value() == attempt.verifier)
                 }
             } else {
-                let table = $tx.open_table(roles::USERS).map_err(storage)?;
+                let table = $tx.open_table(account_tables::USERS).map_err(storage)?;
                 match table.get(identity.as_str()).map_err(storage)? {
                     Some(v) => {
-                        let user: roles::User =
+                        let user: account_tables::User =
                             serde_json::from_slice(v.value()).map_err(storage)?;
                         user.id == attempt.user_id && user.verifier == attempt.verifier
                     }
@@ -285,11 +285,11 @@ impl Engine {
         }
         drop(table);
         #[cfg(test)]
-        roles::lifecycle_checkpoint("login_before_commit")?;
+        account_tables::lifecycle_checkpoint("login_before_commit")?;
         tx.commit()
             .map_err(|e| storage(format!("login attempt commit outcome unknown: {e}")))?;
         #[cfg(test)]
-        roles::lifecycle_checkpoint("login_after_commit")?;
+        account_tables::lifecycle_checkpoint("login_after_commit")?;
         Ok(())
     }
 }

@@ -253,11 +253,11 @@ impl ColumnResultSink for TypedBatchSink {
             return false;
         }
         for c in columns {
-            let Ok((kind, _, _, dim)) = wire_column(c) else {
+            let Ok(wc) = wire_column(c) else {
                 return false;
             };
-            self.vars += usize::from(variable(kind));
-            self.batch.push(ColumnAccum::new(kind, dim));
+            self.vars += usize::from(variable(wc.kind));
+            self.batch.push(ColumnAccum::new(wc.kind, wc.dim));
         }
         if overhead(columns.len(), self.vars, 0) > FRAME_LIMIT {
             return false;

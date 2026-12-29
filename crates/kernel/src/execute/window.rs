@@ -857,7 +857,7 @@ impl WindowPlan {
         directions.extend(window.order.iter().map(|o| o.direction));
         directions.push(asc);
 
-        let threshold = sort_spill_threshold();
+        let threshold = sort_spill_threshold(budget);
         let mut in_mem: Vec<(Vec<Cell>, Vec<Cell>)> = Vec::new();
         let mut tickets: Vec<Reservation> = Vec::new();
         let mut buffered_bytes = 0usize;

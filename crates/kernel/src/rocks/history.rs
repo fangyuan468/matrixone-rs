@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
-    sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -58,23 +57,6 @@ pub(crate) trait ColumnHistoryBridge: Send + Sync {
         reserve_rows: &mut dyn FnMut(u64) -> crate::types::Result<std::ops::RangeInclusive<u64>>,
         on_row: &mut dyn FnMut() -> crate::types::Result<()>,
     ) -> crate::types::Result<()>;
-}
-
-static COLUMN_HISTORY_BRIDGE: OnceLock<&'static dyn ColumnHistoryBridge> = OnceLock::new();
-
-pub(crate) fn install_column_history_bridge(bridge: &'static dyn ColumnHistoryBridge) {
-    let _ = COLUMN_HISTORY_BRIDGE.set(bridge);
-}
-
-fn column_history_bridge() -> Result<&'static dyn ColumnHistoryBridge> {
-    #[cfg(test)]
-    if COLUMN_HISTORY_BRIDGE.get().is_none() {
-        crate::storage::install_column_history_bridge();
-    }
-    COLUMN_HISTORY_BRIDGE
-        .get()
-        .copied()
-        .ok_or_else(|| io::Error::other("column history bridge is not initialized"))
 }
 
 const RULE: &[u8] = b"\x02pitr-rule/";
@@ -706,7 +688,8 @@ impl WriteTransaction {
         for row in keys {
             let value = match snapshot.history_preimage(id, &row, point)? {
                 Some(value) => value,
-                None => column_history_bridge()?
+                None => self
+                    .column_history_bridge()?
                     .column_visible_history_row(self, table, &schema, &row)
                     .map_err(|error| io::Error::other(error.message))?,
             };
@@ -718,7 +701,13 @@ impl WriteTransaction {
                 let decoded: crate::types::Row =
                     serde_json::from_slice(&bytes).map_err(io::Error::other)?;
                 if decoded.len() != schema.fields.len()
-                    || !valid_historical_identity(table, &schema, &decoded, &row)?
+                    || !valid_historical_identity(
+                        self.column_history_bridge()?,
+                        table,
+                        &schema,
+                        &decoded,
+                        &row,
+                    )?
                 {
                     return Err(io::Error::other("invalid historical row identity"));
                 }
@@ -736,6 +725,7 @@ impl WriteTransaction {
 }
 
 fn valid_historical_identity(
+    bridge: &dyn ColumnHistoryBridge,
     table: &str,
     schema: &Schema,
     row: &crate::types::Row,
@@ -755,7 +745,7 @@ fn valid_historical_identity(
         let id = (u64::from_str_radix(encoded, 16).map_err(io::Error::other)? ^ (1 << 63)) as i64;
         Ok(id > 0)
     } else {
-        Ok(column_history_bridge()?
+        Ok(bridge
             .primary_row_key(table, schema, row)
             .map_err(|e| io::Error::other(e.message))?
             == key)
@@ -1553,13 +1543,14 @@ impl WriteTransaction {
             }
         }
         if let Some(table_id) = schema.id
-            && column_history_bridge()?
+            && self
+                .column_history_bridge()?
                 .is_column_history_table(self, table, table_id)
                 .map_err(|error| io::Error::other(error.message))?
         {
             // Unchanged column rows are not in the version log.
             // Their current values are the baseline.
-            column_history_bridge()?
+            self.column_history_bridge()?
                 .collect_column_history_keys(self, table, &schema, &mut keys)
                 .map_err(|error| io::Error::other(error.message))?;
         }
@@ -1578,14 +1569,20 @@ impl WriteTransaction {
                 let decoded: crate::types::Row =
                     serde_json::from_slice(bytes).map_err(io::Error::other)?;
                 if decoded.len() != schema.fields.len()
-                    || !valid_historical_identity(table, &schema, &decoded, &row)?
+                    || !valid_historical_identity(
+                        self.column_history_bridge()?,
+                        table,
+                        &schema,
+                        &decoded,
+                        &row,
+                    )?
                 {
                     return Err(io::Error::other("invalid historical row identity"));
                 }
             }
             desired.push((row, value));
         }
-        column_history_bridge()?
+        self.column_history_bridge()?
             .restore_column_history(
                 self,
                 table,
@@ -1685,7 +1682,7 @@ impl WriteTransaction {
                 .map_err(|_| io::Error::other("invalid history row key"))?;
             let row = std::str::from_utf8(key_bytes)
                 .map_err(|_| io::Error::other("invalid history row key"))?;
-            column_history_bridge()?
+            self.column_history_bridge()?
                 .column_history_value(self.column_read_snapshot(), table, row)
                 .map_err(|error| io::Error::other(error.message))?
         } else {
@@ -1955,7 +1952,7 @@ impl ReadTransaction {
         if let Some(old) = self.history_preimage(id, row, at)? {
             return Ok(old);
         }
-        column_history_bridge()?
+        self.column_history_bridge()?
             .column_history_value(self, table, row)
             .map_err(|error| io::Error::other(error.message))
     }

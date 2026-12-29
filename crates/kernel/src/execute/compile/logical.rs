@@ -7,8 +7,9 @@
 
 use crate::execute::expression::{BoundExpr, BoundPredicate};
 use crate::execute::physical::{
-    AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, HashJoinOp, LimitOp, PhysicalOp,
-    ProjectOp, ScanOp, SortOp, SpoolNode, TableFunctionOp, WindowOp,
+    AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, HashJoinOp, JoinOutputSlot,
+    JoinType, LimitOp, NestedLoopJoinOp, PhysicalOp, ProjectOp, ScanOp, SetOp, SortOp, SpoolNode,
+    TableFunctionOp, WindowOp,
 };
 use crate::sort::SortDirection;
 use crate::types::Schema;
@@ -216,9 +217,12 @@ pub(super) enum LogicalPlan {
     Scan(Box<ScanOp>),
     TableFunction(Box<TableFunctionOp>),
     Derived(Box<DerivedOp>),
-    Set(Box<crate::execute::set::SetOp>),
+    Set(Box<SetOp>),
     Spool(Arc<SpoolNode>),
-    Window(Box<WindowOp>),
+    Window {
+        input: Box<Self>,
+        op: Box<WindowOp>,
+    },
     Apply {
         input: Box<Self>,
         op: Box<ApplyOp>,
@@ -231,7 +235,7 @@ pub(super) enum LogicalPlan {
     NestedLoopJoin {
         probe: Box<Self>,
         build: Box<Self>,
-        op: Box<crate::execute::join::NestedLoopJoinOp>,
+        op: Box<NestedLoopJoinOp>,
     },
     Filter {
         input: Box<Self>,
@@ -277,7 +281,13 @@ impl LogicalPlan {
             PhysicalOp::Derived(derived) => Self::Derived(derived),
             PhysicalOp::Set(set_op) => Self::Set(set_op),
             PhysicalOp::Spool(spool) => Self::Spool(spool),
-            PhysicalOp::Window(win) => Self::Window(win),
+            PhysicalOp::Window(mut win) => {
+                let inner = std::mem::replace(&mut *win.input, PhysicalOp::OneRow);
+                Self::Window {
+                    input: Box::new(Self::from_physical(inner)),
+                    op: win,
+                }
+            }
             PhysicalOp::Apply(mut apply) => {
                 let inner = std::mem::replace(&mut *apply.input, PhysicalOp::OneRow);
                 Self::Apply {
@@ -340,19 +350,35 @@ impl LogicalPlan {
             Self::Project { output_schema, .. }
             | Self::Sort { output_schema, .. }
             | Self::HashAggregate { output_schema, .. } => Some(output_schema),
+            Self::Scan(op) => Some(&op.schema),
+            Self::Set(op) => Some(&op.schema),
+            Self::Spool(op) => Some(op.schema()),
+            Self::Window { op, .. } => Some(&op.output_schema),
+            Self::HashJoin { op, .. } => Some(&op.output_schema),
+            Self::NestedLoopJoin { op, .. } => Some(&op.output_schema),
             Self::Apply { op, .. } => Some(&op.output_schema),
             Self::TableFunction(op) => Some(&op.schema),
             Self::Filter { input, .. } | Self::Limit { input, .. } => input.known_output_schema(),
-            Self::OneRow
-            | Self::CandidateInput
-            | Self::Scan(_)
-            | Self::Derived(_)
-            | Self::Set(_)
-            | Self::Spool(_)
-            | Self::Window(_)
-            | Self::HashJoin { .. }
-            | Self::NestedLoopJoin { .. } => None,
+            Self::OneRow | Self::CandidateInput | Self::Derived(_) => None,
         }
+    }
+
+    fn split_conjuncts(pred: BoundPredicate, out: &mut Vec<BoundPredicate>) {
+        match pred {
+            BoundPredicate::And(left, right) => {
+                Self::split_conjuncts(*left, out);
+                Self::split_conjuncts(*right, out);
+            }
+            other => out.push(other),
+        }
+    }
+
+    fn combine_conjuncts(preds: Vec<BoundPredicate>) -> Option<BoundPredicate> {
+        let mut iter = preds.into_iter();
+        let first = iter.next()?;
+        Some(iter.fold(first, |acc, p| {
+            BoundPredicate::And(Box::new(acc), Box::new(p))
+        }))
     }
 
     fn is_identity_projection(
@@ -410,8 +436,11 @@ impl LogicalPlan {
             | Self::TableFunction(_)
             | Self::Derived(_)
             | Self::Set(_)
-            | Self::Spool(_)
-            | Self::Window(_) => self,
+            | Self::Spool(_) => self,
+            Self::Window { input, op } => Self::Window {
+                input: Box::new(input.optimize()),
+                op,
+            },
             Self::Apply { input, op } => Self::Apply {
                 input: Box::new(input.optimize()),
                 op,
@@ -497,6 +526,72 @@ impl LogicalPlan {
                             limit: None,
                             offset: 0,
                             output_schema,
+                        }
+                    }
+                    Self::HashJoin { probe, build, op } if op.join_type == JoinType::Inner => {
+                        let probe_map: Vec<Option<crate::batch::SlotId>> = op
+                            .output_sources
+                            .iter()
+                            .map(|src| match *src {
+                                JoinOutputSlot::Probe(idx) => {
+                                    Some(crate::batch::SlotId(idx as u16))
+                                }
+                                JoinOutputSlot::Build(_) => None,
+                            })
+                            .collect();
+                        let build_map: Vec<Option<crate::batch::SlotId>> = op
+                            .output_sources
+                            .iter()
+                            .map(|src| match *src {
+                                JoinOutputSlot::Build(idx) => op.build_projected.get(idx).copied(),
+                                JoinOutputSlot::Probe(_) => None,
+                            })
+                            .collect();
+                        let mut conjuncts = Vec::new();
+                        Self::split_conjuncts(predicate, &mut conjuncts);
+                        let mut probe_preds = Vec::new();
+                        let mut build_preds = Vec::new();
+                        let mut remaining = Vec::new();
+                        for mut pred in conjuncts {
+                            if pred.try_remap_optional_slots(&probe_map) {
+                                probe_preds.push(pred);
+                            } else if pred.try_remap_optional_slots(&build_map) {
+                                build_preds.push(pred);
+                            } else {
+                                remaining.push(pred);
+                            }
+                        }
+                        let new_probe = match Self::combine_conjuncts(probe_preds) {
+                            Some(p) => Box::new(
+                                Self::Filter {
+                                    input: probe,
+                                    predicate: p,
+                                }
+                                .optimize(),
+                            ),
+                            None => probe,
+                        };
+                        let new_build = match Self::combine_conjuncts(build_preds) {
+                            Some(p) => Box::new(
+                                Self::Filter {
+                                    input: build,
+                                    predicate: p,
+                                }
+                                .optimize(),
+                            ),
+                            None => build,
+                        };
+                        let join = Self::HashJoin {
+                            probe: new_probe,
+                            build: new_build,
+                            op,
+                        };
+                        match Self::combine_conjuncts(remaining) {
+                            Some(rem) => Self::Filter {
+                                input: Box::new(join),
+                                predicate: rem,
+                            },
+                            None => join,
                         }
                     }
                     other => Self::Filter {
@@ -686,7 +781,10 @@ impl LogicalPlan {
             Self::Derived(derived) => PhysicalOp::Derived(derived),
             Self::Set(set_op) => PhysicalOp::Set(set_op),
             Self::Spool(spool) => PhysicalOp::Spool(spool),
-            Self::Window(win) => PhysicalOp::Window(win),
+            Self::Window { input, mut op } => {
+                *op.input = input.lower_optimized();
+                PhysicalOp::Window(op)
+            }
             Self::Apply { input, mut op } => {
                 *op.input = input.lower_optimized();
                 PhysicalOp::Apply(op)

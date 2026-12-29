@@ -4,64 +4,9 @@ use crate::{
     rocks::sql_writes::{BudgetKind, Charge},
     row_identity::{Identities, Trace, unsupported},
 };
-use sqlparser::ast::{Expr, Query, SetExpr, Visit, Visitor};
-use std::ops::ControlFlow;
+use sqlparser::ast::Query;
 
-pub(crate) fn check_query(query: &Query, root_locks: bool) -> Result<()> {
-    struct RowPreserving<'a> {
-        root: &'a Query,
-        root_locks: bool,
-    }
-    impl Visitor for RowPreserving<'_> {
-        type Break = ();
-
-        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-            if !matches!(query.body.as_ref(), SetExpr::Select(select)
-                if select.distinct.is_none())
-                || (!query.locks.is_empty() && !(self.root_locks && std::ptr::eq(query, self.root)))
-                || query.with.is_some()
-                || query.fetch.is_some()
-                || !query.limit_by.is_empty()
-                || crate::aggregate::core::needed(query)
-                || crate::series::uses(query)
-            {
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        }
-
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            let safe_name = |name: &sqlparser::ast::Ident| {
-                let name = name.value.to_ascii_lowercase();
-                !name.starts_with('@') && !name.starts_with("__mors_")
-            };
-            match expr {
-                Expr::Identifier(name) if safe_name(name) => (),
-                Expr::CompoundIdentifier(names) if names.iter().all(safe_name) => (),
-                Expr::Value(_)
-                | Expr::Nested(_)
-                | Expr::UnaryOp { .. }
-                | Expr::BinaryOp { .. }
-                | Expr::IsNull(_)
-                | Expr::IsNotNull(_)
-                | Expr::Between { .. }
-                | Expr::InList { .. } => (),
-                _ => return ControlFlow::Break(()),
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    if query
-        .visit(&mut RowPreserving {
-            root: query,
-            root_locks,
-        })
-        .is_break()
-    {
-        return Err(unsupported());
-    }
-    Ok(())
-}
+pub(crate) use crate::query::check_row_preserving_query as check_query;
 
 struct Captured {
     reply: Reply,

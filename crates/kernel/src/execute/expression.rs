@@ -5,7 +5,7 @@ use crate::batch::{
     BatchValue, DataBatch, DataChunk, FixedColumnSlice, SelectionVector, SlotId, TypedScalar,
     canonical_date_days, lease::Budget,
 };
-use crate::decimal::{ArithmeticInput, ArithmeticPlan, FixedDecimal};
+use crate::decimal::{ArithmeticPlan, FixedDecimal};
 use crate::types::check_cancel;
 use crate::types::{Cell, Error, Kind, Result, Schema, bad};
 use sqlparser::ast::{BinaryOperator, Expr, Value};
@@ -500,6 +500,16 @@ pub(super) struct ScalarFallbackExpr {
     pub(super) kind: Kind,
 }
 
+pub(super) struct MatchAgainstExpr {
+    pub(super) table_name: String,
+    pub(super) table_schema: Schema,
+    pub(super) col_names: Vec<sqlparser::ast::Ident>,
+    pub(super) slot_map: Vec<(usize, SlotId)>,
+    pub(super) match_value: sqlparser::ast::Value,
+    pub(super) modifier: Option<sqlparser::ast::SearchModifier>,
+    pub(super) as_filter: bool,
+}
+
 pub(super) enum BoundExpr {
     Slot {
         slot: SlotId,
@@ -515,37 +525,21 @@ pub(super) enum BoundExpr {
     Add {
         left: Box<Self>,
         right: Box<Self>,
-        left_expr: Box<Expr>,
-        right_expr: Box<Expr>,
-        left_kind: Kind,
-        right_kind: Kind,
         plan: ArithmeticPlan,
     },
     Multiply {
         left: Box<Self>,
         right: Box<Self>,
-        left_expr: Box<Expr>,
-        right_expr: Box<Expr>,
-        left_kind: Kind,
-        right_kind: Kind,
         plan: ArithmeticPlan,
     },
     Subtract {
         left: Box<Self>,
         right: Box<Self>,
-        left_expr: Box<Expr>,
-        right_expr: Box<Expr>,
-        left_kind: Kind,
-        right_kind: Kind,
         plan: ArithmeticPlan,
     },
     Divide {
         left: Box<Self>,
         right: Box<Self>,
-        left_expr: Box<Expr>,
-        right_expr: Box<Expr>,
-        left_kind: Kind,
-        right_kind: Kind,
         plan: ArithmeticPlan,
     },
     ScalarBinary {
@@ -576,15 +570,7 @@ pub(super) enum BoundExpr {
         predicate: Box<BoundPredicate>,
         kind: Kind,
     },
-    MatchAgainst {
-        table_name: String,
-        table_schema: Schema,
-        col_names: Vec<sqlparser::ast::Ident>,
-        slot_map: Vec<(usize, SlotId)>,
-        match_value: sqlparser::ast::Value,
-        modifier: Option<sqlparser::ast::SearchModifier>,
-        as_filter: bool,
-    },
+    MatchAgainst(Box<MatchAgainstExpr>),
 }
 impl BoundExpr {
     fn depth(&self, depth: usize) -> Result<usize> {
@@ -690,6 +676,21 @@ impl BoundExpr {
         match self {
             Self::Slot { slot, .. } => (slot.0 as usize) < map.len(),
             Self::Const(_) => true,
+            Self::Add { left, right, .. }
+            | Self::Subtract { left, right, .. }
+            | Self::Multiply { left, right, .. }
+            | Self::Divide { left, right, .. }
+            | Self::ScalarBinary { left, right, .. } => {
+                left.can_remap_slots(map) && right.can_remap_slots(map)
+            }
+            Self::Year(inner) => inner.can_remap_slots(map),
+            Self::Substring {
+                expr, from, len, ..
+            } => {
+                expr.can_remap_slots(map)
+                    && from.can_remap_slots(map)
+                    && len.as_ref().is_none_or(|l| l.can_remap_slots(map))
+            }
             Self::ScalarFunc { args, .. } => args.iter().all(|arg| arg.can_remap_slots(map)),
             _ => false,
         }
@@ -701,9 +702,86 @@ impl BoundExpr {
                 *slot = map[slot.0 as usize];
             }
             Self::Const(_) => {}
+            Self::Add { left, right, .. }
+            | Self::Subtract { left, right, .. }
+            | Self::Multiply { left, right, .. }
+            | Self::Divide { left, right, .. }
+            | Self::ScalarBinary { left, right, .. } => {
+                left.remap_slots_in_place(map);
+                right.remap_slots_in_place(map);
+            }
+            Self::Year(inner) => inner.remap_slots_in_place(map),
+            Self::Substring {
+                expr, from, len, ..
+            } => {
+                expr.remap_slots_in_place(map);
+                from.remap_slots_in_place(map);
+                if let Some(l) = len {
+                    l.remap_slots_in_place(map);
+                }
+            }
             Self::ScalarFunc { args, .. } => {
                 for arg in args {
                     arg.remap_slots_in_place(map);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn can_remap_optional_slots(&self, map: &[Option<SlotId>]) -> bool {
+        match self {
+            Self::Slot { slot, .. } => map.get(slot.0 as usize).copied().flatten().is_some(),
+            Self::Const(_) => true,
+            Self::Add { left, right, .. }
+            | Self::Subtract { left, right, .. }
+            | Self::Multiply { left, right, .. }
+            | Self::Divide { left, right, .. }
+            | Self::ScalarBinary { left, right, .. } => {
+                left.can_remap_optional_slots(map) && right.can_remap_optional_slots(map)
+            }
+            Self::Year(inner) => inner.can_remap_optional_slots(map),
+            Self::Substring {
+                expr, from, len, ..
+            } => {
+                expr.can_remap_optional_slots(map)
+                    && from.can_remap_optional_slots(map)
+                    && len.as_ref().is_none_or(|l| l.can_remap_optional_slots(map))
+            }
+            Self::ScalarFunc { args, .. } => {
+                args.iter().all(|arg| arg.can_remap_optional_slots(map))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn remap_optional_slots_in_place(&mut self, map: &[Option<SlotId>]) {
+        match self {
+            Self::Slot { slot, .. } => {
+                *slot = map[slot.0 as usize].expect("verified optional slot");
+            }
+            Self::Const(_) => {}
+            Self::Add { left, right, .. }
+            | Self::Subtract { left, right, .. }
+            | Self::Multiply { left, right, .. }
+            | Self::Divide { left, right, .. }
+            | Self::ScalarBinary { left, right, .. } => {
+                left.remap_optional_slots_in_place(map);
+                right.remap_optional_slots_in_place(map);
+            }
+            Self::Year(inner) => inner.remap_optional_slots_in_place(map),
+            Self::Substring {
+                expr, from, len, ..
+            } => {
+                expr.remap_optional_slots_in_place(map);
+                from.remap_optional_slots_in_place(map);
+                if let Some(l) = len {
+                    l.remap_optional_slots_in_place(map);
+                }
+            }
+            Self::ScalarFunc { args, .. } => {
+                for arg in args {
+                    arg.remap_optional_slots_in_place(map);
                 }
             }
             _ => {}
@@ -720,12 +798,8 @@ impl BoundExpr {
             | Self::ScalarFunc { kind, .. } => kind,
             Self::ScalarFallback(fb) => &fb.kind,
             Self::PredicateValue { kind, .. } => kind,
-            Self::MatchAgainst {
-                as_filter: true, ..
-            } => &Kind::Int,
-            Self::MatchAgainst {
-                as_filter: false, ..
-            } => &crate::fulltext::SCORE_KIND,
+            Self::MatchAgainst(m) if m.as_filter => &Kind::Int,
+            Self::MatchAgainst(_) => &crate::fulltext::SCORE_KIND,
             Self::Const(v) => v.kind(),
             Self::Add { plan, .. }
             | Self::Multiply { plan, .. }
@@ -754,10 +828,6 @@ impl BoundExpr {
         let fast_decimal_op = |op: &BinaryOperator,
                                left: &Self,
                                right: &Self,
-                               left_expr: &Expr,
-                               right_expr: &Expr,
-                               left_kind: &Kind,
-                               right_kind: &Kind,
                                plan: &ArithmeticPlan|
          -> Result<FastRowValue> {
             let a = left.fast_row_with_env(chunk, physical, env, cancel, patterns)?;
@@ -774,21 +844,12 @@ impl BoundExpr {
             {
                 return Ok(FastRowValue::Decimal(out));
             }
-            crate::decimal::arithmetic(
+            crate::decimal::arithmetic_with_plan(
                 op,
-                ArithmeticInput {
-                    expr: left_expr,
-                    kind: left_kind,
-                    value: a.into_cell(),
-                },
-                ArithmeticInput {
-                    expr: right_expr,
-                    kind: right_kind,
-                    value: b.into_cell(),
-                },
-                plan.result(),
+                a.into_cell(),
+                b.into_cell(),
+                plan,
                 env.division_by_zero_is_error,
-                Some(plan),
                 |_, _, _| Err(Error::unsupported("floating arithmetic")),
             )
             .map(|cell| match cell {
@@ -806,60 +867,15 @@ impl BoundExpr {
                 kind,
             ),
             Self::Const(v) => Self::bounded_fast(v.batch_value(), v.kind()),
-            Self::Add {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => fast_decimal_op(
-                &BinaryOperator::Plus,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            ),
-            Self::Multiply {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => fast_decimal_op(
-                &BinaryOperator::Multiply,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            ),
-            Self::Subtract {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => fast_decimal_op(
-                &BinaryOperator::Minus,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            ),
+            Self::Add { left, right, plan } => {
+                fast_decimal_op(&BinaryOperator::Plus, left, right, plan)
+            }
+            Self::Multiply { left, right, plan } => {
+                fast_decimal_op(&BinaryOperator::Multiply, left, right, plan)
+            }
+            Self::Subtract { left, right, plan } => {
+                fast_decimal_op(&BinaryOperator::Minus, left, right, plan)
+            }
             _ => match self.row_with_env(chunk, physical, env, cancel, patterns)? {
                 Cell::Null => Ok(FastRowValue::Null),
                 cell => Ok(FastRowValue::Cell(cell)),
@@ -874,31 +890,15 @@ impl BoundExpr {
         cancel: &AtomicBool,
         patterns: &crate::like::Patterns,
     ) -> Result<Cell> {
-        let decimal_op = |op: &BinaryOperator,
-                          left: &Self,
-                          right: &Self,
-                          left_expr: &Expr,
-                          right_expr: &Expr,
-                          left_kind: &Kind,
-                          right_kind: &Kind,
-                          plan: &ArithmeticPlan| {
+        let decimal_op = |op: &BinaryOperator, left: &Self, right: &Self, plan: &ArithmeticPlan| {
             let a = left.row_with_env(chunk, physical, env, cancel, patterns)?;
             let b = right.row_with_env(chunk, physical, env, cancel, patterns)?;
-            crate::decimal::arithmetic(
+            crate::decimal::arithmetic_with_plan(
                 op,
-                ArithmeticInput {
-                    expr: left_expr,
-                    kind: left_kind,
-                    value: a,
-                },
-                ArithmeticInput {
-                    expr: right_expr,
-                    kind: right_kind,
-                    value: b,
-                },
-                plan.result(),
+                a,
+                b,
+                plan,
                 env.division_by_zero_is_error,
-                Some(plan),
                 |_, _, _| Err(Error::unsupported("floating arithmetic")),
             )
         };
@@ -926,78 +926,18 @@ impl BoundExpr {
                     .ok_or_else(|| bad("missing subquery execution"))?
                     .probe(*index, *hashed, &values)?
             }
-            Self::Add {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => decimal_op(
-                &BinaryOperator::Plus,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            )?,
-            Self::Multiply {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => decimal_op(
-                &BinaryOperator::Multiply,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            )?,
-            Self::Subtract {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => decimal_op(
-                &BinaryOperator::Minus,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            )?,
-            Self::Divide {
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            } => decimal_op(
-                &BinaryOperator::Divide,
-                left,
-                right,
-                left_expr,
-                right_expr,
-                left_kind,
-                right_kind,
-                plan,
-            )?,
+            Self::Add { left, right, plan } => {
+                decimal_op(&BinaryOperator::Plus, left, right, plan)?
+            }
+            Self::Multiply { left, right, plan } => {
+                decimal_op(&BinaryOperator::Multiply, left, right, plan)?
+            }
+            Self::Subtract { left, right, plan } => {
+                decimal_op(&BinaryOperator::Minus, left, right, plan)?
+            }
+            Self::Divide { left, right, plan } => {
+                decimal_op(&BinaryOperator::Divide, left, right, plan)?
+            }
             Self::ScalarBinary {
                 op,
                 left,
@@ -1149,15 +1089,16 @@ impl BoundExpr {
                     },
                 );
             }
-            Self::MatchAgainst {
-                table_name,
-                table_schema,
-                col_names,
-                slot_map,
-                match_value,
-                modifier,
-                as_filter,
-            } => {
+            Self::MatchAgainst(m) => {
+                let MatchAgainstExpr {
+                    table_name,
+                    table_schema,
+                    col_names,
+                    slot_map,
+                    match_value,
+                    modifier,
+                    as_filter,
+                } = m.as_ref();
                 let ctx = env
                     .context
                     .ok_or_else(|| Error::unsupported("MATCH requires EvalContext"))?;
@@ -1949,34 +1890,14 @@ impl BoundExpr {
                     }
                 }
             }
-            Self::Add {
-                left,
-                right,
-                left_kind,
-                right_kind,
-                plan,
-                ..
-            }
-            | Self::Subtract {
-                left,
-                right,
-                left_kind,
-                right_kind,
-                plan,
-                ..
-            }
-            | Self::Multiply {
-                left,
-                right,
-                left_kind,
-                right_kind,
-                plan,
-                ..
-            } if *plan.result() == Kind::Int
-                && left_kind.is_integer()
-                && *left_kind != Kind::Uint64
-                && right_kind.is_integer()
-                && *right_kind != Kind::Uint64 =>
+            Self::Add { left, right, plan }
+            | Self::Subtract { left, right, plan }
+            | Self::Multiply { left, right, plan }
+                if *plan.result() == Kind::Int
+                    && left.kind().is_integer()
+                    && *left.kind() != Kind::Uint64
+                    && right.kind().is_integer()
+                    && *right.kind() != Kind::Uint64 =>
             {
                 if let (Self::Slot { slot: lslot, .. }, Self::Const(rscalar)) =
                     (left.as_ref(), right.as_ref())
@@ -2056,32 +1977,12 @@ impl BoundExpr {
                     return Ok(());
                 }
             }
-            Self::Add {
-                left,
-                right,
-                left_kind,
-                right_kind,
-                plan,
-                ..
-            }
-            | Self::Subtract {
-                left,
-                right,
-                left_kind,
-                right_kind,
-                plan,
-                ..
-            }
-            | Self::Multiply {
-                left,
-                right,
-                left_kind,
-                right_kind,
-                plan,
-                ..
-            } if *plan.result() == Kind::Float
-                && *left_kind == Kind::Float
-                && *right_kind == Kind::Float =>
+            Self::Add { left, right, plan }
+            | Self::Subtract { left, right, plan }
+            | Self::Multiply { left, right, plan }
+                if *plan.result() == Kind::Float
+                    && *left.kind() == Kind::Float
+                    && *right.kind() == Kind::Float =>
             {
                 let is_add = matches!(self, Self::Add { .. });
                 let is_sub = matches!(self, Self::Subtract { .. });
@@ -2655,6 +2556,44 @@ impl BoundPredicate {
         }
         self.remap_slots_in_place(map);
         true
+    }
+
+    pub(super) fn try_remap_optional_slots(&mut self, map: &[Option<SlotId>]) -> bool {
+        if !self.can_remap_optional_slots(map) {
+            return false;
+        }
+        self.remap_optional_slots_in_place(map);
+        true
+    }
+
+    fn can_remap_optional_slots(&self, map: &[Option<SlotId>]) -> bool {
+        match self {
+            Self::IsNull { expr, .. } => expr.can_remap_optional_slots(map),
+            Self::Compare { left, right, .. } => {
+                left.can_remap_optional_slots(map) && right.can_remap_optional_slots(map)
+            }
+            Self::Not(inner) => inner.can_remap_optional_slots(map),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.can_remap_optional_slots(map) && right.can_remap_optional_slots(map)
+            }
+            _ => false,
+        }
+    }
+
+    fn remap_optional_slots_in_place(&mut self, map: &[Option<SlotId>]) {
+        match self {
+            Self::IsNull { expr, .. } => expr.remap_optional_slots_in_place(map),
+            Self::Compare { left, right, .. } => {
+                left.remap_optional_slots_in_place(map);
+                right.remap_optional_slots_in_place(map);
+            }
+            Self::Not(inner) => inner.remap_optional_slots_in_place(map),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.remap_optional_slots_in_place(map);
+                right.remap_optional_slots_in_place(map);
+            }
+            _ => {}
+        }
     }
 
     fn can_remap_slots(&self, map: &[SlotId]) -> bool {
@@ -3267,11 +3206,7 @@ mod tests {
         .unwrap();
         BoundExpr::Multiply {
             left: Box::new(slot(0, kind.clone())),
-            right: Box::new(slot(1, kind.clone())),
-            left_expr: Box::new(left_expr),
-            right_expr: Box::new(right_expr),
-            left_kind: kind.clone(),
-            right_kind: kind,
+            right: Box::new(slot(1, kind)),
             plan,
         }
     }
@@ -3295,19 +3230,11 @@ mod tests {
             BinaryOperator::Minus => BoundExpr::Subtract {
                 left: Box::new(left),
                 right: Box::new(right),
-                left_expr: Box::new(left_ast),
-                right_expr: Box::new(right_ast),
-                left_kind,
-                right_kind,
                 plan,
             },
             BinaryOperator::Multiply => BoundExpr::Multiply {
                 left: Box::new(left),
                 right: Box::new(right),
-                left_expr: Box::new(left_ast),
-                right_expr: Box::new(right_ast),
-                left_kind,
-                right_kind,
                 plan,
             },
             _ => unreachable!(),
@@ -3766,10 +3693,6 @@ mod differential_tests {
                 slot: SlotId(1),
                 kind: kinds[1].clone(),
             }),
-            left_expr: Box::new(id("a")),
-            right_expr: Box::new(id("b")),
-            left_kind: kinds[0].clone(),
-            right_kind: kinds[1].clone(),
             plan,
         };
         let pred = BoundPredicate::Compare {
@@ -3872,10 +3795,6 @@ mod differential_tests {
                 slot: SlotId(1),
                 kind: wide.clone(),
             }),
-            left_expr: Box::new(id("a")),
-            right_expr: Box::new(id("b")),
-            left_kind: wide.clone(),
-            right_kind: wide.clone(),
             plan,
         };
         let row = vec![

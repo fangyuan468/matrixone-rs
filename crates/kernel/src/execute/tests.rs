@@ -510,11 +510,7 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
     let result_kind = plan.result().clone();
     let projection = BoundExpr::Multiply {
         left: Box::new(slot(4, decimal.clone())),
-        right: Box::new(slot(2, decimal.clone())),
-        left_expr: Box::new(left_expr),
-        right_expr: Box::new(right_expr),
-        left_kind: decimal.clone(),
-        right_kind: decimal,
+        right: Box::new(slot(2, decimal)),
         plan,
     };
     let mut sum = DecimalSum::new(result_kind.clone(), &budget).unwrap();

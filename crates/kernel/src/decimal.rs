@@ -1004,6 +1004,24 @@ where
             .ok_or_else(|| Error::unsupported("DECIMAL arithmetic plan is not implemented"))?,
     };
     debug_assert_eq!(kind, &plan.result);
+    arithmetic_with_plan(op, left, right, &plan, zero_is_error, float_divide)
+}
+
+/// Execute pre-planned DECIMAL arithmetic without retaining raw SQL AST nodes.
+pub(crate) fn arithmetic_with_plan<F>(
+    op: &BinaryOperator,
+    left: Cell,
+    right: Cell,
+    plan: &ArithmeticPlan,
+    zero_is_error: bool,
+    float_divide: F,
+) -> Result<Cell>
+where
+    F: FnOnce(Cell, Cell, bool) -> Result<Cell>,
+{
+    if left == Cell::Null || right == Cell::Null {
+        return Ok(Cell::Null);
+    }
     let (left_target, right_target) = match (plan.left, plan.right) {
         (Some(left), Some(right)) => (left, right),
         _ if *op == BinaryOperator::MyIntegerDivide => {

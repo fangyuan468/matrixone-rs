@@ -169,7 +169,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         return Ok(());
     }
     let history = tx.open_table(HISTORY).map_err(storage)?;
-    let users = tx.open_table(roles::USERS).map_err(storage)?;
+    let users = tx.open_table(account_tables::USERS).map_err(storage)?;
     let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
     for item in history.iter().map_err(storage)? {
         let (stored, value) = item.map_err(storage)?;

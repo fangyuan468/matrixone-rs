@@ -39,7 +39,7 @@ fn contains(list: &str, database: &str) -> bool {
 
 pub(crate) fn check(view: &View<'_>, database: &str) -> Result<()> {
     if contains(&current(view)?, database) {
-        return Err(roles::denied());
+        return Err(account_tables::denied());
     }
     Ok(())
 }
@@ -314,7 +314,7 @@ pub(super) fn execute(
         ));
     }
     if session.principal.is_some() {
-        return Err(roles::denied());
+        return Err(account_tables::denied());
     }
     if prepare
         || !params.is_empty()

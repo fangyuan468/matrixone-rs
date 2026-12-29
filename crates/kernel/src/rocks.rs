@@ -10,7 +10,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -144,17 +144,18 @@ pub(crate) struct TestSqlStaging {
 struct Inner {
     db: TransactionDB,
     column_object_root: Option<PathBuf>,
-    writing: Mutex<WriterState>,
+    writing: crate::lock_order::OrderedMutex<WriterState>,
     ready: Condvar,
-    commit: Mutex<()>,
+    commit: crate::lock_order::OrderedMutex<()>,
     visibility: visibility::Visibility,
     foreground_reads: AtomicUsize,
     foreground_writes: AtomicUsize,
     last_foreground_write: AtomicU64,
     activity_start: Instant,
     column_aux: crate::lock_order::OrderedMutex<column_space::ColumnAux>,
-    column_protection: Mutex<ColumnProtection>,
-    block_indexed_cache: Mutex<BlockIndexedCache>,
+    column_protection: crate::lock_order::OrderedMutex<ColumnProtection>,
+    block_indexed_cache: crate::lock_order::OrderedMutex<BlockIndexedCache>,
+    column_history_bridge: std::sync::OnceLock<&'static dyn history::ColumnHistoryBridge>,
     #[cfg(test)]
     fail_column_gc_sync: AtomicBool,
 }
@@ -210,7 +211,7 @@ pub(crate) struct Database(Arc<Inner>);
 #[cfg(test)]
 pub(crate) struct TestClosedGroup<'a> {
     owner: &'a Arc<Inner>,
-    _commit: &'a std::sync::MutexGuard<'a, ()>,
+    _commit: &'a crate::lock_order::OrderedMutexGuard<'a, ()>,
     closed: Option<visibility::Closed<'a>>,
     _lease: WriterLease,
 }
@@ -249,13 +250,13 @@ impl Database {
             drop(state);
             return Err(io::Error::other("test drain observer disconnected"));
         }
-        let (state, _) = self
-            .0
-            .ready
-            .wait_timeout_while(state, std::time::Duration::from_secs(15), |state| {
-                state.exclusive || state.shared != 2
-            })
-            .map_err(|_| io::Error::other("writer gate poisoned"))?;
+        let (state, _) = crate::lock_order::OrderedMutex::wait_timeout_while(
+            &self.0.ready,
+            state,
+            std::time::Duration::from_secs(15),
+            |state| state.exclusive || state.shared != 2,
+        )
+        .map_err(|_| io::Error::other("writer gate poisoned"))?;
         let drained = !state.exclusive && state.shared == 2;
         drop(state);
         if !drained {
@@ -275,7 +276,6 @@ impl Database {
             .commit
             .lock()
             .map_err(|_| io::Error::other("commit gate poisoned"))?;
-        let closed = owner.visibility.close()?;
         {
             let mut writers = owner
                 .writing
@@ -286,11 +286,13 @@ impl Database {
             }
             writers.shared += 1;
         }
+        let lease = WriterLease(owner.clone(), true, false);
+        let closed = owner.visibility.close()?;
         let mut group = TestClosedGroup {
             owner,
             _commit: &commit,
             closed: Some(closed),
-            _lease: WriterLease(owner.clone(), true, false),
+            _lease: lease,
         };
         f(&mut group)
     }
@@ -382,6 +384,7 @@ impl TestClosedGroup<'_> {
 pub(crate) struct Builder {
     cache: usize,
     hyper_clock_cache: bool,
+    column_history_bridge: Option<&'static dyn history::ColumnHistoryBridge>,
 }
 pub(crate) mod backends {
     pub(crate) struct InMemoryBackend;
@@ -414,6 +417,13 @@ fn sync_service_tree(path: &Path) -> Result<()> {
 impl Builder {
     pub(crate) fn set_cache_size(&mut self, bytes: usize) -> &mut Self {
         self.cache = bytes;
+        self
+    }
+    pub(crate) fn set_column_history_bridge(
+        &mut self,
+        bridge: &'static dyn history::ColumnHistoryBridge,
+    ) -> &mut Self {
+        self.column_history_bridge = Some(bridge);
         self
     }
     pub(crate) fn use_hyper_clock_cache(&mut self) {
@@ -513,9 +523,15 @@ impl Builder {
         Ok(Database(Arc::new(Inner {
             db,
             column_object_root,
-            writing: Mutex::new(WriterState::default()),
+            writing: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::RocksWriting,
+                WriterState::default(),
+            ),
             ready: Condvar::new(),
-            commit: Mutex::new(()),
+            commit: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::RocksCommit,
+                (),
+            ),
             visibility: visibility::Visibility::default(),
             foreground_reads: AtomicUsize::new(0),
             foreground_writes: AtomicUsize::new(0),
@@ -525,8 +541,21 @@ impl Builder {
                 crate::lock_order::LockLevel::ColumnAux,
                 column_space::ColumnAux::default(),
             ),
-            column_protection: Mutex::new(ColumnProtection::default()),
-            block_indexed_cache: Mutex::new(BlockIndexedCache::default()),
+            column_protection: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::ColumnProtection,
+                ColumnProtection::default(),
+            ),
+            block_indexed_cache: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::BlockIndexedCache,
+                BlockIndexedCache::default(),
+            ),
+            column_history_bridge: {
+                let cell = std::sync::OnceLock::new();
+                if let Some(bridge) = self.column_history_bridge {
+                    let _ = cell.set(bridge);
+                }
+                cell
+            },
             #[cfg(test)]
             fail_column_gc_sync: AtomicBool::new(false),
         })))
@@ -610,7 +639,6 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
         let _visible = self.0.visibility.read()?;
-        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let protection = self
             .0
             .column_protection
@@ -658,7 +686,6 @@ impl Database {
         tx: WriteTransaction,
         action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
     ) -> Result<T> {
-        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let state = self
             .0
             .column_protection
@@ -680,7 +707,6 @@ impl Database {
         self.0.db.flush_wal(true).map_err(io::Error::other)?;
         let result = action(&tx, &state.seals)?;
         drop(state);
-        drop(_prot_order);
         tx.commit()?;
         Ok(result)
     }
@@ -688,11 +714,26 @@ impl Database {
         Builder {
             cache: 8 << 20,
             hyper_clock_cache: false,
+            column_history_bridge: None,
         }
     }
 }
 
 impl Inner {
+    pub(super) fn column_history_bridge(
+        &self,
+    ) -> Result<&'static dyn history::ColumnHistoryBridge> {
+        #[cfg(test)]
+        if self.column_history_bridge.get().is_none() {
+            let _ = self
+                .column_history_bridge
+                .set(crate::storage::column_history_bridge());
+        }
+        self.column_history_bridge
+            .get()
+            .copied()
+            .ok_or_else(|| io::Error::other("column history bridge is not initialized"))
+    }
     /// Sync the parent even when the directory exists: another creator may
     /// have installed it without completing the parent sync yet.
     fn create_column_object_root(&self) -> Result<&Path> {
@@ -817,12 +858,13 @@ impl Database {
             if remaining.is_zero() {
                 return Ok(None);
             }
-            guard = self
-                .0
-                .ready
-                .wait_timeout(guard, remaining.min(Duration::from_millis(10)))
-                .map_err(|_| io::Error::other("writer gate poisoned"))?
-                .0;
+            guard = crate::lock_order::OrderedMutex::wait_timeout(
+                &self.0.ready,
+                guard,
+                remaining.min(Duration::from_millis(10)),
+            )
+            .map_err(|_| io::Error::other("writer gate poisoned"))?
+            .0;
         }
     }
 
@@ -843,30 +885,28 @@ impl Database {
     }
 
     fn begin_write_mode(&self, shared: bool) -> Result<WriteTransaction> {
-        let mut guard = self
-            .0
-            .ready
-            .wait_while(
-                self.0
-                    .writing
-                    .lock()
-                    .map_err(|_| io::Error::other("writer gate poisoned"))?,
-                |state| {
-                    #[cfg(test)]
-                    {
-                        TEST_WRITER_ADMISSION_ENTERED.with(|slot| {
-                            if let Some(sender) = slot.borrow_mut().take() {
-                                let _ = sender.try_send(state.test_draining);
-                            }
-                        });
-                        if state.test_draining {
-                            return true;
+        let mut guard = crate::lock_order::OrderedMutex::wait_while(
+            &self.0.ready,
+            self.0
+                .writing
+                .lock()
+                .map_err(|_| io::Error::other("writer gate poisoned"))?,
+            |state| {
+                #[cfg(test)]
+                {
+                    TEST_WRITER_ADMISSION_ENTERED.with(|slot| {
+                        if let Some(sender) = slot.borrow_mut().take() {
+                            let _ = sender.try_send(state.test_draining);
                         }
+                    });
+                    if state.test_draining {
+                        return true;
                     }
-                    state.exclusive || (!shared && state.shared != 0)
-                },
-            )
-            .map_err(|_| io::Error::other("writer gate poisoned"))?;
+                }
+                state.exclusive || (!shared && state.shared != 0)
+            },
+        )
+        .map_err(|_| io::Error::other("writer gate poisoned"))?;
         if shared {
             guard.shared += 1;
         } else {
@@ -1019,7 +1059,6 @@ impl Inner {
 struct WriterLease(Arc<Inner>, bool, bool);
 impl Drop for WriterLease {
     fn drop(&mut self) {
-        let _order = crate::lock_order::enter(crate::lock_order::LockLevel::RocksWriting);
         let mut state = self.0.writing.lock().unwrap_or_else(|err| err.into_inner());
         if self.1 {
             state.shared -= 1;
@@ -1049,7 +1088,6 @@ pub(crate) struct PendingSeal {
 }
 impl Drop for PendingSeal {
     fn drop(&mut self) {
-        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut state = self
             .owner
             .column_protection
@@ -1080,7 +1118,6 @@ impl Drop for ReadTransaction {
         if self.foreground {
             self._owner.foreground_reads.fetch_sub(1, Ordering::Relaxed);
         }
-        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut state = self
             ._owner
             .column_protection
@@ -1101,6 +1138,11 @@ impl Drop for ReadTransaction {
     }
 }
 impl ReadTransaction {
+    pub(super) fn column_history_bridge(
+        &self,
+    ) -> Result<&'static dyn history::ColumnHistoryBridge> {
+        self._owner.column_history_bridge()
+    }
     pub(crate) fn with_sql_writes(mut self, writes: Arc<sql_writes::SqlWrites>) -> Self {
         self.sql_writes = Some(writes);
         self
@@ -1109,7 +1151,6 @@ impl ReadTransaction {
         self.sql_writes.as_ref()
     }
     pub(crate) fn pending_column_seal(&self, id: u64) -> PendingSeal {
-        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut state = self
             ._owner
             .column_protection
@@ -1154,7 +1195,6 @@ impl ReadTransaction {
         } else {
             owner.visibility.read()?
         };
-        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut protection = owner
             .column_protection
             .lock()
@@ -1171,7 +1211,6 @@ impl ReadTransaction {
             .unwrap_or(0);
         *protection.snapshots.entry(watermark).or_default() += 1;
         drop(protection);
-        drop(_prot_order);
         drop(_visible);
         // SAFETY: the private snapshot is dropped before _owner and the Arc
         // allocation does not move when the transaction moves between sessions.
@@ -2782,10 +2821,14 @@ impl WriteTransaction {
         *self.workspace_charge.borrow_mut() = Some(charge);
     }
 
+    pub(super) fn column_history_bridge(
+        &self,
+    ) -> Result<&'static dyn history::ColumnHistoryBridge> {
+        self.lease.0.column_history_bridge()
+    }
     // Hold the same gate for publication preparation and the durable commit.
     pub(crate) fn with_commit_lock<T>(self, f: impl FnOnce(Self) -> T) -> Result<T> {
         let owner = self.lease.0.clone();
-        let _commit_order = crate::lock_order::enter(crate::lock_order::LockLevel::RocksCommit);
         let _commit = owner
             .commit
             .lock()

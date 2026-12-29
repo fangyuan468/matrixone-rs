@@ -13,17 +13,19 @@ use std::ops::ControlFlow;
 struct CteSource {
     query: Query,
     alias: TableAlias,
+    #[cfg(test)]
     id: Option<CteId>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CteId {
     pub(crate) scope: usize,
     pub(crate) ordinal: usize,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
 pub(crate) struct CteReference {
     pub(crate) factor: usize,
     pub(crate) id: CteId,
@@ -32,19 +34,22 @@ pub(crate) struct CteReference {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
 pub(crate) struct CteDeclaration {
+    #[cfg(test)]
     pub(crate) id: CteId,
+    #[cfg(test)]
     pub(crate) query: Query,
     pub(crate) input: Query,
     pub(crate) alias: TableAlias,
+    #[cfg(test)]
     pub(crate) references: Vec<CteReference>,
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
 pub(crate) struct ReadSelectCtes {
+    #[cfg(test)]
     pub(crate) root: Query,
+    #[cfg(test)]
     pub(crate) references: Vec<CteReference>,
     pub(crate) declarations: Vec<CteDeclaration>,
     pub(super) expanded: Option<Query>,
@@ -96,9 +101,13 @@ struct ExpandCtes<'a> {
     query_depth: usize,
     inlined_depth: Option<usize>,
     inline_next_query: bool,
+    #[cfg(test)]
     factor: usize,
+    #[cfg(test)]
     references: Vec<CteReference>,
+    #[cfg(test)]
     query_positions: Vec<(Option<(u64, u64)>, usize)>,
+    #[cfg(test)]
     record_positions: bool,
 }
 
@@ -109,9 +118,13 @@ impl ExpandCtes<'_> {
             query_depth: 0,
             inlined_depth: None,
             inline_next_query: false,
+            #[cfg(test)]
             factor: 0,
+            #[cfg(test)]
             references: Vec::new(),
+            #[cfg(test)]
             query_positions: Vec::new(),
+            #[cfg(test)]
             record_positions: sources.values().any(|source| source.id.is_some()),
         }
     }
@@ -121,6 +134,7 @@ impl VisitorMut for ExpandCtes<'_> {
     type Break = Error;
 
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Error> {
+        #[cfg(test)]
         if self.record_positions {
             let position = match query.body.as_ref() {
                 SetExpr::Select(select)
@@ -138,6 +152,8 @@ impl VisitorMut for ExpandCtes<'_> {
             };
             self.query_positions.push((position, 0));
         }
+        #[cfg(not(test))]
+        let _ = query;
         self.query_depth += 1;
         if self.inline_next_query {
             self.inlined_depth = Some(self.query_depth);
@@ -151,6 +167,7 @@ impl VisitorMut for ExpandCtes<'_> {
             self.inlined_depth = None;
         }
         self.query_depth -= 1;
+        #[cfg(test)]
         if self.record_positions {
             self.query_positions.pop();
         }
@@ -161,8 +178,13 @@ impl VisitorMut for ExpandCtes<'_> {
         if self.inlined_depth.is_some() {
             return ControlFlow::Continue(());
         }
-        let factor_index = self.factor;
-        self.factor += 1;
+        #[cfg(test)]
+        let factor_index = {
+            let idx = self.factor;
+            self.factor += 1;
+            idx
+        };
+        #[cfg(test)]
         let (select_position, source_index) =
             if let Some((position, index)) = self.query_positions.last_mut() {
                 let result = (*position, *index);
@@ -205,6 +227,7 @@ impl VisitorMut for ExpandCtes<'_> {
                 "CTE relation options are not implemented",
             ));
         }
+        #[cfg(test)]
         if let Some(id) = source.id {
             self.references.push(CteReference {
                 factor: factor_index,
@@ -501,13 +524,19 @@ pub(super) fn lower_nonrecursive_with_capture(
         if let Some(checks) = &mut checks {
             checks.push((query.clone(), cte.alias.clone()));
         }
+        #[cfg(test)]
         let id = CteId { scope: 0, ordinal };
+        #[cfg(not(test))]
+        let _ = ordinal;
         if capture {
             declarations.push(CteDeclaration {
+                #[cfg(test)]
                 id,
+                #[cfg(test)]
                 query: cte.query.as_ref().clone(),
                 input: query.clone(),
                 alias: cte.alias.clone(),
+                #[cfg(test)]
                 references: expand.references,
             });
         }
@@ -516,6 +545,7 @@ pub(super) fn lower_nonrecursive_with_capture(
             CteSource {
                 query,
                 alias: cte.alias.clone(),
+                #[cfg(test)]
                 id: capture.then_some(id),
             },
         );
@@ -538,8 +568,12 @@ pub(super) fn lower_nonrecursive_with_capture(
             return Err(error);
         }
         if let (Some(output), Some(root)) = (captured.as_mut(), original_root) {
+            #[cfg(not(test))]
+            let _ = root;
             **output = Some(ReadSelectCtes {
+                #[cfg(test)]
                 root,
+                #[cfg(test)]
                 references: expand.references,
                 declarations,
                 expanded: Some(query.as_ref().clone()),
@@ -686,10 +720,15 @@ pub(super) fn bind_captured_ctes(
     if with.cte_tables.len() != ctes.declarations.len() {
         return None;
     }
-    ctes.root = *root;
-    for (declaration, original) in ctes.declarations.iter_mut().zip(with.cte_tables) {
-        declaration.query = *original.query;
+    #[cfg(test)]
+    {
+        ctes.root = *root;
+        for (declaration, original) in ctes.declarations.iter_mut().zip(with.cte_tables) {
+            declaration.query = *original.query;
+        }
     }
+    #[cfg(not(test))]
+    let _ = (root, with);
     if let Some(checks) = marked_checks {
         if checks.len() != ctes.declarations.len() {
             return None;

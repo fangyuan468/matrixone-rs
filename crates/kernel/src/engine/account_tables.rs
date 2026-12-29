@@ -1,16 +1,57 @@
 //! Shared internal account catalog table definitions and read-only helpers.
 //! Kept free of sibling engine dependencies so roles, password policy, and
 //! accounts form an acyclic dependency graph.
-use super::{FORMAT, Result, TENANTS, WriteTransaction, storage};
+use super::{Error, FORMAT, Result, TENANTS, WriteTransaction, storage};
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 pub(super) const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
 pub(super) const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
+pub(super) const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
 pub(super) const MAX_COMMENT_CHARS: usize = 256;
 // The original administrator and framing budget plus worst-case JSON
 // escaping of the comment (six bytes per control character).
 pub(super) const MAX_ACCOUNT_RECORD: usize = 2048 + 6 * MAX_COMMENT_CHARS;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct User {
+    pub(super) id: u64,
+    pub(super) role: String,
+    pub(super) role_id: u64,
+    pub(super) verifier: [u8; 20],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) host: Option<String>,
+}
+
+pub(super) fn denied() -> Error {
+    Error::new(
+        20101,
+        "HY000",
+        "internal error: do not have privilege to execute the statement",
+    )
+}
+
+#[cfg(test)]
+fn role_checkpoint(stage: &str) {
+    use std::io::Write;
+    if std::env::var("MORS_TEST_ROLE_CRASH").as_deref() == Ok(stage) {
+        println!("role-checkpoint:{stage}");
+        std::io::stdout().flush().unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn lifecycle_checkpoint(stage: &str) -> Result<()> {
+    if std::env::var("MORS_TEST_ROLE_FAIL").as_deref() == Ok(stage) {
+        return Err(storage(format!("injected role lifecycle failure: {stage}")));
+    }
+    role_checkpoint(stage);
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

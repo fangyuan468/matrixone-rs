@@ -475,7 +475,9 @@ pub(crate) const STORAGE_FORMAT_VERSION: u64 = 91;
 
 #[cfg(test)]
 pub(crate) fn open_test_database(path: &std::path::Path) -> crate::kv::Database {
-    crate::kv::Database::builder()
+    let mut builder = crate::kv::Database::builder();
+    builder.set_column_history_bridge(column_history_bridge());
+    builder
         .open(path.join(DATABASE_FILE))
         .expect("open the existing test database with the active storage backend")
 }
@@ -3805,9 +3807,9 @@ impl crate::rocks::history::ColumnHistoryBridge for StorageColumnHistoryBridge {
     }
 }
 
-pub(crate) fn install_column_history_bridge() {
+pub(crate) fn column_history_bridge() -> &'static dyn crate::rocks::history::ColumnHistoryBridge {
     static BRIDGE: StorageColumnHistoryBridge = StorageColumnHistoryBridge;
-    crate::rocks::history::install_column_history_bridge(&BRIDGE);
+    &BRIDGE
 }
 
 /// Rewrite one history-protected column table to the restored logical rows.

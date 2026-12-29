@@ -834,6 +834,65 @@ impl ParallelPredicate {
     }
 }
 
+/// Verify that a query block preserves physical row identities for locking reads.
+pub(crate) fn check_row_preserving_query(query: &Query, root_locks: bool) -> Result<()> {
+    struct RowPreserving<'a> {
+        root: &'a Query,
+        root_locks: bool,
+    }
+    impl sqlparser::ast::Visitor for RowPreserving<'_> {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, query: &Query) -> std::ops::ControlFlow<()> {
+            if !matches!(query.body.as_ref(), SetExpr::Select(select)
+                if select.distinct.is_none())
+                || (!query.locks.is_empty() && !(self.root_locks && std::ptr::eq(query, self.root)))
+                || query.with.is_some()
+                || query.fetch.is_some()
+                || !query.limit_by.is_empty()
+                || crate::aggregate::core::needed(query)
+                || crate::series::uses(query)
+            {
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+            let safe_name = |name: &sqlparser::ast::Ident| {
+                let name = name.value.to_ascii_lowercase();
+                !name.starts_with('@') && !name.starts_with("__mors_")
+            };
+            match expr {
+                Expr::Identifier(name) if safe_name(name) => (),
+                Expr::CompoundIdentifier(names) if names.iter().all(safe_name) => (),
+                Expr::Value(_)
+                | Expr::Nested(_)
+                | Expr::UnaryOp { .. }
+                | Expr::BinaryOp { .. }
+                | Expr::IsNull(_)
+                | Expr::IsNotNull(_)
+                | Expr::Between { .. }
+                | Expr::InList { .. } => (),
+                _ => return std::ops::ControlFlow::Break(()),
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+    if sqlparser::ast::Visit::visit(
+        query,
+        &mut RowPreserving {
+            root: query,
+            root_locks,
+        },
+    )
+    .is_break()
+    {
+        return Err(crate::row_identity::unsupported());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 impl crate::storage::ParallelScanPredicate for ParallelPredicate {
     fn columns(&self) -> &[bool] {

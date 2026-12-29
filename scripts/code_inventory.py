@@ -699,11 +699,18 @@ FORBIDDEN_SUBMODULE_EDGES = (
     ("execute", "expression", "subquery"),
     ("execute", "physical", "compile"),
     ("execute", "physical", "route"),
+    ("execute/compile", "logical", "join"),
+    ("execute/compile", "logical", "select"),
     ("engine", "session_prepare", "session_vars"),
     ("engine", "password_policy", "accounts"),
     ("engine", "roles", "accounts"),
     ("engine", "account_tables", "accounts"),
     ("engine", "account_tables", "roles"),
+    ("engine", "publication", "accounts"),
+    ("engine", "protected_databases", "roles"),
+    ("engine", "password_history", "roles"),
+    ("engine", "login_control", "roles"),
+    ("engine", "subquery", "select_lock"),
 )
 
 # Submodule directories that must remain strictly acyclic across sibling files.

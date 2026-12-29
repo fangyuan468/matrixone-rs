@@ -591,7 +591,7 @@ impl<'a> DistinctCounts<'a> {
             // under a small parent budget. Replay runs after the input stops.
             limit: if depth == 0 {
                 crate::types::MAX_RESULT
-                    .min(agg_spill_threshold())
+                    .min(agg_spill_threshold(budget))
                     .min(budget.available() / 2)
             } else {
                 crate::types::MAX_RESULT
@@ -917,7 +917,7 @@ impl<'a> AggTable<'a> {
         let reserve_need = bucket_grow + entry_grow + row_bytes;
         if self.spill_new_groups
             || (can_spill
-                && (self.approx_bytes >= agg_spill_threshold()
+                && (self.approx_bytes >= agg_spill_threshold(self.budget)
                     || self.budget.available().saturating_sub(reserve_need) < AGG_HEADROOM_BYTES))
         {
             return Ok(Err(inputs));

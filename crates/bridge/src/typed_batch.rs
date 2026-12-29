@@ -37,14 +37,38 @@ fn frame_header(typ: u8, seq: u64, len: usize) -> Vec<u8> {
     out.extend_from_slice(&seq.to_le_bytes());
     out
 }
-fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Error> {
+#[derive(Clone, Copy, Debug)]
+struct WireColumn {
+    kind: u8,
+    width: usize,
+    scale: usize,
+    dim: usize,
+}
+
+impl WireColumn {
+    const fn new(kind: u8, width: usize, scale: usize, dim: usize) -> Self {
+        Self {
+            kind,
+            width,
+            scale,
+            dim,
+        }
+    }
+}
+
+fn wire_column(c: &Column) -> std::result::Result<WireColumn, Error> {
     if !c.has_metadata()
         && c.kind == "vector"
         && c.length.is_none()
         && c.scale.is_none()
         && let Some(dim @ 1..=4096) = c.dimension
     {
-        return Ok((if c.is_vector64() { 13 } else { 12 }, 0, 0, dim));
+        return Ok(WireColumn::new(
+            if c.is_vector64() { 13 } else { 12 },
+            0,
+            0,
+            dim,
+        ));
     }
     if c.has_metadata() || c.dimension.is_some() {
         return Err(Error::unsupported(format!(
@@ -53,24 +77,26 @@ fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Err
         )));
     }
     match (c.kind.as_str(), c.length, c.scale) {
-        ("decimal", Some(w @ 1..=76), Some(s)) if s <= w => return Ok((4, w, s, 0)),
-        ("date", None, None) => return Ok((5, 0, 0, 0)),
-        ("datetime", None, Some(s @ 0..=6)) => return Ok((6, 0, s, 0)),
-        ("timestamp", None, Some(s @ 0..=6)) => return Ok((7, 0, s, 0)),
-        ("time", None, Some(s @ 0..=6)) => return Ok((8, 0, s, 0)),
-        ("binary", None, None) => return Ok((11, 0, 0, 0)),
-        ("binary", Some(w @ 0..=65535), None) => return Ok((11, w, 1, 0)),
+        ("decimal", Some(w @ 1..=76), Some(s)) if s <= w => {
+            return Ok(WireColumn::new(4, w, s, 0));
+        }
+        ("date", None, None) => return Ok(WireColumn::new(5, 0, 0, 0)),
+        ("datetime", None, Some(s @ 0..=6)) => return Ok(WireColumn::new(6, 0, s, 0)),
+        ("timestamp", None, Some(s @ 0..=6)) => return Ok(WireColumn::new(7, 0, s, 0)),
+        ("time", None, Some(s @ 0..=6)) => return Ok(WireColumn::new(8, 0, s, 0)),
+        ("binary", None, None) => return Ok(WireColumn::new(11, 0, 0, 0)),
+        ("binary", Some(w @ 0..=65535), None) => return Ok(WireColumn::new(11, w, 1, 0)),
         ("blob", length, None) if length.unwrap_or_default() <= (u32::MAX / 3) as usize => {
             let flags = 2 + usize::from(length.is_some());
-            return Ok((11, length.unwrap_or_default(), flags, 0));
+            return Ok(WireColumn::new(11, length.unwrap_or_default(), flags, 0));
         }
         ("varchar" | "text", length, None) if length.unwrap_or_default() <= u32::MAX as usize => {
             let flags = usize::from(length.is_some()) + 2 * usize::from(c.kind == "text");
-            return Ok((9, length.unwrap_or_default(), flags, 0));
+            return Ok(WireColumn::new(9, length.unwrap_or_default(), flags, 0));
         }
         ("char", length, None) if length.unwrap_or_default() <= 255 => {
             let flags = 4 + usize::from(length.is_some());
-            return Ok((9, length.unwrap_or_default(), flags, 0));
+            return Ok(WireColumn::new(9, length.unwrap_or_default(), flags, 0));
         }
         (_, None, None) => {}
         _ => {
@@ -81,20 +107,20 @@ fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Err
         }
     }
     Ok(match c.kind.as_str() {
-        "int" => (1, 0, 0, 0),
-        "int8" => (1, 8, 0, 0),
-        "int16" => (1, 16, 0, 0),
-        "int24" => (1, 24, 0, 0),
-        "int32" => (1, 32, 0, 0),
-        "int64" => (1, 64, 0, 0),
-        "boolean" => (1, 1, 0, 0),
-        "uint8" => (2, 8, 0, 0),
-        "uint16" => (2, 16, 0, 0),
-        "uint32" => (2, 32, 0, 0),
-        "uint64" => (2, 64, 0, 0),
-        "float32" => (3, 32, 0, 0),
-        "float" => (3, 64, 0, 0),
-        "json" => (10, 0, 0, 0),
+        "int" => WireColumn::new(1, 0, 0, 0),
+        "int8" => WireColumn::new(1, 8, 0, 0),
+        "int16" => WireColumn::new(1, 16, 0, 0),
+        "int24" => WireColumn::new(1, 24, 0, 0),
+        "int32" => WireColumn::new(1, 32, 0, 0),
+        "int64" => WireColumn::new(1, 64, 0, 0),
+        "boolean" => WireColumn::new(1, 1, 0, 0),
+        "uint8" => WireColumn::new(2, 8, 0, 0),
+        "uint16" => WireColumn::new(2, 16, 0, 0),
+        "uint32" => WireColumn::new(2, 32, 0, 0),
+        "uint64" => WireColumn::new(2, 64, 0, 0),
+        "float32" => WireColumn::new(3, 32, 0, 0),
+        "float" => WireColumn::new(3, 64, 0, 0),
+        "json" => WireColumn::new(10, 0, 0, 0),
         _ => return Err(Error::unsupported(format!("typed kind {}", c.kind))),
     })
 }
@@ -232,15 +258,15 @@ fn encode_schema_columns(columns: &[Column]) -> std::result::Result<Vec<u8>, Err
     let mut p = Vec::new();
     p.extend_from_slice(&(columns.len() as u32).to_le_bytes());
     for (i, c) in columns.iter().enumerate() {
-        let (kind, width, scale, dim) = wire_column(c)?;
+        let wc = wire_column(c)?;
         if c.name.len() > u16::MAX as usize {
             return Err(Error::new(1037, "HY001", "typed schema too large"));
         }
         p.extend_from_slice(&(i as u16).to_le_bytes());
-        p.push(kind);
-        p.extend_from_slice(&(width as u32).to_le_bytes());
-        p.push(scale as u8);
-        p.extend_from_slice(&(dim as u32).to_le_bytes());
+        p.push(wc.kind);
+        p.extend_from_slice(&(wc.width as u32).to_le_bytes());
+        p.push(wc.scale as u8);
+        p.extend_from_slice(&(wc.dim as u32).to_le_bytes());
         p.extend_from_slice(&(c.name.len() as u16).to_le_bytes());
         p.extend_from_slice(c.name.as_bytes());
     }
@@ -255,11 +281,11 @@ pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
         return Err(Error::unsupported("typed row column mismatch"));
     }
     for (i, c) in reply.columns.iter().enumerate() {
-        let (kind, _, _, dim) = wire_column(c)?;
+        let wc = wire_column(c)?;
         for row in &reply.rows {
             let cell = &row[i];
             if !matches!(cell, Cell::Null) {
-                cell_payload(c, kind, dim, cell.into())?;
+                cell_payload(c, wc.kind, wc.dim, cell.into())?;
             }
         }
     }
@@ -298,7 +324,7 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
         .iter()
         .map(wire_column)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let vars = kinds.iter().filter(|k| variable(k.0)).count();
+    let vars = kinds.iter().filter(|k| variable(k.kind)).count();
     let mut sizes = vec![0usize; cols];
     let mut total = 0;
     let too_large = || Error::new(1037, "HY001", "typed result cannot fit in one batch");
@@ -322,11 +348,11 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
             if matches!(cell, Cell::Null) {
                 continue;
             }
-            let (kind, _, _, dim) = kinds[j];
+            let wc = kinds[j];
             if preflight && let Cell::Int(v) = cell {
                 check_integer(&reply.columns[j], *v)?;
             }
-            let bytes = cell_payload(&reply.columns[j], kind, dim, cell.into())?.len();
+            let bytes = cell_payload(&reply.columns[j], wc.kind, wc.dim, cell.into())?.len();
             sizes[j] = if preflight { bytes } else { sizes[j] + bytes };
             total += bytes;
             if sizes[j] > COLUMN_LIMIT {
@@ -379,7 +405,8 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
     p.extend_from_slice(&(cols as u32).to_le_bytes());
     for col in 0..cols {
         let column = &reply.columns[col];
-        let (kind, _, _, dim) = wire_column(column)?;
+        let wc = wire_column(column)?;
+        let (kind, dim) = (wc.kind, wc.dim);
         p.push(kind);
         p.extend_from_slice(&(dim as u32).to_le_bytes());
         let mut bitmap = vec![0u8; rows.div_ceil(8)];

@@ -15,7 +15,7 @@ static LAST_PHYSICAL: AtomicI64 = AtomicI64::new(0);
 pub(super) struct ReadPoints {
     instance: u32,
     clock_phase: i64,
-    state: Mutex<State>,
+    state: crate::lock_order::OrderedMutex<State>,
 }
 
 #[derive(Default)]
@@ -43,7 +43,10 @@ impl ReadPoints {
         Ok(Self {
             instance: u32::from_ne_bytes(instance),
             clock_phase: i64::from(u32::from_ne_bytes(phase)) % NANOS_PER_MILLI,
-            state: Mutex::default(),
+            state: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::ReadPoints,
+                State::default(),
+            ),
         })
     }
 
@@ -76,66 +79,91 @@ impl ReadPoints {
     }
 
     pub(super) fn publish(&self, mut point: Point) -> Result<()> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if point.expired(now) {
-            return Err(Error::new(
-                20301,
-                "HY000",
-                "historical read point expired during capture",
-            ));
-        }
-        state.reap(now);
-        if state.window.is_some_and(|window| now >= window) {
-            return Err(Error::resource(
-                "historical read points are draining for column reclamation",
-            ));
-        }
-        if state.points.len() >= CAPACITY {
-            let evict = state
-                .points
-                .iter()
-                .enumerate()
-                .filter(|(_, point)| Arc::strong_count(&point.snapshot) == 1)
-                .min_by_key(|(_, point)| point.expires)
-                .map(|(index, _)| index)
-                .ok_or_else(|| Error::resource("all historical read points are in use"))?;
-            state.points.remove(evict);
-        }
-        // GC needs an interval without retained views. Expiring each point
-        // independently could pin the whole store indefinitely under a steady
-        // stream of captures, even with a small capacity.
-        point.expires = point
-            .expires
-            .min(*state.window.get_or_insert(point.expires));
-        state.points.push_back(point);
-        Ok(())
+        let mut dropped = Vec::new();
+        let result = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if point.expired(now) {
+                return Err(Error::new(
+                    20301,
+                    "HY000",
+                    "historical read point expired during capture",
+                ));
+            }
+            state.reap_into(now, &mut dropped);
+            if state.window.is_some_and(|window| now >= window) {
+                Err(Error::resource(
+                    "historical read points are draining for column reclamation",
+                ))
+            } else {
+                if state.points.len() >= CAPACITY {
+                    let Some(evict) = state
+                        .points
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, point)| Arc::strong_count(&point.snapshot) == 1)
+                        .min_by_key(|(_, point)| point.expires)
+                        .map(|(index, _)| index)
+                    else {
+                        drop(state);
+                        drop(dropped);
+                        return Err(Error::resource("all historical read points are in use"));
+                    };
+                    if let Some(evicted) = state.points.remove(evict) {
+                        dropped.push(evicted);
+                    }
+                }
+                // GC needs an interval without retained views. Expiring each point
+                // independently could pin the whole store indefinitely under a steady
+                // stream of captures, even with a small capacity.
+                point.expires = point
+                    .expires
+                    .min(*state.window.get_or_insert(point.expires));
+                state.points.push_back(point);
+                Ok(())
+            }
+        };
+        drop(dropped);
+        result
     }
 
     pub(super) fn acquire(&self, id: &str) -> Result<Arc<ReadTransaction>> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        state.reap(now);
-        state
-            .points
-            .iter()
-            .find(|point| point.id == id && !point.expired(now))
-            .map(|point| point.snapshot.clone())
-            .ok_or_else(|| Error::new(20301, "HY000", "unknown or expired historical read point"))
+        let mut dropped = Vec::new();
+        let found = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            state.reap_into(now, &mut dropped);
+            state
+                .points
+                .iter()
+                .find(|point| point.id == id && !point.expired(now))
+                .map(|point| point.snapshot.clone())
+        };
+        drop(dropped);
+        found.ok_or_else(|| Error::new(20301, "HY000", "unknown or expired historical read point"))
     }
 
     pub(super) fn reap(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.reap(Instant::now());
+        let mut dropped = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.reap_into(Instant::now(), &mut dropped);
+        }
+        drop(dropped);
     }
 
     pub(super) fn drained_window(&self) -> Option<Instant> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        state.reap(now);
-        state
-            .window
-            .filter(|window| now >= *window && state.points.is_empty())
+        let mut dropped = Vec::new();
+        let window = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            state.reap_into(now, &mut dropped);
+            state
+                .window
+                .filter(|window| now >= *window && state.points.is_empty())
+        };
+        drop(dropped);
+        window
     }
 
     pub(super) fn complete_gc_window(&self, window: Instant) {
@@ -147,10 +175,20 @@ impl ReadPoints {
 }
 
 impl State {
-    fn reap(&mut self, now: Instant) {
+    fn reap_into(&mut self, now: Instant, dropped: &mut Vec<Point>) {
         // Expired borrowers still count towards capacity until they finish.
-        self.points
-            .retain(|point| !point.expired(now) || Arc::strong_count(&point.snapshot) > 1);
+        // Drop evicted ReadTransactions outside the lock so ReadTransaction::drop
+        // never acquires ColumnProtection while holding ReadPoints.
+        let mut idx = 0;
+        while idx < self.points.len() {
+            let keep =
+                !self.points[idx].expired(now) || Arc::strong_count(&self.points[idx].snapshot) > 1;
+            if keep {
+                idx += 1;
+            } else if let Some(point) = self.points.remove(idx) {
+                dropped.push(point);
+            }
+        }
     }
 }
 

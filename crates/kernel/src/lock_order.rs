@@ -2,24 +2,30 @@
 //! inversions during tests without adding release-mode overhead.
 //!
 //! Canonical acquisition order (strictly ascending when nested on one thread):
-//!   RocksCommit(1) -> WriteGate(2) -> RocksWriting(3) -> VisibilityGate(4)
-//!   -> VisibilityReaderGate(5) -> ColumnProtection(6) -> ColumnAux(7)
-//!   -> RowLocks(8)
+//!   RocksCommit(1) -> WriteGate(2) -> VisibilityGate(3) -> VisibilityReaderGate(4)
+//!   -> ColumnProtection(5) -> ColumnAux(6) -> RowLocks(7) -> RocksWriting(8)
+//!   -> BlockIndexedCache(9) -> RowLockCharges(10) -> ReadPoints(11)
 
 use std::ops::{Deref, DerefMut};
-use std::sync::{Condvar, LockResult, Mutex, MutexGuard, PoisonError, WaitTimeoutResult};
+use std::sync::{
+    Condvar, LockResult, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    TryLockError, TryLockResult, WaitTimeoutResult,
+};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LockLevel {
     RocksCommit = 1,
     WriteGate = 2,
-    RocksWriting = 3,
-    VisibilityGate = 4,
-    VisibilityReaderGate = 5,
-    ColumnProtection = 6,
-    ColumnAux = 7,
-    RowLocks = 8,
+    VisibilityGate = 3,
+    VisibilityReaderGate = 4,
+    ColumnProtection = 5,
+    ColumnAux = 6,
+    RowLocks = 7,
+    RocksWriting = 8,
+    BlockIndexedCache = 9,
+    RowLockCharges = 10,
+    ReadPoints = 11,
 }
 
 #[cfg(debug_assertions)]
@@ -115,6 +121,27 @@ impl<T> OrderedMutex<T> {
         }
     }
 
+    /// Non-blocking try_lock never waits, so it cannot participate in a lock-order
+    /// deadlock; if acquired, it still pushes the level onto the thread-local stack
+    /// so subsequent nested acquisitions are validated.
+    pub(crate) fn try_lock(&self) -> TryLockResult<OrderedMutexGuard<'_, T>> {
+        match self.inner.try_lock() {
+            Ok(guard) => Ok(OrderedMutexGuard {
+                guard,
+                _order: enter(self.level),
+                level: self.level,
+            }),
+            Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
+            Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(PoisonError::new(
+                OrderedMutexGuard {
+                    guard: poisoned.into_inner(),
+                    _order: enter(self.level),
+                    level: self.level,
+                },
+            ))),
+        }
+    }
+
     /// Temporarily pop the lock-order frame while sleeping in `Condvar::wait_timeout`
     /// and re-enter it before returning the reacquired guard.
     pub(crate) fn wait_timeout<'a>(
@@ -152,6 +179,168 @@ impl<T> OrderedMutex<T> {
             }
         }
     }
+
+    pub(crate) fn wait_while<'a, F>(
+        condvar: &Condvar,
+        guard: OrderedMutexGuard<'a, T>,
+        condition: F,
+    ) -> LockResult<OrderedMutexGuard<'a, T>>
+    where
+        F: FnMut(&mut T) -> bool,
+    {
+        let OrderedMutexGuard {
+            guard: raw,
+            _order,
+            level,
+        } = guard;
+        drop(_order);
+        let result = condvar.wait_while(raw, condition);
+        let order = enter(level);
+        match result {
+            Ok(next) => Ok(OrderedMutexGuard {
+                guard: next,
+                _order: order,
+                level,
+            }),
+            Err(poisoned) => Err(PoisonError::new(OrderedMutexGuard {
+                guard: poisoned.into_inner(),
+                _order: order,
+                level,
+            })),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_timeout_while<'a, F>(
+        condvar: &Condvar,
+        guard: OrderedMutexGuard<'a, T>,
+        dur: Duration,
+        condition: F,
+    ) -> LockResult<(OrderedMutexGuard<'a, T>, WaitTimeoutResult)>
+    where
+        F: FnMut(&mut T) -> bool,
+    {
+        let OrderedMutexGuard {
+            guard: raw,
+            _order,
+            level,
+        } = guard;
+        drop(_order);
+        let result = condvar.wait_timeout_while(raw, dur, condition);
+        let order = enter(level);
+        match result {
+            Ok((next, timeout)) => Ok((
+                OrderedMutexGuard {
+                    guard: next,
+                    _order: order,
+                    level,
+                },
+                timeout,
+            )),
+            Err(poisoned) => {
+                let (next, timeout) = poisoned.into_inner();
+                Err(PoisonError::new((
+                    OrderedMutexGuard {
+                        guard: next,
+                        _order: order,
+                        level,
+                    },
+                    timeout,
+                )))
+            }
+        }
+    }
+}
+
+/// An `RwLock<T>` paired with a compile-time `LockLevel` so every blocking read
+/// and write acquisition is checked against the canonical lock hierarchy.
+pub(crate) struct OrderedRwLock<T> {
+    level: LockLevel,
+    inner: RwLock<T>,
+}
+
+pub(crate) struct OrderedRwLockReadGuard<'a, T> {
+    // Release the underlying lock before popping the lock-order frame.
+    guard: RwLockReadGuard<'a, T>,
+    _order: Option<LockOrderGuard>,
+}
+
+pub(crate) struct OrderedRwLockWriteGuard<'a, T> {
+    guard: RwLockWriteGuard<'a, T>,
+    _order: LockOrderGuard,
+}
+
+impl<T> OrderedRwLock<T> {
+    pub(crate) const fn new(level: LockLevel, value: T) -> Self {
+        Self {
+            level,
+            inner: RwLock::new(value),
+        }
+    }
+
+    pub(crate) fn read(&self) -> LockResult<OrderedRwLockReadGuard<'_, T>> {
+        let order = enter(self.level);
+        match self.inner.read() {
+            Ok(guard) => Ok(OrderedRwLockReadGuard {
+                guard,
+                _order: Some(order),
+            }),
+            Err(poisoned) => Err(PoisonError::new(OrderedRwLockReadGuard {
+                guard: poisoned.into_inner(),
+                _order: Some(order),
+            })),
+        }
+    }
+
+    pub(crate) fn try_read(&self) -> TryLockResult<OrderedRwLockReadGuard<'_, T>> {
+        match self.inner.try_read() {
+            Ok(guard) => Ok(OrderedRwLockReadGuard {
+                guard,
+                _order: None,
+            }),
+            Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
+            Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(PoisonError::new(
+                OrderedRwLockReadGuard {
+                    guard: poisoned.into_inner(),
+                    _order: None,
+                },
+            ))),
+        }
+    }
+
+    pub(crate) fn write(&self) -> LockResult<OrderedRwLockWriteGuard<'_, T>> {
+        let order = enter(self.level);
+        match self.inner.write() {
+            Ok(guard) => Ok(OrderedRwLockWriteGuard {
+                guard,
+                _order: order,
+            }),
+            Err(poisoned) => Err(PoisonError::new(OrderedRwLockWriteGuard {
+                guard: poisoned.into_inner(),
+                _order: order,
+            })),
+        }
+    }
+}
+
+impl<T> Deref for OrderedRwLockReadGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> Deref for OrderedRwLockWriteGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> DerefMut for OrderedRwLockWriteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
 }
 
 impl<T> Deref for OrderedMutexGuard<'_, T> {
@@ -175,12 +364,15 @@ mod tests {
     fn ascending_lock_order_is_permitted() {
         let _g1 = enter(LockLevel::RocksCommit);
         let _g2 = enter(LockLevel::WriteGate);
-        let _g3 = enter(LockLevel::RocksWriting);
-        let _g4 = enter(LockLevel::VisibilityGate);
-        let _g5 = enter(LockLevel::VisibilityReaderGate);
-        let _g6 = enter(LockLevel::ColumnProtection);
-        let _g7 = enter(LockLevel::ColumnAux);
-        let _g8 = enter(LockLevel::RowLocks);
+        let _g3 = enter(LockLevel::VisibilityGate);
+        let _g4 = enter(LockLevel::VisibilityReaderGate);
+        let _g5 = enter(LockLevel::ColumnProtection);
+        let _g6 = enter(LockLevel::ColumnAux);
+        let _g7 = enter(LockLevel::RowLocks);
+        let _g8 = enter(LockLevel::RocksWriting);
+        let _g9 = enter(LockLevel::BlockIndexedCache);
+        let _g10 = enter(LockLevel::RowLockCharges);
+        let _g11 = enter(LockLevel::ReadPoints);
     }
 
     #[test]

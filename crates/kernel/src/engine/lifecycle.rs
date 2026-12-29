@@ -87,12 +87,13 @@ impl Engine {
         require_empty: bool,
         service: bool,
     ) -> Result<Arc<Self>> {
-        crate::storage::install_column_history_bridge();
         let execution = crate::execute::route::Route::new();
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
         let mut builder = Database::builder();
-        builder.set_cache_size(rocksdb_cache_bytes);
+        builder
+            .set_cache_size(rocksdb_cache_bytes)
+            .set_column_history_bridge(crate::storage::column_history_bridge());
         let store = path.join(crate::storage::DATABASE_FILE);
         let stored_version = if store.try_exists().map_err(storage)? {
             let db = builder.open(&store).map_err(storage)?;

@@ -231,10 +231,6 @@ impl Plan {
         let projection = BoundExpr::Multiply {
             left: bound_slot(left_index, &left_kind)?,
             right: bound_slot(right_index, &right_kind)?,
-            left_expr: Box::new(left.clone()),
-            right_expr: Box::new(right.clone()),
-            left_kind,
-            right_kind,
             plan: arithmetic,
         };
         let predicate = ParallelPredicate::new(filter, schema, context)?;

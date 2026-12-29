@@ -796,7 +796,7 @@ impl Subqueries for Execution<'_, '_> {
             crate::sql::compile_stored(&definition.sql, true)?;
         }
         if context.lock_trace.is_some() {
-            select_lock::check_query(&query, false)?;
+            crate::query::check_row_preserving_query(&query, false)?;
         }
         if crate::bind::has_subquery(&query) || crate::sql::has_derived(&query) {
             crate::views::validate_dependencies(

@@ -1772,7 +1772,7 @@ impl NestedLoopJoinOp {
         use super::spill::{self, HashPartitions, read_record};
         use crate::batch::DataBatch;
 
-        let threshold = join_spill_threshold();
+        let threshold = join_spill_threshold(exec.budget);
         let build_exec = exec.without_limit_stop();
         let mut build_chunks: Vec<DataChunk> = Vec::new();
         let mut build_bytes = 0usize;

@@ -482,11 +482,15 @@ impl SpoolNode {
         }
     }
 
+    pub(in crate::execute) fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
     fn materialize(&self, exec: &ExecContext<'_, '_, '_>) -> Result<SpoolStorage> {
         #[cfg(test)]
         TEST_SPOOL_MATERIALIZATIONS.set(TEST_SPOOL_MATERIALIZATIONS.get() + 1);
         let cols = self.schema.fields.len();
-        let threshold = agg_spill_threshold();
+        let threshold = agg_spill_threshold(exec.budget);
         let mut mem: Vec<u8> = Vec::new();
         let mut ticket = exec.budget.reserve(0)?;
         let mut spilled: Option<HashPartitions> = None;

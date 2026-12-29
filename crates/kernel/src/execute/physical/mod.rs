@@ -26,6 +26,8 @@ mod tests;
 
 use pipeline::execute_one_row;
 
+pub(super) use super::join::NestedLoopJoinOp;
+pub(super) use super::set::SetOp;
 pub(super) use aggregate::{AggregateSpec, HashAggregateOp};
 pub(super) use hash_join::{HashJoinOp, JoinOutputSlot, JoinType, filter_join_chunk};
 pub(super) use pipeline::{
@@ -55,15 +57,15 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-pub(super) fn join_spill_threshold() -> usize {
+pub(super) fn join_spill_threshold(budget: &Budget) -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_JOIN_SPILL_BYTES.get() {
         return limit;
     }
-    JOIN_SPILL_THRESHOLD_BYTES
+    JOIN_SPILL_THRESHOLD_BYTES.min(budget.available().saturating_mul(3) / 4)
 }
 
-fn agg_spill_threshold() -> usize {
+fn agg_spill_threshold(budget: &Budget) -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_AGG_SPILL_BYTES.get() {
         return limit;
@@ -75,10 +77,10 @@ fn agg_spill_threshold() -> usize {
             return test_mem;
         }
     }
-    AGG_SPILL_THRESHOLD_BYTES
+    AGG_SPILL_THRESHOLD_BYTES.min(budget.available().saturating_mul(3) / 4)
 }
 
-pub(super) fn sort_spill_threshold() -> usize {
+pub(super) fn sort_spill_threshold(budget: &Budget) -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_SORT_SPILL_BYTES.get() {
         return limit;
@@ -90,7 +92,9 @@ pub(super) fn sort_spill_threshold() -> usize {
             return test_mem;
         }
     }
-    SORT_SPILL_THRESHOLD_BYTES
+    let avail = budget.available();
+    let dynamic = avail.saturating_sub(SORT_HEADROOM_BYTES / 2).max(avail / 2);
+    SORT_SPILL_THRESHOLD_BYTES.min(dynamic)
 }
 
 #[derive(Default)]

@@ -14,7 +14,9 @@ pub(super) use grant_options::{ROLE_OPTIONS, USER_OPTIONS};
 pub(super) use inheritance::EDGES;
 
 pub(super) const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
-pub(super) const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
+#[cfg(test)]
+pub(super) use super::account_tables::lifecycle_checkpoint;
+pub(super) use super::account_tables::{USERS, User, denied};
 const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
 pub(super) const MEMBERSHIPS: TableDefinition<&str, bool> =
     TableDefinition::new("role_memberships_v1");
@@ -34,17 +36,6 @@ const MAX_RECORD: usize = 4096;
 pub(super) struct Role {
     pub(super) id: u64,
     pub(super) create_database: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct User {
-    pub(super) id: u64,
-    pub(super) role: String,
-    pub(super) role_id: u64,
-    pub(super) verifier: [u8; 20],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) host: Option<String>,
 }
 
 // The initial administrator has a verifier and memberships but no ordinary
@@ -111,14 +102,6 @@ pub struct UserSessionIdentity {
 pub struct InternalUserIdentity {
     pub session: UserSessionIdentity,
     pub verifier: [u8; 20],
-}
-
-pub(super) fn denied() -> Error {
-    Error::new(
-        20101,
-        "HY000",
-        "internal error: do not have privilege to execute the statement",
-    )
 }
 
 pub(super) type Actor<'a> = Option<(&'a UserSessionIdentity, bool, &'a AtomicBool)>;
@@ -3102,28 +3085,6 @@ pub(super) fn parse_key(key: &str, user: bool) -> Result<(u64, &str)> {
         return Err(storage("invalid role catalog key"));
     }
     Ok((tenant, name))
-}
-
-// Crash checkpoints are compiled only into unit-test binaries.
-#[cfg(test)]
-fn checkpoint(stage: &str) {
-    use std::io::Write;
-    if std::env::var("MORS_TEST_ROLE_CRASH").as_deref() == Ok(stage) {
-        println!("role-checkpoint:{stage}");
-        std::io::stdout().flush().unwrap();
-        loop {
-            std::thread::park();
-        }
-    }
-}
-
-#[cfg(test)]
-pub(super) fn lifecycle_checkpoint(stage: &str) -> Result<()> {
-    if std::env::var("MORS_TEST_ROLE_FAIL").as_deref() == Ok(stage) {
-        return Err(storage(format!("injected role lifecycle failure: {stage}")));
-    }
-    checkpoint(stage);
-    Ok(())
 }
 
 #[cfg(test)]

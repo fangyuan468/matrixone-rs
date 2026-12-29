@@ -17,8 +17,8 @@ use crate::{
     batch::{SlotId, TypedScalar},
     context::EvalContext,
     execute::expression::{
-        BoundExpr, BoundPredicate, FallbackSource, NativeScalarFunc, ScalarFallbackExpr,
-        calendar_text_comparison, canonical_atom,
+        BoundExpr, BoundPredicate, FallbackSource, MatchAgainstExpr, NativeScalarFunc,
+        ScalarFallbackExpr, calendar_text_comparison, canonical_atom,
     },
     execute::subquery::{SubqueryBinding, SubqueryMode, same_hash_domain},
     types::{Cell, Error, Kind, Result, Schema},
@@ -1142,7 +1142,7 @@ fn compile_match_against(
         opt_search_modifier,
         Some(&source.schema),
     )?;
-    Ok(Some(BoundExpr::MatchAgainst {
+    Ok(Some(BoundExpr::MatchAgainst(Box::new(MatchAgainstExpr {
         table_name: table.clone(),
         table_schema: source.schema.clone(),
         col_names,
@@ -1150,7 +1150,7 @@ fn compile_match_against(
         match_value: match_value.clone(),
         modifier: opt_search_modifier.clone(),
         as_filter,
-    }))
+    }))))
 }
 
 pub(super) fn compile_bound_expr_fast(
@@ -1515,10 +1515,6 @@ pub(super) fn compile_bound_expr_fast(
             Some(BoundExpr::Subtract {
                 left: Box::new(zero_bound),
                 right: Box::new(inner_bound),
-                left_expr: Box::new(zero),
-                right_expr: Box::new(inner.as_ref().clone()),
-                left_kind: Kind::Int,
-                right_kind: kind,
                 plan,
             })
         }
@@ -1541,43 +1537,25 @@ pub(super) fn compile_bound_expr_fast(
             {
                 let l_box = Box::new(l_bound);
                 let r_box = Box::new(r_bound);
-                let l_ast = Box::new(left.as_ref().clone());
-                let r_ast = Box::new(right.as_ref().clone());
                 return Some(match op {
                     BinaryOperator::Plus => BoundExpr::Add {
                         left: l_box,
                         right: r_box,
-                        left_expr: l_ast,
-                        right_expr: r_ast,
-                        left_kind: l_kind,
-                        right_kind: r_kind,
                         plan,
                     },
                     BinaryOperator::Minus => BoundExpr::Subtract {
                         left: l_box,
                         right: r_box,
-                        left_expr: l_ast,
-                        right_expr: r_ast,
-                        left_kind: l_kind,
-                        right_kind: r_kind,
                         plan,
                     },
                     BinaryOperator::Multiply => BoundExpr::Multiply {
                         left: l_box,
                         right: r_box,
-                        left_expr: l_ast,
-                        right_expr: r_ast,
-                        left_kind: l_kind,
-                        right_kind: r_kind,
                         plan,
                     },
                     BinaryOperator::Divide => BoundExpr::Divide {
                         left: l_box,
                         right: r_box,
-                        left_expr: l_ast,
-                        right_expr: r_ast,
-                        left_kind: l_kind,
-                        right_kind: r_kind,
                         plan,
                     },
                     _ => unreachable!(),
@@ -2117,7 +2095,7 @@ fn compile_extra_native_func(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundExpr> {
-    if name == "nullif" && args.len() == 2 {
+    if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
         let FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)) = &args[0] else {
             return None;
         };
@@ -2133,8 +2111,13 @@ fn compile_extra_native_func(
             return None;
         }
         let kind = b0.kind().clone();
+        let func = if name == "ifnull" {
+            NativeScalarFunc::Coalesce
+        } else {
+            NativeScalarFunc::NullIf
+        };
         Some(BoundExpr::ScalarFunc {
-            func: NativeScalarFunc::NullIf,
+            func,
             args: vec![b0, b1],
             kind,
         })

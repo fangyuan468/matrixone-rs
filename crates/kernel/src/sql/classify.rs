@@ -314,6 +314,82 @@ pub(super) fn classify_snapshot_select(
     Ok(Command::Select(*query, count))
 }
 
+/// Exhaustively validate that a `Query` / `Select` AST contains no unsupported
+/// clauses without re-formatting to SQL and re-parsing. Missing fields fail at
+/// compile time because neither destructuring pattern uses `..`.
+fn validate_select_shape(query: &Query, select: &Select) -> Result<()> {
+    let Query {
+        with,
+        body: _,
+        order_by,
+        limit: _,
+        limit_by,
+        offset: _,
+        fetch,
+        locks: _,
+        for_clause,
+        settings,
+        format_clause,
+    } = query;
+    if with.is_some()
+        || fetch.is_some()
+        || for_clause.is_some()
+        || settings.is_some()
+        || format_clause.is_some()
+        || (!limit_by.is_empty() && rank_mode(query).is_none())
+    {
+        return Err(Error::unsupported("statement contains unsupported clauses"));
+    }
+    if let Some(OrderBy {
+        exprs: _,
+        interpolate,
+    }) = order_by
+        && interpolate.is_some()
+    {
+        return Err(Error::unsupported("statement contains unsupported clauses"));
+    }
+
+    let Select {
+        select_token: _,
+        distinct: _,
+        top,
+        top_before_distinct,
+        projection: _,
+        into,
+        from: _,
+        lateral_views,
+        prewhere,
+        selection: _,
+        group_by: _,
+        cluster_by,
+        distribute_by,
+        sort_by,
+        having: _,
+        named_window,
+        qualify,
+        window_before_qualify,
+        value_table_mode,
+        connect_by,
+    } = select;
+    if top.is_some()
+        || *top_before_distinct
+        || into.is_some()
+        || !lateral_views.is_empty()
+        || prewhere.is_some()
+        || !cluster_by.is_empty()
+        || !distribute_by.is_empty()
+        || !sort_by.is_empty()
+        || !named_window.is_empty()
+        || qualify.is_some()
+        || *window_before_qualify
+        || value_table_mode.is_some()
+        || connect_by.is_some()
+    {
+        return Err(Error::unsupported("statement contains unsupported clauses"));
+    }
+    Ok(())
+}
+
 // A derived source recursively classifies its SELECT. Keep the unrelated
 // statement variants and their large temporaries off each nested stack frame.
 fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Command> {
@@ -334,12 +410,10 @@ fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Comm
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err(Error::unsupported("only SELECT is implemented"));
     };
-    let modifier = match &select.distinct {
-        None => "",
-        Some(Distinct::Distinct) => "DISTINCT ",
+    match &select.distinct {
+        None | Some(Distinct::Distinct) => {}
         _ => return Err(Error::unsupported("DISTINCT ON is not implemented")),
-    };
-    let mut canonical = format!("SELECT {modifier}{}", join(&select.projection));
+    }
     if !select.from.is_empty() {
         if is_multi(query) {
             validate_from(&select.from, check_shape)?;
@@ -371,41 +445,13 @@ fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Comm
         } else if crate::series::source(&select.from[0])?.is_none() {
             relation(&select.from[0])?;
         }
-        canonical += &format!(" FROM {}", join(&select.from));
     }
-    canonical += &where_clause(&select.selection);
     match &select.group_by {
-        GroupByExpr::Expressions(expressions, modifiers) if modifiers.is_empty() => {
-            if !expressions.is_empty() {
-                canonical += &format!(" GROUP BY {}", join(expressions));
-            }
-        }
+        GroupByExpr::Expressions(_, modifiers) if modifiers.is_empty() => {}
         _ => return Err(Error::unsupported("GROUP BY modifier is not implemented")),
     }
-    if let Some(having) = &select.having {
-        canonical += &format!(" HAVING {having}");
-    }
-    if let Some(order) = &query.order_by {
-        canonical += &format!(" ORDER BY {}", join(&order.exprs));
-    }
-    if let Some(limit) = &query.limit {
-        canonical += &format!(" LIMIT {limit}");
-    }
-    if let Some(offset) = &query.offset {
-        canonical += &format!(" OFFSET {}{}", offset.value, offset.rows);
-    }
-    if let Some(mode) = lock_mode {
-        canonical += match mode {
-            LockType::Update => " FOR UPDATE",
-            LockType::Share => " FOR SHARE",
-        };
-    }
     if check_shape {
-        let mut shape = query.clone();
-        if rank_mode(&shape).is_some() {
-            shape.limit_by.clear();
-        }
-        supported(&Statement::Query(Box::new(shape)), canonical)?;
+        validate_select_shape(query, select)?;
     }
     Ok(Command::Select(query.clone(), count))
 }

@@ -1,25 +1,31 @@
 //! Physical visibility gate for snapshots and non-locking latest reads.
 //!
 //! Only the commit owner may close the gate around native publication.
-use crate::lock_order::{LockLevel, LockOrderGuard, enter as lock_enter};
-use std::io;
-use std::sync::{
-    RwLock, RwLockReadGuard,
-    atomic::{AtomicBool, Ordering},
+use crate::lock_order::{
+    LockLevel, OrderedRwLock, OrderedRwLockReadGuard, OrderedRwLockWriteGuard,
 };
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Default)]
 pub(super) struct Visibility {
-    gate: RwLock<()>,
-    reader_gate: RwLock<()>,
+    gate: OrderedRwLock<()>,
+    reader_gate: OrderedRwLock<()>,
     faulted: AtomicBool,
 }
 
+impl Default for Visibility {
+    fn default() -> Self {
+        Self {
+            gate: OrderedRwLock::new(LockLevel::VisibilityGate, ()),
+            reader_gate: OrderedRwLock::new(LockLevel::VisibilityReaderGate, ()),
+            faulted: AtomicBool::new(false),
+        }
+    }
+}
+
 pub(super) struct ReadGuard<'a> {
-    _gate: RwLockReadGuard<'a, ()>,
-    _gate_order: Option<LockOrderGuard>,
-    _reader_gate: Option<RwLockReadGuard<'a, ()>>,
-    _reader_order: Option<LockOrderGuard>,
+    _gate: OrderedRwLockReadGuard<'a, ()>,
+    _reader_gate: Option<OrderedRwLockReadGuard<'a, ()>>,
 }
 
 impl Visibility {
@@ -33,12 +39,10 @@ impl Visibility {
     }
 
     pub(super) fn read(&self) -> io::Result<ReadGuard<'_>> {
-        let gate_order = lock_enter(LockLevel::VisibilityGate);
         let gate = self
             .gate
             .read()
             .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
-        let reader_order = lock_enter(LockLevel::VisibilityReaderGate);
         let reader_gate = self
             .reader_gate
             .read()
@@ -46,9 +50,7 @@ impl Visibility {
         self.check_open()?;
         Ok(ReadGuard {
             _gate: gate,
-            _gate_order: Some(gate_order),
             _reader_gate: Some(reader_gate),
-            _reader_order: Some(reader_order),
         })
     }
 
@@ -61,9 +63,7 @@ impl Visibility {
         self.check_open()?;
         Ok(ReadGuard {
             _gate: gate,
-            _gate_order: None,
             _reader_gate: None,
-            _reader_order: None,
         })
     }
 
@@ -90,7 +90,6 @@ impl Visibility {
     /// Close blocking snapshot readers around a synchronous commit without
     /// aborting concurrent shared writers calling `try_read`.
     pub(super) fn close_readers(&self) -> io::Result<ClosedReaders<'_>> {
-        let reader_order = lock_enter(LockLevel::VisibilityReaderGate);
         let reader_gate = self
             .reader_gate
             .write()
@@ -99,7 +98,6 @@ impl Visibility {
         Ok(ClosedReaders {
             visibility: self,
             _reader_gate: reader_gate,
-            _reader_order: reader_order,
             durable: false,
             entered: false,
         })
@@ -115,8 +113,8 @@ impl Visibility {
 #[cfg(test)]
 pub(super) struct Closed<'a> {
     visibility: &'a Visibility,
-    _gate: std::sync::RwLockWriteGuard<'a, ()>,
-    _reader_gate: std::sync::RwLockWriteGuard<'a, ()>,
+    _gate: OrderedRwLockWriteGuard<'a, ()>,
+    _reader_gate: OrderedRwLockWriteGuard<'a, ()>,
     durable: bool,
     entered: bool,
 }
@@ -144,8 +142,7 @@ impl Drop for Closed<'_> {
 /// Reader-only visibility fence for synchronous native commits.
 pub(super) struct ClosedReaders<'a> {
     visibility: &'a Visibility,
-    _reader_gate: std::sync::RwLockWriteGuard<'a, ()>,
-    _reader_order: LockOrderGuard,
+    _reader_gate: OrderedRwLockWriteGuard<'a, ()>,
     durable: bool,
     entered: bool,
 }

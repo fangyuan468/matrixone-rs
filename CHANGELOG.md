@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-29 — 6 项 P0–P2 架构与实现技术债整治（真逻辑优化深化、BoundExpr 去 AST、全量类型化锁序、子模块去环、实例级历史桥与零重解析 SELECT 校验）
+
+- **1. `LogicalPlan` 优化深化与 `compile/logical` 去环**：补全 `execute/compile/logical.rs` 中 `known_output_schema()` 对 `Scan`/`Set`/`Spool`/`Window`/`HashJoin`/`NestedLoopJoin` 的覆盖，将 `Window` 纳入递归逻辑树优化，并新增 INNER `HashJoin` 单侧合取谓词下推（依托 `BoundPredicate::try_remap_optional_slots` 与 `BoundExpr` 纯算术/函数槽位重映射分别下推至 `probe`/`build` 侧）；通过 `execute/physical` 重导出 `NestedLoopJoinOp`/`SetOp` 切断 `logical` 对外层模块的误报环，并将 `("execute/compile", "logical", "join" | "select")` 写入 `scripts/code_inventory.py` 永久守护。
+- **2. `BoundExpr` 算术节点去 SQL AST 依赖与 `IFNULL` 向量化**：在 `decimal.rs` 抽离 `arithmetic_with_plan`，从 `BoundExpr::Add/Subtract/Multiply/Divide` 中彻底移除冗余的 `left_expr`/`right_expr`（`Box<Expr>`）及 `left_kind`/`right_kind` 字段，消除编译期整棵 AST 克隆与运行期 AST 耦合；在 `execute/compile/expr.rs` 将同类型双参数 `IFNULL` 接入 `NativeScalarFunc::Coalesce` 原生列批求值路径。
+- **3. 全量类型化锁序与 `Budget` 动态溢写水位**：在 `lock_order.rs` 新增 `OrderedRwLock<T>`、`OrderedMutex::try_lock`/`wait_while`/`wait_timeout_while` 及叶子锁层级（`BlockIndexedCache`/`RowLockCharges`/`ReadPoints`），将 `rocks/visibility.rs`（`gate`/`reader_gate`）、`rocks.rs`（`commit`/`writing`/`column_protection`/`block_indexed_cache`）、`engine/row_locks.rs`（`charges`）与 `engine/read_points.rs`（`state`，且回收 `ReadTransaction` 移至锁外释放）全面升级为编译期强制锁序；将 `execute/physical` 的 `join`/`agg`/`sort` 溢写阈值统一接入 `Budget::available()` 动态水位，避免小预算或高并发下未触发溢写先报 1037。
+- **4. 消除 `engine/` 多组子模块循环依赖**：将 `USERS`/`User`/`denied()`/`lifecycle_checkpoint()` 下沉至无兄弟依赖的 `engine/account_tables.rs`（`roles.rs` 保持重导出），将纯 AST 行保序校验 `check_row_preserving_query` 下沉至 `query.rs`，一举切断 `publication ↔ accounts`、`protected_databases ↔ roles`、`password_history ↔ roles`、`login_control ↔ roles` 及 `subquery ↔ select_lock` 循环边，并全部写入 `scripts/code_inventory.py` 的 `FORBIDDEN_SUBMODULE_EDGES` 永久守护。
+- **5. `ColumnHistoryBridge` 去全局静态变量与存储状态假设 `unwrap` 加固**：移除 `rocks/history.rs` 中的进程级 `static OnceLock` 全局桥，改为每个 `rocks::Database` 实例持有并在 `Builder::set_column_history_bridge` 显式注入；将 `storage/column_engine/layout.rs` 中的 3 处状态假设 `.unwrap()` 替换为显式 `invalid` 错误返回。
+- **6. 零重解析 `SELECT` 形状校验、清零 `allow(dead_code)` 与 Bridge 具名列元数据**：在 `sql/classify.rs` 用无 `..` 显式 AST 穷举解构 `validate_select_shape` 替代高频 `classify_query` 的 SQL 字符串重建与二次 `parse_with_dialect` 解析；在 `sql/cte.rs` 将仅测试使用的 `CteReference`/`CteId` 及字段精确收敛至 `#[cfg(test)]`，实现全仓生产 Rust 代码 **0 处 `#[allow(dead_code)]`**；在 `crates/bridge/src/typed_batch.rs` 引入具名 `WireColumn` 替代裸 4-tuple。
+- 经 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-29 — 7 项核心架构与实现债整治（全树逻辑 IR、向量化扩展、无状态算子抽象、子模块去环、类型安全锁序与 Bridge 去重）
 
 - **1. 全树 `LogicalPlan` IR 与宽连接重排**：将 `execute/compile/logical.rs` 的 `LogicalPlan` 扩展为覆盖全算子（`OneRow`/`CandidateInput`/`Scan`/`TableFunction`/`Derived`/`Set`/`Spool`/`Window`/`Apply`/`HashJoin`/`NestedLoopJoin`/`Filter`/`HashAggregate`/`Project`/`Sort`/`Limit`）的完整逻辑树，提供 `from_physical()` 递归提升与全树 `optimize()`（含常量真 `Filter` 消除与子计划递归优化）；在 `execute/compile/join_order.rs` 将精确位图 DP 上限扩至 12 表，超出后自动降级为确定性贪心连接排序并补 15 表单元测试。

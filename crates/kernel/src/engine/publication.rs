@@ -83,13 +83,13 @@ fn account_list(view: &View<'_>) -> Result<Vec<(u64, String)>> {
         ($tx:expr) => {{
             let mut accounts = vec![(0, "sys".to_owned())];
             for entry in $tx
-                .open_table(accounts::ACCOUNTS)
+                .open_table(account_tables::ACCOUNTS)
                 .map_err(storage)?
                 .iter()
                 .map_err(storage)?
             {
                 let (name, value) = entry.map_err(storage)?;
-                let account = accounts::decode_account(value.value())?;
+                let account = account_tables::decode_account(value.value())?;
                 accounts.push((account.tenant, name.value().to_owned()));
             }
             accounts.sort_by(|left, right| left.0.cmp(&right.0));
@@ -116,11 +116,13 @@ pub(crate) fn account_tenant(view: &View<'_>, name: &str) -> Result<Option<u64>>
     }
     macro_rules! get {
         ($tx:expr) => {
-            $tx.open_table(accounts::ACCOUNTS)
+            $tx.open_table(account_tables::ACCOUNTS)
                 .map_err(storage)?
                 .get(name)
                 .map_err(storage)?
-                .map(|value| accounts::decode_account(value.value()).map(|account| account.tenant))
+                .map(|value| {
+                    account_tables::decode_account(value.value()).map(|account| account.tenant)
+                })
                 .transpose()?
         };
     }

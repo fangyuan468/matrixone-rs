@@ -219,7 +219,7 @@ impl SortOp {
         let mut buffered_bytes = 0usize;
         let mut vec_ticket = exec.budget.reserve(0)?;
         let mut runs: Option<ExternalSortRuns> = None;
-        let threshold = sort_spill_threshold();
+        let threshold = sort_spill_threshold(exec.budget);
 
         let patterns = crate::like::Patterns::default();
         self.input.execute(exec, &mut |chunk| {

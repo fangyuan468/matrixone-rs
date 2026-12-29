@@ -7,7 +7,7 @@ use crate::types::check_cancel;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -411,7 +411,7 @@ pub(super) struct Transaction {
     owner: Arc<Owner>,
     id: u64,
     pub(super) budget: Arc<TxnBudget>,
-    charges: Mutex<Vec<Charge>>,
+    charges: crate::lock_order::OrderedMutex<Vec<Charge>>,
 }
 
 impl Default for Owner {
@@ -461,7 +461,10 @@ impl Owner {
             owner: self.clone(),
             id: state.next_id,
             budget,
-            charges: Mutex::new(Vec::new()),
+            charges: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::RowLockCharges,
+                Vec::new(),
+            ),
         })
     }
 }

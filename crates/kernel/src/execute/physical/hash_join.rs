@@ -966,7 +966,7 @@ impl HashJoinOp {
         let mut key_buf = Vec::new();
         let mut payload_buf = Vec::new();
         let mut rec_buf = Vec::new();
-        let threshold = join_spill_threshold();
+        let threshold = join_spill_threshold(exec.budget);
         let seed = 0x517c_c1b7_2722_0a95u64;
 
         let collect_probe_rf = self.probe_runtime_targets.iter().any(Option::is_some);
@@ -1348,7 +1348,7 @@ impl HashJoinOp {
         )?);
         let mut sub_build: Option<HashPartitions> = None;
         let mut rec = Vec::new();
-        let threshold = join_spill_threshold();
+        let threshold = join_spill_threshold(exec.budget);
         let dedup_build = self.join_type.is_semi_or_anti() && self.residual.is_none();
 
         while read_record(&mut build_reader, &mut rec)? {

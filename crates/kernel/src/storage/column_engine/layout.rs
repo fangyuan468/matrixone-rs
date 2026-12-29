@@ -964,6 +964,12 @@ impl<'a> RowPublisher<'a> {
             {
                 return Err(invalid("missing row head for positioned row"));
             }
+            let dense = &mut self
+                .table
+                .as_mut()
+                .ok_or_else(|| invalid("missing row publication table state"))?
+                .1
+                .dense;
             old = synthesize_block_indexed_head(
                 tx,
                 tenant,
@@ -971,15 +977,20 @@ impl<'a> RowPublisher<'a> {
                 index,
                 row_id,
                 expected_seq,
-                &mut self.table.as_mut().unwrap().1.dense,
+                dense,
             )?;
         }
+        let layout = &mut self
+            .table
+            .as_mut()
+            .ok_or_else(|| invalid("missing row publication table state"))?
+            .1;
         commit_row_with_head(
             tx,
             (tenant, table, index),
             self.seq,
             mutation,
-            &mut self.table.as_mut().unwrap().1,
+            layout,
             old,
             || {
                 #[cfg(test)]
@@ -1039,7 +1050,10 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
         return Err(invalid("cannot delete absent row"));
     }
     let sort_key = if row.is_none() {
-        old.as_ref().unwrap().sort_key.clone()
+        old.as_ref()
+            .ok_or_else(|| invalid("cannot delete absent row"))?
+            .sort_key
+            .clone()
     } else {
         sort_key
     };
