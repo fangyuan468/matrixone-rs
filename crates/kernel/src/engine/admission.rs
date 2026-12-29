@@ -81,7 +81,6 @@ impl Engine {
         cancel: &AtomicBool,
         deadline: Instant,
     ) -> Result<(WriteTransaction, Permit)> {
-        let _order = crate::lock_order::enter(crate::lock_order::LockLevel::WriteGate);
         let gate = self
             .write_gate
             .lock()
@@ -103,7 +102,6 @@ impl Engine {
                 )
             })?;
         drop(gate);
-        drop(_order);
         let _ = self
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
@@ -121,7 +119,6 @@ impl Engine {
         let deadline = started
             .checked_add(timeout)
             .ok_or_else(|| storage("lock deadline overflow"))?;
-        let _order = crate::lock_order::enter(crate::lock_order::LockLevel::WriteGate);
         let mut gate = self
             .write_gate
             .lock()
@@ -165,7 +162,8 @@ impl Engine {
             }
             let slice = (timeout - elapsed).min(Duration::from_millis(poll_ms));
             poll_ms = (poll_ms * 2).min(50);
-            match self.write_available.wait_timeout(gate, slice) {
+            match crate::lock_order::OrderedMutex::wait_timeout(&self.write_available, gate, slice)
+            {
                 Ok((next, _)) => gate = next,
                 Err(poisoned) => {
                     gate = poisoned.into_inner().0;
@@ -178,7 +176,6 @@ impl Engine {
             self.write_available.notify_all();
         }
         drop(gate);
-        drop(_order);
         admitted?;
         self.open_write(logical, shared, cancel, deadline)
     }

@@ -1,4 +1,4 @@
-use super::command::{Command, RankMode};
+use super::command::Command;
 use super::dialect::{ExpressionDepth, MoDialect, index_identifier, syntax_error, tokenize};
 use super::normalize::{
     NormalizeParenthesizedIn, normalize_cast_integer_aliases,
@@ -238,16 +238,7 @@ fn parse_details_with_dialect(
                 "BY RANK currently requires one base table",
             ));
         }
-        query.limit_by.push(Expr::Value(Value::Number(
-            match rank {
-                RankMode::Pre => "0",
-                RankMode::Post => "1",
-                RankMode::Force => "2",
-                RankMode::Default => "3",
-            }
-            .into(),
-            false,
-        )));
+        super::normalize::encode_rank_mode(query, rank);
     }
     if duplicate_key_ignore {
         let Statement::Insert(insert) = &mut statement else {

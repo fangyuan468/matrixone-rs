@@ -1,5 +1,16 @@
 # Changelog
 
+### 2026-12-29 — 7 项核心架构与实现债整治（全树逻辑 IR、向量化扩展、无状态算子抽象、子模块去环、类型安全锁序与 Bridge 去重）
+
+- **1. 全树 `LogicalPlan` IR 与宽连接重排**：将 `execute/compile/logical.rs` 的 `LogicalPlan` 扩展为覆盖全算子（`OneRow`/`CandidateInput`/`Scan`/`TableFunction`/`Derived`/`Set`/`Spool`/`Window`/`Apply`/`HashJoin`/`NestedLoopJoin`/`Filter`/`HashAggregate`/`Project`/`Sort`/`Limit`）的完整逻辑树，提供 `from_physical()` 递归提升与全树 `optimize()`（含常量真 `Filter` 消除与子计划递归优化）；在 `execute/compile/join_order.rs` 将精确位图 DP 上限扩至 12 表，超出后自动降级为确定性贪心连接排序并补 15 表单元测试。
+- **2. 向量化标量函数扩展与递归栈帧优化**：在 `execute/expression.rs` 与 `execute/compile/expr.rs` 新增 5 个原生标量函数（`NULLIF`/`CONCAT_WS`/`REPLACE`/`SIGN`/`SQRT`，共 18 个原生函数），为 `SIGN` 和 `SQRT` 补齐 `FixedColumnSlice` 零装箱列批快速路径；将原生标量求值与扩展编译抽为 `#[inline(never)]` 辅助函数以收缩 debug 递归栈帧，并在 `NULLIF` 路径复用 `conditional::validate_function` 保持与 MO 一致的类型校验。
+- **3. 无状态流式算子抽象**：在 `execute/physical/pipeline.rs` 引入 `VectorOperator` trait 解耦单批变换与推送循环，并在 `FilterOp` 生产路径接入。
+- **4. 消除 3 个子模块循环依赖并扩展门禁**：将 `MAX_BULK_BLOCKS`/`MAX_METADATA_BYTES`/`BLOCK_MAX_ROWS` 下沉至 `storage/column_engine/catalog.rs` 切断 `storage/column_engine`（`bulk_load ↔ catalog`）与 `write`（`bulk_load ↔ insert`）环；在 `rocks/history.rs` 为 `WriteTransaction` 暴露 `is_history_hierarchy_enabled()` 切断 `rocks`（`table ↔ history`）环；将 `rocks`、`storage/column_engine`、`write` 全部纳入 `scripts/code_inventory.py` 的 `ACYCLIC_SUBMODULE_DIRS` 永久守护。
+- **5. 类型安全 `OrderedMutex` 与真实全局锁序**：在 `lock_order.rs` 新增封装 `LockLevel` 的 `OrderedMutex<T>` 及 `OrderedMutex::wait_timeout`（阻塞前弹出、唤醒后压回线程局部锁序栈），将 `engine.write_gate`、`engine.logical_locks.state`（`RowLocks`）与 `rocks.column_aux` 全面迁移至 `OrderedMutex`，按真实提交异常停机路径校正并验证全局 8 级锁序 `RocksCommit -> WriteGate -> RocksWriting -> VisibilityGate -> VisibilityReaderGate -> ColumnProtection -> ColumnAux -> RowLocks`。
+- **6. 消除 `BY RANK` 的数字 `limit_by` 借壳编码**：在 `sql/normalize.rs` 与 `sql/parse.rs` 集中封装 `encode_rank_mode`/`rank_mode`，改用专用内部标识符 `__mors_rank_mode_*` 替代原始数字 `"0".."3"`，避免与普通 `LIMIT BY` 冲突且不触发 `?` 参数校验误报。
+- **7. 消除 Bridge 日历校验重复实现**：在 `crates/kernel/src/date.rs` 与 `crates/kernel/src/lib.rs` 公开 `valid_canonical_calendar`，移除 `crates/bridge/src/typed_batch.rs` 中复制的公历闰年校验实现。
+- 经 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-29 — 全栈 8 项架构债与技术债系统化整治
 
 - **1. 逻辑计划优化器深化与 `__mors_*` 收口**：在 `execute/compile/select.rs` 将主 `Project` 与无序 `Limit` 纳入统一 `LogicalPlan` 树，在 `execute/compile/logical.rs` 新增 4 类跨算子逻辑重写（`Filter` 穿透纯槽位 `Project` 下推与合取合并、`Filter` 穿透无界 `Sort` 下推、相邻 `Project` 融合、`Limit` 穿透纯槽位 `Project` 下推融合 Top-N）并补充对应单元测试；将 `compile/group.rs` 与 `compile/subquery.rs` 的内部前缀常量统一收口至 `compile/logical.rs`。

@@ -501,6 +501,10 @@ pub(crate) fn mark_object_block(
 
 /// Until SQL can read and write the authoritative layout, do not let a
 /// catalog-bound SQL operation silently fall back to legacy row records.
+pub(crate) const BLOCK_MAX_ROWS: usize = 8192;
+pub(crate) const MAX_BULK_BLOCKS: usize = 16_384;
+pub(crate) const MAX_METADATA_BYTES: usize = 256 * 1024 * 1024;
+
 pub(crate) fn require_legacy_layout(marker: Option<&[u8]>) -> crate::types::Result<()> {
     match marker {
         None => Ok(()),
@@ -1580,7 +1584,7 @@ pub(crate) fn hidden_key_replacement(
     schema: &SchemaVersion,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> crate::types::Result<Option<Vec<BlockMeta>>> {
-    use super::{column_format as format, column_layout::bulk_load};
+    use super::column_format as format;
     use crate::types::{Cell, Kind, MAX_SCAN, check_cancel, storage};
 
     let snapshot = tx.column_read_snapshot();
@@ -1588,7 +1592,7 @@ pub(crate) fn hidden_key_replacement(
     if cat.block_count == 0
         || encode(&cat.schema).map_err(storage)? != encode(schema).map_err(storage)?
         || cat.block_count != cat.block_indexed_count
-        || cat.block_count > bulk_load::MAX_BULK_BLOCKS as u64
+        || cat.block_count > MAX_BULK_BLOCKS as u64
         || current_generation_in(tx, tenant, table).map_err(storage)? != Some(cat.generation)
     {
         return Ok(None);
@@ -1666,7 +1670,7 @@ pub(crate) fn hidden_key_replacement(
         block.min_sort_key = Some(format::sort_key_field(&Kind::Uint64, &Cell::UInt(first))?);
         block.max_sort_key = Some(format::sort_key_field(&Kind::Uint64, &Cell::UInt(last))?);
         bytes = bytes.saturating_add(encoded_block_bytes(&block).map_err(storage)?);
-        if bytes > bulk_load::MAX_METADATA_BYTES / 4 {
+        if bytes > MAX_METADATA_BYTES / 4 {
             return Ok(None);
         }
         blocks.push(block);

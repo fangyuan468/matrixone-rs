@@ -7,11 +7,13 @@
 
 use crate::execute::expression::{BoundExpr, BoundPredicate};
 use crate::execute::physical::{
-    AggregateSpec, FilterOp, HashAggregateOp, LimitOp, PhysicalOp, ProjectOp, SortOp,
+    AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, HashJoinOp, LimitOp, PhysicalOp,
+    ProjectOp, ScanOp, SortOp, SpoolNode, TableFunctionOp, WindowOp,
 };
 use crate::sort::SortDirection;
 use crate::types::Schema;
 use sqlparser::ast::{Expr, Ident, Value};
+use std::sync::Arc;
 
 const JOIN_SLOT_PREFIX: &str = "__mors_join_";
 const OUTER_SLOT_PREFIX: &str = "__mors_outer_";
@@ -206,10 +208,31 @@ impl InternalRef {
     }
 }
 
-/// Logical operator boundary separating query output pipeline construction
-/// and logical rewrites from physical operator lowering.
+/// Full-tree logical operator IR separating query compilation and logical
+/// rewrites from physical operator lowering.
 pub(super) enum LogicalPlan {
-    Physical(PhysicalOp),
+    OneRow,
+    CandidateInput,
+    Scan(Box<ScanOp>),
+    TableFunction(Box<TableFunctionOp>),
+    Derived(Box<DerivedOp>),
+    Set(Box<crate::execute::set::SetOp>),
+    Spool(Arc<SpoolNode>),
+    Window(Box<WindowOp>),
+    Apply {
+        input: Box<Self>,
+        op: Box<ApplyOp>,
+    },
+    HashJoin {
+        probe: Box<Self>,
+        build: Box<Self>,
+        op: Box<HashJoinOp>,
+    },
+    NestedLoopJoin {
+        probe: Box<Self>,
+        build: Box<Self>,
+        op: Box<crate::execute::join::NestedLoopJoinOp>,
+    },
     Filter {
         input: Box<Self>,
         predicate: BoundPredicate,
@@ -242,13 +265,93 @@ pub(super) enum LogicalPlan {
 }
 
 impl LogicalPlan {
+    /// Lift a physical operator tree into a full logical operator tree so all
+    /// subtrees (including joins, filters, projects, sorts, and limits) undergo
+    /// unified logical optimization before lowering.
+    pub(super) fn from_physical(op: PhysicalOp) -> Self {
+        match op {
+            PhysicalOp::OneRow => Self::OneRow,
+            PhysicalOp::CandidateInput => Self::CandidateInput,
+            PhysicalOp::ColumnScan(scan) => Self::Scan(scan),
+            PhysicalOp::TableFunction(tf) => Self::TableFunction(tf),
+            PhysicalOp::Derived(derived) => Self::Derived(derived),
+            PhysicalOp::Set(set_op) => Self::Set(set_op),
+            PhysicalOp::Spool(spool) => Self::Spool(spool),
+            PhysicalOp::Window(win) => Self::Window(win),
+            PhysicalOp::Apply(mut apply) => {
+                let inner = std::mem::replace(&mut *apply.input, PhysicalOp::OneRow);
+                Self::Apply {
+                    input: Box::new(Self::from_physical(inner)),
+                    op: apply,
+                }
+            }
+            PhysicalOp::HashJoin(mut hj) => {
+                let probe = std::mem::replace(&mut *hj.probe, PhysicalOp::OneRow);
+                let build = std::mem::replace(&mut *hj.build, PhysicalOp::OneRow);
+                Self::HashJoin {
+                    probe: Box::new(Self::from_physical(probe)),
+                    build: Box::new(Self::from_physical(build)),
+                    op: hj,
+                }
+            }
+            PhysicalOp::NestedLoopJoin(mut nlj) => {
+                let probe = std::mem::replace(&mut *nlj.probe, PhysicalOp::OneRow);
+                let build = std::mem::replace(&mut *nlj.build, PhysicalOp::OneRow);
+                Self::NestedLoopJoin {
+                    probe: Box::new(Self::from_physical(probe)),
+                    build: Box::new(Self::from_physical(build)),
+                    op: nlj,
+                }
+            }
+            PhysicalOp::Filter(f) => Self::Filter {
+                input: Box::new(Self::from_physical(*f.input)),
+                predicate: f.predicate,
+            },
+            PhysicalOp::HashAggregate(a) => Self::HashAggregate {
+                input: Box::new(Self::from_physical(*a.input)),
+                group_by: a.group_by,
+                aggregates: a.aggregates,
+                output_schema: a.output_schema,
+                json_distinct: a.json_distinct,
+            },
+            PhysicalOp::Project(p) => Self::Project {
+                input: Box::new(Self::from_physical(*p.input)),
+                exprs: p.exprs,
+                output_schema: p.output_schema,
+                split_count: p.split_count,
+            },
+            PhysicalOp::Sort(s) => Self::Sort {
+                input: Box::new(Self::from_physical(*s.input)),
+                keys: s.keys,
+                limit: s.limit,
+                offset: s.offset,
+                output_schema: s.output_schema,
+            },
+            PhysicalOp::Limit(l) => Self::Limit {
+                input: Box::new(Self::from_physical(*l.input)),
+                limit: l.limit,
+                offset: l.offset,
+            },
+        }
+    }
+
     fn known_output_schema(&self) -> Option<&Schema> {
         match self {
             Self::Project { output_schema, .. }
             | Self::Sort { output_schema, .. }
             | Self::HashAggregate { output_schema, .. } => Some(output_schema),
+            Self::Apply { op, .. } => Some(&op.output_schema),
+            Self::TableFunction(op) => Some(&op.schema),
             Self::Filter { input, .. } | Self::Limit { input, .. } => input.known_output_schema(),
-            Self::Physical(_) => None,
+            Self::OneRow
+            | Self::CandidateInput
+            | Self::Scan(_)
+            | Self::Derived(_)
+            | Self::Set(_)
+            | Self::Spool(_)
+            | Self::Window(_)
+            | Self::HashJoin { .. }
+            | Self::NestedLoopJoin { .. } => None,
         }
     }
 
@@ -301,73 +404,107 @@ impl LogicalPlan {
     /// - combine nested `Limit` nodes
     pub(super) fn optimize(self) -> Self {
         match self {
-            Self::Physical(op) => Self::Physical(op),
-            Self::Filter { input, predicate } => match input.optimize() {
-                Self::Filter {
-                    input: inner,
-                    predicate: prev,
-                } => Self::Filter {
-                    input: inner,
-                    predicate: BoundPredicate::And(Box::new(prev), Box::new(predicate)),
-                },
-                Self::Project {
-                    input: proj_input,
-                    exprs,
-                    output_schema,
-                    split_count: None,
-                } => {
-                    let mut predicate = predicate;
-                    if let Some(slot_map) = Self::pure_slot_map(&exprs, &output_schema)
-                        && predicate.try_remap_slots(&slot_map)
-                    {
-                        let pushed = Self::Filter {
-                            input: proj_input,
+            Self::OneRow
+            | Self::CandidateInput
+            | Self::Scan(_)
+            | Self::TableFunction(_)
+            | Self::Derived(_)
+            | Self::Set(_)
+            | Self::Spool(_)
+            | Self::Window(_) => self,
+            Self::Apply { input, op } => Self::Apply {
+                input: Box::new(input.optimize()),
+                op,
+            },
+            Self::HashJoin { probe, build, op } => Self::HashJoin {
+                probe: Box::new(probe.optimize()),
+                build: Box::new(build.optimize()),
+                op,
+            },
+            Self::NestedLoopJoin { probe, build, op } => Self::NestedLoopJoin {
+                probe: Box::new(probe.optimize()),
+                build: Box::new(build.optimize()),
+                op,
+            },
+            Self::Filter { input, predicate } => {
+                if matches!(
+                    &predicate,
+                    BoundPredicate::Expr(expr)
+                        if matches!(
+                            expr.as_ref(),
+                            BoundExpr::Const(scalar)
+                                if matches!(scalar.value(), crate::types::Cell::Int(v) if *v != 0)
+                        )
+                ) {
+                    return input.optimize();
+                }
+                match input.optimize() {
+                    Self::Filter {
+                        input: inner,
+                        predicate: prev,
+                    } => Self::Filter {
+                        input: inner,
+                        predicate: BoundPredicate::And(Box::new(prev), Box::new(predicate)),
+                    },
+                    Self::Project {
+                        input: proj_input,
+                        exprs,
+                        output_schema,
+                        split_count: None,
+                    } => {
+                        let mut predicate = predicate;
+                        if let Some(slot_map) = Self::pure_slot_map(&exprs, &output_schema)
+                            && predicate.try_remap_slots(&slot_map)
+                        {
+                            let pushed = Self::Filter {
+                                input: proj_input,
+                                predicate,
+                            }
+                            .optimize();
+                            return Self::Project {
+                                input: Box::new(pushed),
+                                exprs,
+                                output_schema,
+                                split_count: None,
+                            }
+                            .optimize();
+                        }
+                        Self::Filter {
+                            input: Box::new(Self::Project {
+                                input: proj_input,
+                                exprs,
+                                output_schema,
+                                split_count: None,
+                            }),
                             predicate,
                         }
-                        .optimize();
-                        return Self::Project {
-                            input: Box::new(pushed),
-                            exprs,
-                            output_schema,
-                            split_count: None,
-                        }
-                        .optimize();
                     }
-                    Self::Filter {
-                        input: Box::new(Self::Project {
-                            input: proj_input,
-                            exprs,
-                            output_schema,
-                            split_count: None,
-                        }),
-                        predicate,
-                    }
-                }
-                Self::Sort {
-                    input: sort_input,
-                    keys,
-                    limit: None,
-                    offset: 0,
-                    output_schema,
-                } => {
-                    let pushed = Self::Filter {
-                        input: sort_input,
-                        predicate,
-                    }
-                    .optimize();
                     Self::Sort {
-                        input: Box::new(pushed),
+                        input: sort_input,
                         keys,
                         limit: None,
                         offset: 0,
                         output_schema,
+                    } => {
+                        let pushed = Self::Filter {
+                            input: sort_input,
+                            predicate,
+                        }
+                        .optimize();
+                        Self::Sort {
+                            input: Box::new(pushed),
+                            keys,
+                            limit: None,
+                            offset: 0,
+                            output_schema,
+                        }
                     }
+                    other => Self::Filter {
+                        input: Box::new(other),
+                        predicate,
+                    },
                 }
-                other => Self::Filter {
-                    input: Box::new(other),
-                    predicate,
-                },
-            },
+            }
             Self::HashAggregate {
                 input,
                 group_by,
@@ -542,7 +679,36 @@ impl LogicalPlan {
 
     fn lower_optimized(self) -> PhysicalOp {
         match self {
-            Self::Physical(op) => op,
+            Self::OneRow => PhysicalOp::OneRow,
+            Self::CandidateInput => PhysicalOp::CandidateInput,
+            Self::Scan(scan) => PhysicalOp::ColumnScan(scan),
+            Self::TableFunction(tf) => PhysicalOp::TableFunction(tf),
+            Self::Derived(derived) => PhysicalOp::Derived(derived),
+            Self::Set(set_op) => PhysicalOp::Set(set_op),
+            Self::Spool(spool) => PhysicalOp::Spool(spool),
+            Self::Window(win) => PhysicalOp::Window(win),
+            Self::Apply { input, mut op } => {
+                *op.input = input.lower_optimized();
+                PhysicalOp::Apply(op)
+            }
+            Self::HashJoin {
+                probe,
+                build,
+                mut op,
+            } => {
+                *op.probe = probe.lower_optimized();
+                *op.build = build.lower_optimized();
+                PhysicalOp::HashJoin(op)
+            }
+            Self::NestedLoopJoin {
+                probe,
+                build,
+                mut op,
+            } => {
+                *op.probe = probe.lower_optimized();
+                *op.build = build.lower_optimized();
+                PhysicalOp::NestedLoopJoin(op)
+            }
             Self::Filter { input, predicate } => PhysicalOp::Filter(FilterOp {
                 input: Box::new(input.lower_optimized()),
                 predicate,
@@ -643,7 +809,7 @@ mod tests {
     fn logical_limit_folds_into_unbounded_sort() {
         let plan = LogicalPlan::Limit {
             input: Box::new(LogicalPlan::Sort {
-                input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                input: Box::new(LogicalPlan::OneRow),
                 keys: vec![],
                 limit: None,
                 offset: 0,
@@ -680,7 +846,7 @@ mod tests {
         };
         let plan = LogicalPlan::Filter {
             input: Box::new(LogicalPlan::Filter {
-                input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                input: Box::new(LogicalPlan::OneRow),
                 predicate: p1,
             }),
             predicate: p2,
@@ -699,7 +865,7 @@ mod tests {
         let schema = crate::execute::schema(vec![crate::types::Kind::Int]);
         let plan = LogicalPlan::Project {
             input: Box::new(LogicalPlan::Sort {
-                input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                input: Box::new(LogicalPlan::OneRow),
                 keys: vec![],
                 limit: None,
                 offset: 0,
@@ -719,7 +885,7 @@ mod tests {
     fn logical_nested_limits_combine() {
         let plan = LogicalPlan::Limit {
             input: Box::new(LogicalPlan::Limit {
-                input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                input: Box::new(LogicalPlan::OneRow),
                 limit: Some(10),
                 offset: 2,
             }),
@@ -755,7 +921,7 @@ mod tests {
         let plan = LogicalPlan::Filter {
             input: Box::new(LogicalPlan::Project {
                 input: Box::new(LogicalPlan::Filter {
-                    input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                    input: Box::new(LogicalPlan::OneRow),
                     predicate: p1,
                 }),
                 exprs: vec![BoundExpr::Slot {
@@ -790,7 +956,7 @@ mod tests {
         };
         let plan = LogicalPlan::Filter {
             input: Box::new(LogicalPlan::Sort {
-                input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                input: Box::new(LogicalPlan::OneRow),
                 keys: vec![],
                 limit: None,
                 offset: 0,
@@ -815,7 +981,7 @@ mod tests {
             input: Box::new(LogicalPlan::Project {
                 input: Box::new(LogicalPlan::Sort {
                     input: Box::new(LogicalPlan::Project {
-                        input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                        input: Box::new(LogicalPlan::OneRow),
                         exprs: vec![
                             BoundExpr::Slot {
                                 slot: crate::batch::SlotId(0),

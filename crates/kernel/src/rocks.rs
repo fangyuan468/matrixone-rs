@@ -152,7 +152,7 @@ struct Inner {
     foreground_writes: AtomicUsize,
     last_foreground_write: AtomicU64,
     activity_start: Instant,
-    column_aux: Mutex<column_space::ColumnAux>,
+    column_aux: crate::lock_order::OrderedMutex<column_space::ColumnAux>,
     column_protection: Mutex<ColumnProtection>,
     block_indexed_cache: Mutex<BlockIndexedCache>,
     #[cfg(test)]
@@ -521,7 +521,10 @@ impl Builder {
             foreground_writes: AtomicUsize::new(0),
             last_foreground_write: AtomicU64::new(0),
             activity_start: Instant::now(),
-            column_aux: Mutex::default(),
+            column_aux: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::ColumnAux,
+                column_space::ColumnAux::default(),
+            ),
             column_protection: Mutex::new(ColumnProtection::default()),
             block_indexed_cache: Mutex::new(BlockIndexedCache::default()),
             #[cfg(test)]

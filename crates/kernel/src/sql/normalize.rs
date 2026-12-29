@@ -93,13 +93,28 @@ pub(super) fn normalize_rank(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<R
     Ok(Some(mode))
 }
 
+const RANK_MODE_PRE: &str = "__mors_rank_mode_pre";
+const RANK_MODE_POST: &str = "__mors_rank_mode_post";
+const RANK_MODE_FORCE: &str = "__mors_rank_mode_force";
+const RANK_MODE_DEFAULT: &str = "__mors_rank_mode_default";
+
+pub(super) fn encode_rank_mode(query: &mut Query, mode: RankMode) {
+    let tag = match mode {
+        RankMode::Pre => RANK_MODE_PRE,
+        RankMode::Post => RANK_MODE_POST,
+        RankMode::Force => RANK_MODE_FORCE,
+        RankMode::Default => RANK_MODE_DEFAULT,
+    };
+    query.limit_by.push(Expr::Identifier(Ident::new(tag)));
+}
+
 pub(crate) fn rank_mode(query: &Query) -> Option<RankMode> {
     match query.limit_by.as_slice() {
-        [Expr::Value(Value::Number(value, false))] => match value.as_str() {
-            "0" => Some(RankMode::Pre),
-            "1" => Some(RankMode::Post),
-            "2" => Some(RankMode::Force),
-            "3" => Some(RankMode::Default),
+        [Expr::Identifier(id)] if id.quote_style.is_none() => match id.value.as_str() {
+            RANK_MODE_PRE => Some(RankMode::Pre),
+            RANK_MODE_POST => Some(RankMode::Post),
+            RANK_MODE_FORCE => Some(RankMode::Force),
+            RANK_MODE_DEFAULT => Some(RankMode::Default),
             _ => None,
         },
         _ => None,

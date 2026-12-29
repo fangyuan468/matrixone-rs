@@ -2194,7 +2194,7 @@ pub(super) fn build_output_pipeline(
             proj_exprs.push(bound);
         }
         let proj_plan = LogicalPlan::Project {
-            input: Box::new(LogicalPlan::Physical(post_win_op)),
+            input: Box::new(LogicalPlan::from_physical(post_win_op)),
             exprs: proj_exprs,
             output_schema: crate::execute::schema(proj_kinds.clone()),
             split_count: None,
@@ -2275,7 +2275,7 @@ pub(super) fn build_output_pipeline(
         } else {
             None
         };
-        let mut proj_input = LogicalPlan::Physical(post_win_op);
+        let mut proj_input = LogicalPlan::from_physical(post_win_op);
         // An unordered LIMIT can restrict projection evaluation. Keep the
         // original order when projection contributes to row selection.
         if offset == 0

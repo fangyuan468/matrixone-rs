@@ -192,7 +192,10 @@ impl Engine {
             service,
             execution,
             writing: AtomicBool::new(false),
-            write_gate: Mutex::default(),
+            write_gate: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::WriteGate,
+                WriteGate::default(),
+            ),
             admin_sessions: Mutex::default(),
             logical_locks: Arc::new(row_locks::Owner::new(instance_budget.clone())),
             instance_budget,

@@ -727,6 +727,9 @@ impl WriteTransaction {
         }
         Ok(DroppedTable { schema, rows })
     }
+    pub(super) fn is_history_hierarchy_enabled(&self) -> Result<bool> {
+        is_hierarchy_enabled_in_write(self)
+    }
     pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
         policies(table::Source::Write(self))
     }

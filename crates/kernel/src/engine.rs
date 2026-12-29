@@ -158,7 +158,7 @@ pub struct Engine {
     execution: crate::execute::route::Route,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
-    write_gate: Mutex<WriteGate>,
+    write_gate: crate::lock_order::OrderedMutex<WriteGate>,
     admin_sessions: Mutex<BTreeMap<u64, usize>>,
     logical_locks: Arc<row_locks::Owner>,
     instance_budget: Arc<crate::rocks::sql_writes::InstanceBudget>,

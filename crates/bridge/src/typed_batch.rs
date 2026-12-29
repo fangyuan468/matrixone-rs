@@ -108,55 +108,16 @@ fn valid_decimal(s: &str, scale: usize) -> bool {
     }
 }
 
-// The kernel's calendar module is private. Validate canonical ASCII fields
-// directly, including Gregorian century boundaries, without normalizing input.
-fn valid_calendar(s: &str, scale: Option<usize>) -> bool {
-    let b = s.as_bytes();
-    if b.len() != if scale.is_some() { 26 } else { 10 } {
-        return false;
-    }
-    let pair = |i: usize| -> u32 {
-        if b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() {
-            u32::from(b[i] - b'0') * 10 + u32::from(b[i + 1] - b'0')
-        } else {
-            100
-        }
-    };
-    let year = pair(0) * 100 + pair(2);
-    if pair(0) > 99 || pair(2) > 99 || year == 0 || b[4] != b'-' || b[7] != b'-' {
-        return false;
-    }
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days = match pair(5) {
-        2 => 28 + u32::from(leap),
-        4 | 6 | 9 | 11 => 30,
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => return false,
-    };
-    if !(1..=days).contains(&pair(8)) {
-        return false;
-    }
-    scale.is_none_or(|n| {
-        b[10] == b' '
-            && pair(11) < 24
-            && b[13] == b':'
-            && pair(14) < 60
-            && b[16] == b':'
-            && pair(17) < 60
-            && b[19] == b'.'
-            && b[20..].iter().all(u8::is_ascii_digit)
-            && b[20 + n..].iter().all(|&x| x == b'0')
-    })
-}
-
 fn variable_bytes<'a>(c: &Column, cell: ColumnCell<'a>) -> std::result::Result<&'a [u8], Error> {
     match (c.kind.as_str(), cell) {
         ("decimal", ColumnCell::Decimal(s)) if valid_decimal(s, c.scale.unwrap_or_default()) => {
             Ok(s.as_bytes())
         }
-        ("date", ColumnCell::Date(s)) if valid_calendar(s, None) => Ok(s.as_bytes()),
+        ("date", ColumnCell::Date(s)) if mors_kernel::valid_canonical_calendar(s, None) => {
+            Ok(s.as_bytes())
+        }
         ("datetime", ColumnCell::DateTime(s)) | ("timestamp", ColumnCell::Timestamp(s))
-            if valid_calendar(s, c.scale) =>
+            if mors_kernel::valid_canonical_calendar(s, c.scale) =>
         {
             Ok(s.as_bytes())
         }

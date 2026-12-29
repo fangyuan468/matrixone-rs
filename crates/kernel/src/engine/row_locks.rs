@@ -401,7 +401,7 @@ impl State {
 }
 
 pub(super) struct Owner {
-    state: Mutex<State>,
+    state: crate::lock_order::OrderedMutex<State>,
     changed: Condvar,
     instance: Arc<InstanceBudget>,
     lock_limit: usize,
@@ -423,7 +423,10 @@ impl Default for Owner {
 impl Owner {
     pub(super) fn new(instance: Arc<InstanceBudget>) -> Self {
         Self {
-            state: Mutex::default(),
+            state: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::RowLocks,
+                State::default(),
+            ),
             changed: Condvar::new(),
             instance,
             lock_limit: 128 * 1024,
@@ -650,12 +653,10 @@ impl Transaction {
             let slice = timeout
                 .saturating_sub(started.elapsed())
                 .min(Duration::from_millis(10));
-            state = self
-                .owner
-                .changed
-                .wait_timeout(state, slice)
-                .map_err(|_| storage("logical lock poisoned"))?
-                .0;
+            state =
+                crate::lock_order::OrderedMutex::wait_timeout(&self.owner.changed, state, slice)
+                    .map_err(|_| storage("logical lock poisoned"))?
+                    .0;
         }
     }
 }

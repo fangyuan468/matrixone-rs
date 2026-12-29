@@ -2,17 +2,24 @@
 //! inversions during tests without adding release-mode overhead.
 //!
 //! Canonical acquisition order (strictly ascending when nested on one thread):
-//!   WriteGate(1) -> RocksCommit(2) -> RocksWriting(3) -> VisibilityGate(4)
-//!   -> VisibilityReaderGate(5) -> ColumnProtection(6)
+//!   RocksCommit(1) -> WriteGate(2) -> RocksWriting(3) -> VisibilityGate(4)
+//!   -> VisibilityReaderGate(5) -> ColumnProtection(6) -> ColumnAux(7)
+//!   -> RowLocks(8)
+
+use std::ops::{Deref, DerefMut};
+use std::sync::{Condvar, LockResult, Mutex, MutexGuard, PoisonError, WaitTimeoutResult};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LockLevel {
-    WriteGate = 1,
-    RocksCommit = 2,
+    RocksCommit = 1,
+    WriteGate = 2,
     RocksWriting = 3,
     VisibilityGate = 4,
     VisibilityReaderGate = 5,
     ColumnProtection = 6,
+    ColumnAux = 7,
+    RowLocks = 8,
 }
 
 #[cfg(debug_assertions)]
@@ -68,18 +75,112 @@ mod inner {
 
 pub(crate) use inner::{LockOrderGuard, enter};
 
+/// A `Mutex<T>` paired with a compile-time `LockLevel` so callers cannot forget
+/// to verify lock ordering or leave stale frames on the thread-local stack
+/// across `Condvar::wait_timeout`.
+pub(crate) struct OrderedMutex<T> {
+    level: LockLevel,
+    inner: Mutex<T>,
+}
+
+pub(crate) struct OrderedMutexGuard<'a, T> {
+    // Field drop order matters: release the underlying mutex before popping
+    // the thread-local lock-order stack frame.
+    guard: MutexGuard<'a, T>,
+    _order: LockOrderGuard,
+    level: LockLevel,
+}
+
+impl<T> OrderedMutex<T> {
+    pub(crate) const fn new(level: LockLevel, value: T) -> Self {
+        Self {
+            level,
+            inner: Mutex::new(value),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> LockResult<OrderedMutexGuard<'_, T>> {
+        let order = enter(self.level);
+        match self.inner.lock() {
+            Ok(guard) => Ok(OrderedMutexGuard {
+                guard,
+                _order: order,
+                level: self.level,
+            }),
+            Err(poisoned) => Err(PoisonError::new(OrderedMutexGuard {
+                guard: poisoned.into_inner(),
+                _order: order,
+                level: self.level,
+            })),
+        }
+    }
+
+    /// Temporarily pop the lock-order frame while sleeping in `Condvar::wait_timeout`
+    /// and re-enter it before returning the reacquired guard.
+    pub(crate) fn wait_timeout<'a>(
+        condvar: &Condvar,
+        guard: OrderedMutexGuard<'a, T>,
+        dur: Duration,
+    ) -> LockResult<(OrderedMutexGuard<'a, T>, WaitTimeoutResult)> {
+        let OrderedMutexGuard {
+            guard: raw,
+            _order,
+            level,
+        } = guard;
+        drop(_order);
+        let result = condvar.wait_timeout(raw, dur);
+        let order = enter(level);
+        match result {
+            Ok((next, timeout)) => Ok((
+                OrderedMutexGuard {
+                    guard: next,
+                    _order: order,
+                    level,
+                },
+                timeout,
+            )),
+            Err(poisoned) => {
+                let (next, timeout) = poisoned.into_inner();
+                Err(PoisonError::new((
+                    OrderedMutexGuard {
+                        guard: next,
+                        _order: order,
+                        level,
+                    },
+                    timeout,
+                )))
+            }
+        }
+    }
+}
+
+impl<T> Deref for OrderedMutexGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> DerefMut for OrderedMutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn ascending_lock_order_is_permitted() {
-        let _g1 = enter(LockLevel::WriteGate);
-        let _g2 = enter(LockLevel::RocksCommit);
+        let _g1 = enter(LockLevel::RocksCommit);
+        let _g2 = enter(LockLevel::WriteGate);
         let _g3 = enter(LockLevel::RocksWriting);
         let _g4 = enter(LockLevel::VisibilityGate);
         let _g5 = enter(LockLevel::VisibilityReaderGate);
         let _g6 = enter(LockLevel::ColumnProtection);
+        let _g7 = enter(LockLevel::ColumnAux);
+        let _g8 = enter(LockLevel::RowLocks);
     }
 
     #[test]
@@ -88,5 +189,15 @@ mod tests {
     fn descending_lock_order_panics_in_debug() {
         let _outer = enter(LockLevel::ColumnProtection);
         let _inner = enter(LockLevel::WriteGate);
+    }
+
+    #[test]
+    fn ordered_mutex_wait_timeout_preserves_hierarchy() {
+        let m = OrderedMutex::new(LockLevel::WriteGate, 0u32);
+        let cv = Condvar::new();
+        let g = m.lock().unwrap();
+        let (mut g, _) = OrderedMutex::wait_timeout(&cv, g, Duration::from_millis(1)).unwrap();
+        *g += 1;
+        assert_eq!(*g, 1);
     }
 }

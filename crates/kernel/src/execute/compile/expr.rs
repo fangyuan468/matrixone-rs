@@ -1438,7 +1438,7 @@ pub(super) fn compile_bound_expr_fast(
                     kind,
                 })
             } else {
-                None
+                compile_extra_native_func(name.as_str(), args, slot_lookup, cenv, custom)
             }
         }
         Expr::Trim {
@@ -2107,6 +2107,99 @@ pub(super) fn combine_disjuncts(exprs: Vec<Expr>) -> Option<Expr> {
         op: BinaryOperator::Or,
         right: Box::new(b),
     })
+}
+
+#[inline(never)]
+fn compile_extra_native_func(
+    name: &str,
+    args: &[FunctionArg],
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    if name == "nullif" && args.len() == 2 {
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)) = &args[0] else {
+            return None;
+        };
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(e1)) = &args[1] else {
+            return None;
+        };
+        if crate::conditional::boolean_expr(e0) || crate::conditional::boolean_expr(e1) {
+            return None;
+        }
+        let b0 = probe_bound_expr(e0, slot_lookup, None, cenv, custom)?;
+        let b1 = probe_bound_expr(e1, slot_lookup, None, cenv, custom)?;
+        if b0.kind() != b1.kind() || !supported_column_kind(b0.kind()) {
+            return None;
+        }
+        let kind = b0.kind().clone();
+        Some(BoundExpr::ScalarFunc {
+            func: NativeScalarFunc::NullIf,
+            args: vec![b0, b1],
+            kind,
+        })
+    } else if (name == "concat_ws" && args.len() >= 2) || (name == "replace" && args.len() == 3) {
+        let mut expr_args = Vec::with_capacity(args.len());
+        let mut bound_args = Vec::with_capacity(args.len());
+        let mut kinds = Vec::with_capacity(args.len());
+        for arg in args {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                return None;
+            };
+            let b = probe_bound_expr(e, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+            if !b.kind().is_text() {
+                return None;
+            }
+            kinds.push(b.kind().clone());
+            expr_args.push(e);
+            bound_args.push(b);
+        }
+        let kind = crate::string_functions::validate(name, &expr_args, &kinds).ok()?;
+        if !kind.is_text() {
+            return None;
+        }
+        let func = if name == "concat_ws" {
+            NativeScalarFunc::ConcatWs
+        } else {
+            NativeScalarFunc::Replace
+        };
+        Some(BoundExpr::ScalarFunc {
+            func,
+            args: bound_args,
+            kind,
+        })
+    } else if matches!(name, "sign" | "sqrt") && args.len() == 1 {
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
+            return None;
+        };
+        if crate::conditional::boolean_expr(e) {
+            return None;
+        }
+        let target = probe_bound_expr(e, slot_lookup, None, cenv, custom)?;
+        let target_kind = target.kind().clone();
+        if !matches!(target_kind, Kind::Int | Kind::Float) {
+            return None;
+        }
+        if name == "sign" {
+            let kind = crate::scalar_math::validate("sign", &[e], &[target_kind]).ok()?;
+            if !matches!(kind, Kind::Int | Kind::Float) {
+                return None;
+            }
+            Some(BoundExpr::ScalarFunc {
+                func: NativeScalarFunc::Sign,
+                args: vec![target],
+                kind,
+            })
+        } else {
+            Some(BoundExpr::ScalarFunc {
+                func: NativeScalarFunc::Sqrt,
+                args: vec![target],
+                kind: Kind::Float,
+            })
+        }
+    } else {
+        None
+    }
 }
 
 pub(super) fn slot_lookup_map(

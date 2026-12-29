@@ -22,10 +22,8 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-pub(crate) const BLOCK_MAX_ROWS: usize = 8192;
+pub(crate) use catalog::{BLOCK_MAX_ROWS, MAX_BULK_BLOCKS, MAX_METADATA_BYTES};
 pub(crate) const BLOCK_MAX_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const MAX_BULK_BLOCKS: usize = 16_384;
-pub(crate) const MAX_METADATA_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PENDING_LINKS: usize = 4;
 const ENTRY_OVERHEAD: usize = 64;
 const FIXED_TX_METADATA_BYTES: usize = 512;

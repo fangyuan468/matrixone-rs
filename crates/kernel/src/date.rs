@@ -176,6 +176,49 @@ pub(crate) fn primary(value: &str) -> Result<i64> {
         .map_err(crate::types::storage)
 }
 
+/// Validate canonical ASCII `YYYY-MM-DD` (when `scale` is `None`) or
+/// `YYYY-MM-DD HH:MM:SS.ffffff` (with trailing zeros beyond `scale`),
+/// including Gregorian century leap-year rules, without normalizing input.
+pub fn valid_canonical_calendar(s: &str, scale: Option<usize>) -> bool {
+    let b = s.as_bytes();
+    if b.len() != if scale.is_some() { 26 } else { 10 } {
+        return false;
+    }
+    let pair = |i: usize| -> u32 {
+        if b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() {
+            u32::from(b[i] - b'0') * 10 + u32::from(b[i + 1] - b'0')
+        } else {
+            100
+        }
+    };
+    let year = pair(0) * 100 + pair(2);
+    if pair(0) > 99 || pair(2) > 99 || year == 0 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match pair(5) {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    if !(1..=days).contains(&pair(8)) {
+        return false;
+    }
+    scale.is_none_or(|n| {
+        n <= 6
+            && b[10] == b' '
+            && pair(11) < 24
+            && b[13] == b':'
+            && pair(14) < 60
+            && b[16] == b':'
+            && pair(17) < 60
+            && b[19] == b'.'
+            && b[20..].iter().all(u8::is_ascii_digit)
+            && b[20 + n..].iter().all(|&x| x == b'0')
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

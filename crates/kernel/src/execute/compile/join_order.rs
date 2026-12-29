@@ -39,9 +39,68 @@ pub(crate) struct Edge {
     pub selectivity: f64,
 }
 
+/// Exact bitmask DP ceiling; larger join graphs seamlessly fall back to
+/// deterministic greedy ordering so wide multi-table joins never overflow.
+const DP_MAX_TABLES: usize = 12;
+
+fn greedy_order(estimates: &[Estimate], edges: &[Edge]) -> Vec<usize> {
+    let n = estimates.len();
+    let rows = |index: usize| estimates[index].rows as f64 * estimates[index].selectivity;
+    let mut connected = vec![false; n];
+    for edge in edges {
+        connected[edge.left] = true;
+        connected[edge.right] = true;
+    }
+    let any_connected = connected.iter().any(|&c| c);
+    let start = (0..n)
+        .filter(|&i| !any_connected || connected[i])
+        .min_by(|&a, &b| rows(a).total_cmp(&rows(b)).then_with(|| a.cmp(&b)))
+        .unwrap_or(0);
+    let mut used = vec![false; n];
+    used[start] = true;
+    let mut leaves = Vec::with_capacity(n);
+    leaves.push(start);
+    let mut prefix_rows = rows(start);
+
+    while leaves.len() < n {
+        let mut selectivities = vec![None::<f64>; n];
+        for edge in edges {
+            if used[edge.left] != used[edge.right] {
+                let next = if used[edge.left] {
+                    edge.right
+                } else {
+                    edge.left
+                };
+                let cur = &mut selectivities[next];
+                *cur = Some(cur.map_or(edge.selectivity, |s| s.min(edge.selectivity)));
+            }
+        }
+        let has_connected = selectivities.iter().any(Option::is_some);
+        let next = (0..n)
+            .filter(|&i| !used[i] && (!has_connected || selectivities[i].is_some()))
+            .min_by(|&a, &b| {
+                let ca = prefix_rows * rows(a) * selectivities[a].unwrap_or(1.0);
+                let cb = prefix_rows * rows(b) * selectivities[b].unwrap_or(1.0);
+                ca.total_cmp(&cb).then_with(|| a.cmp(&b))
+            })
+            .expect("remaining join leaf");
+        prefix_rows = prefix_rows * rows(next) * selectivities[next].unwrap_or(1.0);
+        used[next] = true;
+        leaves.push(next);
+    }
+    leaves
+}
+
 /// Compare connected left-deep plans by their cumulative output, as in DuckDB's
-/// join cost model. Keep the existing source ceiling (eight) for the bitsets.
+/// join cost model. Uses exact bitmask DP up to 12 tables and falls back to
+/// deterministic greedy ordering for wider graphs.
 pub(crate) fn order(estimates: &[Estimate], edges: &[Edge]) -> Vec<usize> {
+    if estimates.len() <= 1 {
+        return (0..estimates.len()).collect();
+    }
+    if estimates.len() > DP_MAX_TABLES {
+        return greedy_order(estimates, edges);
+    }
     #[derive(Clone)]
     struct Prefix {
         leaves: Vec<usize>,
@@ -49,7 +108,7 @@ pub(crate) fn order(estimates: &[Estimate], edges: &[Edge]) -> Vec<usize> {
         cost: f64,
     }
 
-    let limit = 1 << estimates.len();
+    let limit = 1usize << estimates.len();
     let mut plans = vec![None::<Prefix>; limit];
     let rows = |index: usize| estimates[index].rows as f64 * estimates[index].selectivity;
     let connected = edges.iter().fold(0usize, |mask, edge| {
@@ -366,5 +425,29 @@ mod tests {
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn wide_join_graph_uses_deterministic_greedy_fallback() {
+        let n = 15usize;
+        let estimates: Vec<super::Estimate> = (0..n)
+            .map(|i| super::Estimate {
+                rows: ((n - i) as u64) * 100,
+                selectivity: 1.0,
+            })
+            .collect();
+        let edges: Vec<super::Edge> = (0..n - 1)
+            .map(|i| super::Edge {
+                left: i,
+                right: i + 1,
+                selectivity: 0.1,
+            })
+            .collect();
+        let order = super::order(&estimates, &edges);
+        assert_eq!(order.len(), n);
+        assert_eq!(order[0], n - 1);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..n).collect::<Vec<_>>());
     }
 }

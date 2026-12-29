@@ -707,7 +707,7 @@ FORBIDDEN_SUBMODULE_EDGES = (
 )
 
 # Submodule directories that must remain strictly acyclic across sibling files.
-ACYCLIC_SUBMODULE_DIRS = ("sql", "execute/physical")
+ACYCLIC_SUBMODULE_DIRS = ("sql", "execute/physical", "rocks", "storage/column_engine", "write")
 
 
 def build_submodule_dependency_graph(sources, directory: str):

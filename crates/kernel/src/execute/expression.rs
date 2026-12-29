@@ -469,6 +469,7 @@ pub(crate) fn expr_eval_counters() -> (u64, u64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NativeScalarFunc {
     Coalesce,
+    NullIf,
     Lower,
     Upper,
     OctetLength,
@@ -479,8 +480,12 @@ pub(super) enum NativeScalarFunc {
     Trim,
     Reverse,
     Concat,
+    ConcatWs,
+    Replace,
     Floor,
     Ceil,
+    Sign,
+    Sqrt,
 }
 
 pub(super) enum FallbackSource {
@@ -1107,157 +1112,9 @@ impl BoundExpr {
                     )?
                 }
             }
-            Self::ScalarFunc { func, args, kind } => {
-                #[cfg(test)]
-                TEST_NATIVE_FUNC_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                match func {
-                    NativeScalarFunc::Coalesce => {
-                        let mut out = Cell::Null;
-                        for arg in args {
-                            let val = arg.row_with_env(chunk, physical, env, cancel, patterns)?;
-                            if val != Cell::Null {
-                                out = if arg.kind() == kind {
-                                    val
-                                } else {
-                                    let utc = crate::time_zone::TimeZone::utc();
-                                    crate::conditional::coerce(
-                                        &Expr::Value(Value::Null),
-                                        val,
-                                        arg.kind(),
-                                        kind,
-                                        env.context.map_or(&utc, |context| context.time_zone),
-                                        crate::string_cast::convert,
-                                    )?
-                                };
-                                break;
-                            }
-                        }
-                        out
-                    }
-                    NativeScalarFunc::Lower => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => {
-                                Cell::Text(crate::string_functions::map_case(&s, false)?)
-                            }
-                            _ => return Err(bad("LOWER requires text")),
-                        }
-                    }
-                    NativeScalarFunc::Upper => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => {
-                                Cell::Text(crate::string_functions::map_case(&s, true)?)
-                            }
-                            _ => return Err(bad("UPPER requires text")),
-                        }
-                    }
-                    NativeScalarFunc::OctetLength => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => Cell::Int(i64::try_from(s.len()).map_err(|_| {
-                                Error::new(1690, "22003", "BIGINT value is out of range")
-                            })?),
-                            _ => return Err(bad("LENGTH requires text")),
-                        }
-                    }
-                    NativeScalarFunc::CharLength => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => {
-                                let count = s.chars().count();
-                                if *kind == Kind::Uint64 {
-                                    Cell::UInt(u64::try_from(count).map_err(|_| {
-                                        Error::new(1690, "22003", "BIGINT value is out of range")
-                                    })?)
-                                } else {
-                                    Cell::Int(i64::try_from(count).map_err(|_| {
-                                        Error::new(1690, "22003", "BIGINT value is out of range")
-                                    })?)
-                                }
-                            }
-                            _ => return Err(bad("CHAR_LENGTH requires text")),
-                        }
-                    }
-                    NativeScalarFunc::Abs => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Int(v) => Cell::Int(v.checked_abs().ok_or_else(|| {
-                                Error::new(1690, "22003", "BIGINT value is out of range")
-                            })?),
-                            Cell::Float(v) => Cell::Float(v.abs()),
-                            _ => return Err(bad("ABS requires numeric value")),
-                        }
-                    }
-                    NativeScalarFunc::Ltrim => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => Cell::Text(s.trim_start_matches(' ').to_owned()),
-                            _ => return Err(bad("LTRIM requires text")),
-                        }
-                    }
-                    NativeScalarFunc::Rtrim => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => Cell::Text(s.trim_end_matches(' ').to_owned()),
-                            _ => return Err(bad("RTRIM requires text")),
-                        }
-                    }
-                    NativeScalarFunc::Trim => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => Cell::Text(s.trim_matches(' ').to_owned()),
-                            _ => return Err(bad("TRIM requires text")),
-                        }
-                    }
-                    NativeScalarFunc::Reverse => {
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Text(s) => Cell::Text(s.chars().rev().collect()),
-                            _ => return Err(bad("REVERSE requires text")),
-                        }
-                    }
-                    NativeScalarFunc::Concat => {
-                        let mut out = String::new();
-                        let mut is_null = false;
-                        for arg in args {
-                            match arg.row_with_env(chunk, physical, env, cancel, patterns)? {
-                                Cell::Null => {
-                                    is_null = true;
-                                    break;
-                                }
-                                Cell::Text(s) => {
-                                    crate::string_functions::append(&mut out, &s)?;
-                                }
-                                _ => return Err(bad("CONCAT requires text")),
-                            }
-                        }
-                        if is_null { Cell::Null } else { Cell::Text(out) }
-                    }
-                    NativeScalarFunc::Floor | NativeScalarFunc::Ceil => {
-                        let is_floor = matches!(func, NativeScalarFunc::Floor);
-                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                            Cell::Null => Cell::Null,
-                            Cell::Int(v) => {
-                                if *kind == Kind::Float {
-                                    Cell::Float(v as f64)
-                                } else {
-                                    Cell::Int(v)
-                                }
-                            }
-                            Cell::Float(v) => {
-                                let mapped = if is_floor { v.floor() } else { v.ceil() };
-                                if *kind == Kind::Int {
-                                    Cell::Int(mapped as i64)
-                                } else {
-                                    Cell::Float(mapped)
-                                }
-                            }
-                            _ => return Err(bad("FLOOR/CEIL requires numeric value")),
-                        }
-                    }
-                }
-            }
+            Self::ScalarFunc { func, args, kind } => Self::eval_native_scalar_func(
+                *func, args, kind, chunk, physical, env, cancel, patterns,
+            )?,
             Self::ScalarFallback(fb) => {
                 #[cfg(test)]
                 TEST_SCALAR_FALLBACK_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1355,6 +1212,224 @@ impl BoundExpr {
             _ => return Err(Error::unsupported("expression value outside fixed domain")),
         }
         Ok(value)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_native_scalar_func(
+        func: NativeScalarFunc,
+        args: &[BoundExpr],
+        kind: &Kind,
+        chunk: &DataChunk,
+        physical: usize,
+        env: &EvalEnv<'_>,
+        cancel: &AtomicBool,
+        patterns: &crate::like::Patterns,
+    ) -> Result<Cell> {
+        #[cfg(test)]
+        TEST_NATIVE_FUNC_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match func {
+            NativeScalarFunc::Coalesce => {
+                for arg in args {
+                    let val = arg.row_with_env(chunk, physical, env, cancel, patterns)?;
+                    if val != Cell::Null {
+                        return if arg.kind() == kind {
+                            Ok(val)
+                        } else {
+                            let utc = crate::time_zone::TimeZone::utc();
+                            crate::conditional::coerce(
+                                &Expr::Value(Value::Null),
+                                val,
+                                arg.kind(),
+                                kind,
+                                env.context.map_or(&utc, |context| context.time_zone),
+                                crate::string_cast::convert,
+                            )
+                        };
+                    }
+                }
+                Ok(Cell::Null)
+            }
+            NativeScalarFunc::NullIf => {
+                let left = args[0].row_with_env(chunk, physical, env, cancel, patterns)?;
+                if left == Cell::Null {
+                    return Ok(Cell::Null);
+                }
+                let right = args[1].row_with_env(chunk, physical, env, cancel, patterns)?;
+                if right != Cell::Null && crate::expr::compare(&left, &right)? == Ordering::Equal {
+                    Ok(Cell::Null)
+                } else {
+                    Ok(left)
+                }
+            }
+            NativeScalarFunc::Concat => {
+                let mut out = String::new();
+                for arg in args {
+                    match arg.row_with_env(chunk, physical, env, cancel, patterns)? {
+                        Cell::Null => return Ok(Cell::Null),
+                        Cell::Text(s) => crate::string_functions::append(&mut out, &s)?,
+                        _ => return Err(bad("CONCAT requires text")),
+                    }
+                }
+                Ok(Cell::Text(out))
+            }
+            NativeScalarFunc::ConcatWs => {
+                let sep = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("CONCAT_WS requires text")),
+                };
+                let mut out = String::new();
+                let mut first = true;
+                for arg in &args[1..] {
+                    match arg.row_with_env(chunk, physical, env, cancel, patterns)? {
+                        Cell::Null => continue,
+                        Cell::Text(s) => {
+                            if !first {
+                                crate::string_functions::append(&mut out, &sep)?;
+                            }
+                            crate::string_functions::append(&mut out, &s)?;
+                            first = false;
+                        }
+                        _ => return Err(bad("CONCAT_WS requires text")),
+                    }
+                }
+                Ok(Cell::Text(out))
+            }
+            NativeScalarFunc::Replace => {
+                let target = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("REPLACE requires text")),
+                };
+                let from = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("REPLACE requires text")),
+                };
+                let to = match args[2].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("REPLACE requires text")),
+                };
+                if from.is_empty() {
+                    return Ok(Cell::Text(target));
+                }
+                let mut out = String::new();
+                let mut rest = target.as_str();
+                while let Some(pos) = rest.find(&from) {
+                    crate::string_functions::append(&mut out, &rest[..pos])?;
+                    crate::string_functions::append(&mut out, &to)?;
+                    rest = &rest[pos + from.len()..];
+                }
+                crate::string_functions::append(&mut out, rest)?;
+                Ok(Cell::Text(out))
+            }
+            unary => {
+                let val = args[0].row_with_env(chunk, physical, env, cancel, patterns)?;
+                Self::apply_native_unary(unary, val, kind)
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn apply_native_unary(func: NativeScalarFunc, val: Cell, kind: &Kind) -> Result<Cell> {
+        if val == Cell::Null {
+            return Ok(Cell::Null);
+        }
+        match (func, val) {
+            (NativeScalarFunc::Lower, Cell::Text(s)) => {
+                Ok(Cell::Text(crate::string_functions::map_case(&s, false)?))
+            }
+            (NativeScalarFunc::Upper, Cell::Text(s)) => {
+                Ok(Cell::Text(crate::string_functions::map_case(&s, true)?))
+            }
+            (NativeScalarFunc::OctetLength, Cell::Text(s)) => {
+                Ok(Cell::Int(i64::try_from(s.len()).map_err(|_| {
+                    Error::new(1690, "22003", "BIGINT value is out of range")
+                })?))
+            }
+            (NativeScalarFunc::CharLength, Cell::Text(s)) => {
+                let count = s.chars().count();
+                if *kind == Kind::Uint64 {
+                    Ok(Cell::UInt(u64::try_from(count).map_err(|_| {
+                        Error::new(1690, "22003", "BIGINT value is out of range")
+                    })?))
+                } else {
+                    Ok(Cell::Int(i64::try_from(count).map_err(|_| {
+                        Error::new(1690, "22003", "BIGINT value is out of range")
+                    })?))
+                }
+            }
+            (NativeScalarFunc::Abs, Cell::Int(v)) => {
+                Ok(Cell::Int(v.checked_abs().ok_or_else(|| {
+                    Error::new(1690, "22003", "BIGINT value is out of range")
+                })?))
+            }
+            (NativeScalarFunc::Abs, Cell::Float(v)) => Ok(Cell::Float(v.abs())),
+            (NativeScalarFunc::Ltrim, Cell::Text(s)) => {
+                Ok(Cell::Text(s.trim_start_matches(' ').to_owned()))
+            }
+            (NativeScalarFunc::Rtrim, Cell::Text(s)) => {
+                Ok(Cell::Text(s.trim_end_matches(' ').to_owned()))
+            }
+            (NativeScalarFunc::Trim, Cell::Text(s)) => {
+                Ok(Cell::Text(s.trim_matches(' ').to_owned()))
+            }
+            (NativeScalarFunc::Reverse, Cell::Text(s)) => Ok(Cell::Text(s.chars().rev().collect())),
+            (NativeScalarFunc::Sign, Cell::Int(v)) => {
+                let s = v.signum();
+                Ok(if *kind == Kind::Float {
+                    Cell::Float(s as f64)
+                } else {
+                    Cell::Int(s)
+                })
+            }
+            (NativeScalarFunc::Sign, Cell::Float(v)) => {
+                let s = if v > 0.0 {
+                    1
+                } else if v < 0.0 {
+                    -1
+                } else {
+                    0
+                };
+                Ok(if *kind == Kind::Float {
+                    Cell::Float(s as f64)
+                } else {
+                    Cell::Int(s)
+                })
+            }
+            (NativeScalarFunc::Sqrt, Cell::Int(v)) => Ok(if v < 0 {
+                Cell::Null
+            } else {
+                Cell::Float((v as f64).sqrt())
+            }),
+            (NativeScalarFunc::Sqrt, Cell::Float(v)) => Ok(if v < 0.0 {
+                Cell::Null
+            } else {
+                Cell::Float(v.sqrt())
+            }),
+            (NativeScalarFunc::Floor | NativeScalarFunc::Ceil, Cell::Int(v)) => {
+                Ok(if *kind == Kind::Float {
+                    Cell::Float(v as f64)
+                } else {
+                    Cell::Int(v)
+                })
+            }
+            (NativeScalarFunc::Floor | NativeScalarFunc::Ceil, Cell::Float(v)) => {
+                let mapped = if matches!(func, NativeScalarFunc::Floor) {
+                    v.floor()
+                } else {
+                    v.ceil()
+                };
+                Ok(if *kind == Kind::Int {
+                    Cell::Int(mapped as i64)
+                } else {
+                    Cell::Float(mapped)
+                })
+            }
+            _ => Err(bad("scalar function argument type mismatch")),
+        }
     }
 }
 
@@ -1698,7 +1773,133 @@ impl BoundExpr {
                                 return Ok(());
                             }
                         }
-                        NativeScalarFunc::Coalesce | NativeScalarFunc::Concat => {}
+                        NativeScalarFunc::Sign => {
+                            if *kind == Kind::Int
+                                && let Some(FixedColumnSlice::Int(vals, validity, base)) =
+                                    col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid {
+                                        batch.push_projected_int(col_idx, None)?;
+                                    } else {
+                                        let v = vals[phys];
+                                        let s = if v > 0 {
+                                            1
+                                        } else if v < 0 {
+                                            -1
+                                        } else {
+                                            0
+                                        };
+                                        batch.push_projected_int(col_idx, Some(s))?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            if *kind == Kind::Int
+                                && let Some(FixedColumnSlice::Float(vals, validity, base)) =
+                                    col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid {
+                                        batch.push_projected_int(col_idx, None)?;
+                                    } else {
+                                        let v = vals[phys];
+                                        let s = if v > 0.0 {
+                                            1
+                                        } else if v < 0.0 {
+                                            -1
+                                        } else {
+                                            0
+                                        };
+                                        batch.push_projected_int(col_idx, Some(s))?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                        }
+                        NativeScalarFunc::Sqrt => {
+                            if *kind == Kind::Float
+                                && let Some(FixedColumnSlice::Float(vals, validity, base)) =
+                                    col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid || vals[phys] < 0.0 {
+                                        batch.push_projected_float(col_idx, None)?;
+                                    } else {
+                                        batch.push_projected_float(
+                                            col_idx,
+                                            Some(vals[phys].sqrt()),
+                                        )?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            if *kind == Kind::Float
+                                && let Some(FixedColumnSlice::Int(vals, validity, base)) =
+                                    col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid || vals[phys] < 0 {
+                                        batch.push_projected_float(col_idx, None)?;
+                                    } else {
+                                        batch.push_projected_float(
+                                            col_idx,
+                                            Some((vals[phys] as f64).sqrt()),
+                                        )?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                        }
+                        NativeScalarFunc::Coalesce
+                        | NativeScalarFunc::NullIf
+                        | NativeScalarFunc::Concat
+                        | NativeScalarFunc::ConcatWs
+                        | NativeScalarFunc::Replace => {}
                     }
                 } else if matches!(func, NativeScalarFunc::Coalesce)
                     && let [Self::Slot { slot, .. }, Self::Const(fallback)] = args.as_slice()

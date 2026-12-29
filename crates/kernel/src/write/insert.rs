@@ -686,7 +686,7 @@ pub(crate) fn stage_assigned_column_rows(
             ));
         }
         if ids.as_ref().is_none_or(RangeInclusive::is_empty) {
-            const MIN_WINDOW: usize = crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS;
+            const MIN_WINDOW: usize = crate::storage::column_catalog::BLOCK_MAX_ROWS;
             const PREFERRED_WINDOW: usize = 16 * MIN_WINDOW;
             // Only the unused suffix of this window is lost on a short source or error.
             let preferred =

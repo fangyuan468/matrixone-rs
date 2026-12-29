@@ -233,9 +233,51 @@ impl DerivedOp {
     }
 }
 
+/// Stateless chunk-level operator interface decoupling per-batch transformation
+/// from push/pull scheduling loops so pipeline stages can be composed or run
+/// concurrently across worker lanes.
+pub(super) trait VectorOperator: Sync {
+    type LocalState;
+
+    fn new_local_state(&self, exec: &ExecContext<'_, '_, '_>) -> Self::LocalState;
+
+    fn process_chunk(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        state: &mut Self::LocalState,
+        chunk: DataChunk,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()>;
+}
+
 pub(in crate::execute) struct FilterOp {
     pub(in crate::execute) input: Box<PhysicalOp>,
     pub(in crate::execute) predicate: BoundPredicate,
+}
+
+impl VectorOperator for FilterOp {
+    type LocalState = ExprScratch;
+
+    fn new_local_state(&self, exec: &ExecContext<'_, '_, '_>) -> Self::LocalState {
+        ExprScratch::new(exec.budget).with_division_by_zero(exec.eval_env.division_by_zero_is_error)
+    }
+
+    fn process_chunk(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        state: &mut Self::LocalState,
+        mut chunk: DataChunk,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let selected =
+            self.predicate
+                .select_with_env(&chunk, state, &exec.eval_env, exec.cancel)?;
+        if selected.len() == 0 {
+            return Ok(());
+        }
+        chunk.select(selected)?;
+        sink(chunk)
+    }
 }
 
 impl FilterOp {
@@ -244,20 +286,9 @@ impl FilterOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut scratch = ExprScratch::new(exec.budget)
-            .with_division_by_zero(exec.eval_env.division_by_zero_is_error);
-        self.input.execute(exec, &mut |mut chunk| {
-            let selected = self.predicate.select_with_env(
-                &chunk,
-                &mut scratch,
-                &exec.eval_env,
-                exec.cancel,
-            )?;
-            if selected.len() == 0 {
-                return Ok(());
-            }
-            chunk.select(selected)?;
-            sink(chunk)
+        let mut state = self.new_local_state(exec);
+        self.input.execute(exec, &mut |chunk| {
+            self.process_chunk(exec, &mut state, chunk, sink)
         })
     }
 }

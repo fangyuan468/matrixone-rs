@@ -87,6 +87,8 @@ mod text_tests;
 #[cfg(test)]
 mod unicode_name_storage_tests;
 
+pub use date::valid_canonical_calendar;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Feature bits stay zero until the corresponding external contracts pass.
