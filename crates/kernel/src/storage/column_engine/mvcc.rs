@@ -257,8 +257,10 @@ pub(crate) enum CommitOutcome {
 
 pub(crate) struct Publisher<'a> {
     /// Tests open a publisher to read and publish. Production uses the associated functions.
-    #[allow(dead_code)]
+    #[cfg(test)]
     db: &'a Database,
+    #[cfg(not(test))]
+    _marker: std::marker::PhantomData<&'a Database>,
 }
 
 impl<'a> Publisher<'a> {

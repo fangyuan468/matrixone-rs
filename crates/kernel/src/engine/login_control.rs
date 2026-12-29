@@ -93,7 +93,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         decode_state(value.value())?;
         let stored = stored.value();
         if stored == user_locks::BOOTSTRAP {
-            if !bootstrap::initialized(tx)? {
+            if !account_tables::bootstrap_initialized(tx)? {
                 return Err(storage("orphan bootstrap login attempts"));
             }
             continue;
@@ -137,7 +137,7 @@ fn inspect(
                 if attempt.tenant != 0 || attempt.user_id != 0 {
                     false
                 } else {
-                    let table = $tx.open_table(bootstrap::BOOTSTRAP).map_err(storage)?;
+                    let table = $tx.open_table(account_tables::BOOTSTRAP).map_err(storage)?;
                     table
                         .get("name")
                         .map_err(storage)?

@@ -176,7 +176,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         decode(value.value())?;
         let stored = stored.value();
         if stored == user_locks::BOOTSTRAP {
-            if !bootstrap::initialized(tx)? {
+            if !account_tables::bootstrap_initialized(tx)? {
                 return Err(storage("orphan bootstrap password history"));
             }
             continue;

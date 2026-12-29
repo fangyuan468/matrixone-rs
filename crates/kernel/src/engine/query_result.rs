@@ -97,8 +97,8 @@ fn deserialize_sources<'de, D: serde::Deserializer<'de>>(
 
 pub(super) struct Store {
     db: Database,
-    globals: RwLock<BTreeMap<u64, Settings>>,
-    writing: Mutex<()>,
+    globals: crate::lock_order::OrderedRwLock<BTreeMap<u64, Settings>>,
+    writing: crate::lock_order::OrderedMutex<()>,
 }
 
 pub(super) struct SaveDecision<'a> {
@@ -388,8 +388,14 @@ impl Store {
         tx.commit().map_err(storage)?;
         Ok(Arc::new(Self {
             db,
-            globals: RwLock::new(globals),
-            writing: Mutex::new(()),
+            globals: crate::lock_order::OrderedRwLock::new(
+                crate::lock_order::LockLevel::QueryResultGlobals,
+                globals,
+            ),
+            writing: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::QueryResultWriting,
+                (),
+            ),
         }))
     }
 

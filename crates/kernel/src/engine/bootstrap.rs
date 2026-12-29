@@ -1,21 +1,14 @@
 //! System bootstrap verifier, shared by trusted handshakes and ALTER USER.
 use super::*;
-use crate::kv::{ReadableTableMetadata, TableDefinition};
+use crate::kv::ReadableTableMetadata;
 
-pub(super) const BOOTSTRAP: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("system_bootstrap_v1");
-const UNINITIALIZED: &str = "uninitialized";
+pub(super) use super::account_tables::{
+    BOOTSTRAP, BOOTSTRAP_UNINITIALIZED as UNINITIALIZED, bootstrap_present,
+};
 const MAX_NAME: usize = 16_384;
 
 fn name_valid(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME && !name.contains([':', '#', '\0'])
-}
-
-fn bootstrap_present(tx: &WriteTransaction) -> Result<bool> {
-    Ok(tx
-        .list_tables()
-        .map_err(storage)?
-        .any(|table| table.name() == BOOTSTRAP.name()))
 }
 
 pub(super) fn matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
@@ -36,15 +29,6 @@ pub(super) fn matches_if_present(tx: &WriteTransaction, name: &str) -> Result<bo
         return Ok(false);
     }
     matches(tx, name)
-}
-
-pub(super) fn initialized(tx: &WriteTransaction) -> Result<bool> {
-    if !bootstrap_present(tx)? {
-        return Ok(false);
-    }
-    let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
-    Ok(table.get(UNINITIALIZED).map_err(storage)?.is_none()
-        && table.get("name").map_err(storage)?.is_some())
 }
 
 pub(super) fn set_verifier(tx: &WriteTransaction, verifier: &[u8; 20]) -> Result<()> {

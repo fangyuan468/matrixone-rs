@@ -4,7 +4,7 @@ use std::{
     io,
     ops::Bound,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -297,17 +297,21 @@ struct Entry<T> {
 }
 enum Undo {
     // The charge is held so its destructor releases the reservation.
-    Kv(
-        SqlKey,
-        Option<Entry<Option<Payload>>>,
-        #[allow(dead_code)] Charge,
-    ),
-    Column(
-        ColumnKey,
-        Option<Entry<ColumnDelta>>,
-        #[allow(dead_code)] Charge,
-    ),
-    NewBinding(u64, String, #[allow(dead_code)] Charge),
+    Kv {
+        key: SqlKey,
+        old: Option<Entry<Option<Payload>>>,
+        _charge: Charge,
+    },
+    Column {
+        key: ColumnKey,
+        old: Option<Entry<ColumnDelta>>,
+        _charge: Charge,
+    },
+    NewBinding {
+        tenant: u64,
+        name: String,
+        _charge: Charge,
+    },
 }
 #[derive(Default)]
 pub(crate) struct SqlWriteState {
@@ -336,7 +340,7 @@ impl SqlWriteState {
 }
 
 pub(crate) struct SqlWrites {
-    state: Mutex<SqlWriteState>,
+    state: crate::lock_order::OrderedMutex<SqlWriteState>,
     budget: Arc<TxnBudget>,
 }
 impl Default for SqlWrites {
@@ -353,7 +357,10 @@ impl SqlWrites {
     }
     pub(crate) fn new(budget: Arc<TxnBudget>) -> Self {
         Self {
-            state: Mutex::new(SqlWriteState::default()),
+            state: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::SqlWritesState,
+                SqlWriteState::default(),
+            ),
             budget,
         }
     }
@@ -387,7 +394,11 @@ impl SqlWrites {
                 _charge: entry,
             },
         );
-        state.undo.push(Undo::Kv(key, old, undo));
+        state.undo.push(Undo::Kv {
+            key,
+            old,
+            _charge: undo,
+        });
         Ok(())
     }
     pub(crate) fn get_kv(&self, key: &[u8]) -> Option<Option<Payload>> {
@@ -460,7 +471,11 @@ impl SqlWrites {
                 },
             );
         }
-        state.undo.push(Undo::Column(key, old, undo));
+        state.undo.push(Undo::Column {
+            key,
+            old,
+            _charge: undo,
+        });
         Ok(())
     }
     pub(crate) fn get_column(&self, key: &ColumnKey) -> Option<ColumnDelta> {
@@ -504,7 +519,11 @@ impl SqlWrites {
                 _charge: entry,
             },
         );
-        s.undo.push(Undo::NewBinding(tenant, name, undo));
+        s.undo.push(Undo::NewBinding {
+            tenant,
+            name,
+            _charge: undo,
+        });
         Ok(())
     }
     /// Copy the live column map without reserving more workspace. A full
@@ -529,13 +548,13 @@ impl SqlWrites {
         assert!(checkpoint <= s.undo.len());
         while s.undo.len() > checkpoint {
             match s.undo.pop().unwrap() {
-                Undo::Kv(k, old, _) => {
+                Undo::Kv { key: k, old, .. } => {
                     s.kv.remove(&k);
                     if let Some(v) = old {
                         s.kv.insert(k, v);
                     }
                 }
-                Undo::Column(k, old, _) => {
+                Undo::Column { key: k, old, .. } => {
                     if let Some(v) = s.columns.remove(&k)
                         && let Some(o) = v.value.origin
                     {
@@ -548,7 +567,9 @@ impl SqlWrites {
                         s.columns.insert(k, v);
                     }
                 }
-                Undo::NewBinding(t, n, _) => {
+                Undo::NewBinding {
+                    tenant: t, name: n, ..
+                } => {
                     s.bindings.remove(&(t, n));
                 }
             }
@@ -609,7 +630,7 @@ impl SqlWrites {
         ))
     }
 
-    pub(crate) fn read_state(&self) -> std::sync::MutexGuard<'_, SqlWriteState> {
+    pub(crate) fn read_state(&self) -> crate::lock_order::OrderedMutexGuard<'_, SqlWriteState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

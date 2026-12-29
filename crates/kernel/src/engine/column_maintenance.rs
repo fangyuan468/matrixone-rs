@@ -31,7 +31,7 @@ struct State {
     config: Config,
 }
 struct Shared {
-    state: Mutex<State>,
+    state: crate::lock_order::OrderedMutex<State>,
     changed: Condvar,
 }
 pub(super) struct Maintenance {
@@ -45,11 +45,14 @@ impl Maintenance {
         read_points: Arc<read_points::ReadPoints>,
     ) -> Result<Self> {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                stop: false,
-                wake: true,
-                config: Config::default(),
-            }),
+            state: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::ColumnMaintenanceState,
+                State {
+                    stop: false,
+                    wake: true,
+                    config: Config::default(),
+                },
+            ),
             changed: Condvar::new(),
         });
         let state = shared.clone();
@@ -131,10 +134,12 @@ fn pace(db: &Database, shared: &Shared, stopped: &AtomicBool) -> bool {
             return false;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let (next, _) = shared
-            .changed
-            .wait_timeout(state, remaining.min(Duration::from_millis(50)))
-            .unwrap_or_else(|e| e.into_inner());
+        let (next, _) = crate::lock_order::OrderedMutex::wait_timeout(
+            &shared.changed,
+            state,
+            remaining.min(Duration::from_millis(50)),
+        )
+        .unwrap_or_else(|e| e.into_inner());
         state = next;
     }
     !state.stop && !stopped.load(Ordering::Acquire)
@@ -213,10 +218,9 @@ fn run(
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             while !state.stop && !state.wake {
                 let period = state.config.period;
-                let (next, timeout) = shared
-                    .changed
-                    .wait_timeout(state, period)
-                    .unwrap_or_else(|e| e.into_inner());
+                let (next, timeout) =
+                    crate::lock_order::OrderedMutex::wait_timeout(&shared.changed, state, period)
+                        .unwrap_or_else(|e| e.into_inner());
                 state = next;
                 if timeout.timed_out() {
                     break;

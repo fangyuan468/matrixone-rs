@@ -8,6 +8,28 @@ use serde::{Deserialize, Serialize};
 pub(super) const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
 pub(super) const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
 pub(super) const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
+pub(super) const BOOTSTRAP: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("system_bootstrap_v1");
+pub(super) const BOOTSTRAP_UNINITIALIZED: &str = "uninitialized";
+
+pub(super) fn bootstrap_present(tx: &WriteTransaction) -> Result<bool> {
+    Ok(tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|table| table.name() == BOOTSTRAP.name()))
+}
+
+pub(super) fn bootstrap_initialized(tx: &WriteTransaction) -> Result<bool> {
+    if !bootstrap_present(tx)? {
+        return Ok(false);
+    }
+    let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+    Ok(table
+        .get(BOOTSTRAP_UNINITIALIZED)
+        .map_err(storage)?
+        .is_none()
+        && table.get("name").map_err(storage)?.is_some())
+}
 pub(super) const MAX_COMMENT_CHARS: usize = 256;
 // The original administrator and framing budget plus worst-case JSON
 // escaping of the comment (six bytes per control character).

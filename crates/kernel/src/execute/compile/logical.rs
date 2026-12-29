@@ -463,6 +463,7 @@ impl LogicalPlan {
                             expr.as_ref(),
                             BoundExpr::Const(scalar)
                                 if matches!(scalar.value(), crate::types::Cell::Int(v) if *v != 0)
+                                    || matches!(scalar.value(), crate::types::Cell::UInt(v) if *v != 0)
                         )
                 ) {
                     return input.optimize();
@@ -553,7 +554,9 @@ impl LogicalPlan {
                         let mut build_preds = Vec::new();
                         let mut remaining = Vec::new();
                         for mut pred in conjuncts {
-                            if pred.try_remap_optional_slots(&probe_map) {
+                            if !pred.is_infallible_for_pushdown() || !pred.references_any_slot() {
+                                remaining.push(pred);
+                            } else if pred.try_remap_optional_slots(&probe_map) {
                                 probe_preds.push(pred);
                             } else if pred.try_remap_optional_slots(&build_map) {
                                 build_preds.push(pred);
@@ -712,13 +715,23 @@ impl LogicalPlan {
                     limit: None,
                     offset: 0,
                     output_schema,
-                } => Self::Sort {
-                    input: sort_input,
-                    keys,
-                    limit,
-                    offset,
-                    output_schema,
-                },
+                } => {
+                    if limit == Some(0) {
+                        Self::Limit {
+                            input: sort_input,
+                            limit: Some(0),
+                            offset: 0,
+                        }
+                    } else {
+                        Self::Sort {
+                            input: sort_input,
+                            keys,
+                            limit,
+                            offset,
+                            output_schema,
+                        }
+                    }
+                }
                 Self::Project {
                     input: proj_input,
                     exprs,
@@ -1118,5 +1131,67 @@ mod tests {
             },
             _ => panic!("expected Project above Top-N Sort"),
         }
+    }
+
+    #[test]
+    fn logical_limit_zero_eliminates_unbounded_sort() {
+        let schema = crate::execute::schema(vec![crate::types::Kind::Int]);
+        let plan = LogicalPlan::Limit {
+            input: Box::new(LogicalPlan::Sort {
+                input: Box::new(LogicalPlan::OneRow),
+                keys: vec![],
+                limit: None,
+                offset: 0,
+                output_schema: schema,
+            }),
+            limit: Some(0),
+            offset: 0,
+        };
+        match plan.lower() {
+            PhysicalOp::Limit(lim) => {
+                assert_eq!(lim.limit, Some(0));
+                assert!(matches!(*lim.input, PhysicalOp::OneRow));
+            }
+            _ => panic!("expected Limit(0) directly over OneRow without Sort"),
+        }
+    }
+
+    #[test]
+    fn logical_fallible_predicate_does_not_push_below_inner_hash_join() {
+        use sqlparser::ast::BinaryOperator;
+        let fallible_pred = BoundPredicate::Compare {
+            left: Box::new(BoundExpr::ScalarBinary {
+                op: BinaryOperator::Divide,
+                left: Box::new(BoundExpr::Slot {
+                    slot: crate::batch::SlotId(0),
+                    kind: crate::types::Kind::Int,
+                }),
+                right: Box::new(BoundExpr::Slot {
+                    slot: crate::batch::SlotId(1),
+                    kind: crate::types::Kind::Int,
+                }),
+                kind: crate::types::Kind::Float,
+            }),
+            op: BinaryOperator::Gt,
+            right: Box::new(BoundExpr::Slot {
+                slot: crate::batch::SlotId(0),
+                kind: crate::types::Kind::Int,
+            }),
+        };
+        assert!(!fallible_pred.is_infallible_for_pushdown());
+
+        let safe_pred = BoundPredicate::Compare {
+            left: Box::new(BoundExpr::Slot {
+                slot: crate::batch::SlotId(0),
+                kind: crate::types::Kind::Int,
+            }),
+            op: BinaryOperator::Gt,
+            right: Box::new(BoundExpr::Slot {
+                slot: crate::batch::SlotId(1),
+                kind: crate::types::Kind::Int,
+            }),
+        };
+        assert!(safe_pred.is_infallible_for_pushdown());
+        assert!(safe_pred.references_any_slot());
     }
 }

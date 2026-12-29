@@ -91,7 +91,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         return Err(storage("missing or unexpected user lock metadata"));
     }
     let locks = tx.open_table(LOCKS).map_err(storage)?;
-    let users = tx.open_table(roles::USERS).map_err(storage)?;
+    let users = tx.open_table(account_tables::USERS).map_err(storage)?;
     let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
     for entry in locks.iter().map_err(storage)? {
         let (key, marker) = entry.map_err(storage)?;
@@ -100,7 +100,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
             return Err(storage("invalid user lock metadata"));
         }
         if key == BOOTSTRAP {
-            if !bootstrap::initialized(tx)? {
+            if !account_tables::bootstrap_initialized(tx)? {
                 return Err(storage("orphan bootstrap lock"));
             }
             continue;

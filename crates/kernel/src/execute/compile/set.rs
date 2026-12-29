@@ -13,7 +13,7 @@ use crate::{
     context::EvalContext,
     execute::{
         expression::BoundExpr,
-        physical::{LimitOp, PhysicalOp, PhysicalPlan, SortOp},
+        physical::{PhysicalOp, PhysicalPlan},
         set::{SetBranch, SetCast, SetOp, union_kind},
     },
     sort::SortDirection,
@@ -265,21 +265,22 @@ fn apply_outer_clauses(
             },
         ));
     }
-    Ok(if !keys.is_empty() {
-        PhysicalOp::Sort(SortOp {
-            input: Box::new(root),
+    let mut plan = super::logical::LogicalPlan::from_physical(root);
+    if !keys.is_empty() {
+        plan = super::logical::LogicalPlan::Sort {
+            input: Box::new(plan),
             keys,
-            limit,
-            offset,
+            limit: None,
+            offset: 0,
             output_schema: schema.clone(),
-        })
-    } else if limit.is_some() || offset != 0 {
-        PhysicalOp::Limit(LimitOp {
-            input: Box::new(root),
+        };
+    }
+    if limit.is_some() || offset != 0 {
+        plan = super::logical::LogicalPlan::Limit {
+            input: Box::new(plan),
             limit,
             offset,
-        })
-    } else {
-        root
-    })
+        };
+    }
+    Ok(plan.lower())
 }

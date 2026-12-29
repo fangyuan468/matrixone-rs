@@ -49,11 +49,11 @@ pub(super) fn actor_name(
         return Ok(identity.user.clone());
     }
     if tenant == 0 {
-        if !super::bootstrap::initialized(tx)? {
+        if !super::account_tables::bootstrap_initialized(tx)? {
             return Ok(String::new());
         }
         let table = tx
-            .open_table(super::bootstrap::BOOTSTRAP)
+            .open_table(super::account_tables::BOOTSTRAP)
             .map_err(storage)?;
         let name = table
             .get("name")
@@ -203,7 +203,7 @@ pub(super) fn execute(
         ));
     }
     if session.principal.is_some() {
-        return Err(roles::denied());
+        return Err(super::account_tables::denied());
     }
     if prepare
         || !params.is_empty()

@@ -1,12 +1,14 @@
 //! Immutable local objects for independently addressable MCOL column blocks.
 //! The catalog publishes references only after `persist` succeeds.
+use crate::lock_order::{LockLevel, OrderedMutex, OrderedMutexGuard};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{Arc, OnceLock, TryLockError};
 
 const HEADER: u64 = 32;
 const ENTRY: u64 = 32;
@@ -23,8 +25,11 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 pub(crate) static FAIL_AFTER_PAYLOAD_ONCE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+const CACHE_SHARDS: usize = 16;
 const CACHE_HANDLES: usize = 512;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
+const SHARD_CACHE_HANDLES: usize = CACHE_HANDLES / CACHE_SHARDS;
+const SHARD_CACHE_BYTES: usize = CACHE_BYTES / CACHE_SHARDS;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileIdentity {
@@ -90,8 +95,8 @@ impl ObjectCache {
     }
     fn insert(&mut self, path: PathBuf, entry: Arc<CachedObject>) {
         self.remove(&path);
-        while self.entries.len() >= CACHE_HANDLES
-            || self.bytes + entry.directory.len() > CACHE_BYTES
+        while self.entries.len() >= SHARD_CACHE_HANDLES
+            || self.bytes + entry.directory.len() > SHARD_CACHE_BYTES
         {
             let Some((_, oldest_path)) = self.lru.pop_first() else {
                 return;
@@ -108,9 +113,23 @@ impl ObjectCache {
     }
 }
 
-fn cache() -> &'static Mutex<ObjectCache> {
-    static CACHE: OnceLock<Mutex<ObjectCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(ObjectCache::default()))
+fn cache_shards() -> &'static [OrderedMutex<ObjectCache>; CACHE_SHARDS] {
+    static CACHE: OnceLock<[OrderedMutex<ObjectCache>; CACHE_SHARDS]> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::array::from_fn(|_| {
+            OrderedMutex::new(LockLevel::ObjectCacheShard, ObjectCache::default())
+        })
+    })
+}
+
+fn shard_index(path: &Path) -> usize {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    (hasher.finish() as usize) & (CACHE_SHARDS - 1)
+}
+
+fn cache_for(path: &Path) -> &'static OrderedMutex<ObjectCache> {
+    &cache_shards()[shard_index(path)]
 }
 
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
@@ -119,12 +138,13 @@ static CACHE_LOCK_WAITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_ERRORS: AtomicU64 = AtomicU64::new(0);
 static CACHE_CANCELLATIONS: AtomicU64 = AtomicU64::new(0);
 
-fn cache_lock() -> MutexGuard<'static, ObjectCache> {
-    match cache().try_lock() {
+fn cache_lock(path: &Path) -> OrderedMutexGuard<'static, ObjectCache> {
+    let shard = cache_for(path);
+    match shard.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::WouldBlock) => {
             CACHE_LOCK_WAITS.fetch_add(1, Ordering::Relaxed);
-            cache().lock().unwrap_or_else(|err| err.into_inner())
+            shard.lock().unwrap_or_else(|err| err.into_inner())
         }
         Err(TryLockError::Poisoned(err)) => err.into_inner(),
     }
@@ -132,8 +152,23 @@ fn cache_lock() -> MutexGuard<'static, ObjectCache> {
 
 #[cfg(test)]
 pub(crate) fn with_cache_lock_for_test<T>(run: impl FnOnce() -> T) -> T {
-    let _guard = cache_lock();
-    run()
+    // Acquire all shards in fixed index order via try_lock/lock so test callers
+    // can deterministically pause any cached object path without triggering
+    // same-level assertions across shards.
+    let mut guards = Vec::with_capacity(CACHE_SHARDS);
+    for shard in cache_shards() {
+        let g = loop {
+            match shard.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(err)) => break err.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+            }
+        };
+        guards.push(g);
+    }
+    let out = run();
+    drop(guards);
+    out
 }
 
 #[cfg(test)]
@@ -181,11 +216,11 @@ fn cached_object_with_io(
                     if io.is_some() {
                         // Another installation may hold this lock during metadata I/O.
                         // The failed path is revalidated on its next access.
-                        if let Ok(mut cache) = cache().try_lock() {
+                        if let Ok(mut cache) = cache_for(path).try_lock() {
                             cache.remove(path);
                         }
                     } else {
-                        cache_lock().remove(path);
+                        cache_lock(path).remove(path);
                     }
                     Err::<(), _>(io::Error::other("cache cleanup after failed read"))
                 });
@@ -194,7 +229,8 @@ fn cached_object_with_io(
         }
     };
     // The guard must be dropped inside the handoff, before reacquiring CPU.
-    let hit = super::column_engine_read::scan_io(io, || Ok(cache_lock().touch(path, identity)))?;
+    let hit =
+        super::column_engine_read::scan_io(io, || Ok(cache_lock(path).touch(path, identity)))?;
     if let Some(hit) = hit {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Ok((hit, 0));
@@ -268,13 +304,12 @@ fn cached_object_with_io(
         directory_offset,
         directory,
     });
-    // Serialize installation and identity recheck with GC; return only after
-    // dropping the guard so CPU reacquisition cannot block other readers.
+    // Revalidate file identity outside the shard lock, then install under the shard lock.
     super::column_engine_read::scan_io(io, || {
-        let mut cache = cache_lock();
         if FileIdentity::from_metadata(&fs::metadata(path)?) != identity {
             return Err(invalid("object changed during open"));
         }
+        let mut cache = cache_lock(path);
         cache.insert(path.to_owned(), Arc::clone(&entry));
         Ok(())
     })?;
@@ -488,7 +523,8 @@ impl ColumnObjects {
     }
 
     pub(crate) fn evict(&self, object_id: u64) {
-        cache_lock().remove(&self.path(object_id));
+        let path = self.path(object_id);
+        cache_lock(&path).remove(&path);
     }
 
     fn temporary(&self) -> io::Result<(TempFile, File)> {
@@ -690,7 +726,8 @@ impl ColumnObjects {
 
     #[cfg(test)]
     pub(crate) fn evict_for_test(&self, id: u64) {
-        cache_lock().remove(&self.path(id));
+        let path = self.path(id);
+        cache_lock(&path).remove(&path);
     }
 
     pub(crate) fn read(&self, range: &ObjectRange, budget: usize) -> io::Result<Vec<u8>> {
@@ -1241,15 +1278,17 @@ mod tests {
             objects.read(&range, 4096).unwrap();
         }
         {
-            let cache = cache_lock();
-            assert!(cache.entries.len() <= CACHE_HANDLES);
-            assert!(cache.bytes <= CACHE_BYTES);
-            assert!(
-                !cache
-                    .entries
-                    .iter()
-                    .any(|(path, _)| *path == objects.path(1))
-            );
+            let mut total_entries = 0usize;
+            let mut total_bytes = 0usize;
+            for shard in cache_shards() {
+                let cache = shard.lock().unwrap();
+                total_entries += cache.entries.len();
+                total_bytes += cache.bytes;
+            }
+            assert!(total_entries <= CACHE_HANDLES);
+            assert!(total_bytes <= CACHE_BYTES);
+            let p1 = objects.path(1);
+            assert!(!cache_lock(&p1).entries.contains_key(&p1));
         }
         let metrics_before_error = cache_metrics_for_test();
         objects.read(&range, 4096).unwrap();
@@ -1259,14 +1298,8 @@ mod tests {
             io::ErrorKind::NotFound
         );
         assert!(cache_metrics_for_test().3 > metrics_before_error.3);
-        assert!(
-            !cache()
-                .lock()
-                .unwrap()
-                .entries
-                .iter()
-                .any(|(path, _)| *path == objects.path(1))
-        );
+        let p1 = objects.path(1);
+        assert!(!cache_for(&p1).lock().unwrap().entries.contains_key(&p1));
     }
 
     #[test]
@@ -1288,25 +1321,12 @@ mod tests {
         let held = cached_object(&objects.path(777), 777, usize::MAX)
             .unwrap()
             .0;
-        assert!(
-            cache()
-                .lock()
-                .unwrap()
-                .entries
-                .iter()
-                .any(|(path, _)| *path == objects.path(777))
-        );
+        let p777 = objects.path(777);
+        assert!(cache_for(&p777).lock().unwrap().entries.contains_key(&p777));
         drop(snapshot);
         assert_eq!(reclaim_unreachable_objects(&db).unwrap(), 1);
         assert!(!objects.path(777).exists());
-        assert!(
-            !cache()
-                .lock()
-                .unwrap()
-                .entries
-                .iter()
-                .any(|(path, _)| *path == objects.path(777))
-        );
+        assert!(!cache_for(&p777).lock().unwrap().entries.contains_key(&p777));
         // A concurrent reader may retain its own Arc until its read completes.
         assert_eq!(Arc::strong_count(&held), 1);
         drop(held);

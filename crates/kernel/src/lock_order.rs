@@ -2,9 +2,13 @@
 //! inversions during tests without adding release-mode overhead.
 //!
 //! Canonical acquisition order (strictly ascending when nested on one thread):
-//!   RocksCommit(1) -> WriteGate(2) -> VisibilityGate(3) -> VisibilityReaderGate(4)
-//!   -> ColumnProtection(5) -> ColumnAux(6) -> RowLocks(7) -> RocksWriting(8)
-//!   -> BlockIndexedCache(9) -> RowLockCharges(10) -> ReadPoints(11)
+//!   AdminSessions(0) -> TemporaryDatabaseVersions(1) -> QueryResultGlobals(2)
+//!   -> QueryResultWriting(3) -> RocksCommit(4) -> WriteGate(5) -> VisibilityGate(6)
+//!   -> VisibilityReaderGate(7) -> SqlWritesState(8) -> ColumnProtection(9)
+//!   -> ColumnAux(10) -> RowLocks(11) -> RocksWriting(12) -> BlockIndexedCache(13)
+//!   -> RowLockCharges(14) -> ReadPoints(15) -> PrivilegeCacheGlobals(16)
+//!   -> ProtectedDatabasesGlobals(17) -> ColumnMaintenanceState(18)
+//!   -> ObjectCacheShard(19)
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{
@@ -15,17 +19,26 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LockLevel {
-    RocksCommit = 1,
-    WriteGate = 2,
-    VisibilityGate = 3,
-    VisibilityReaderGate = 4,
-    ColumnProtection = 5,
-    ColumnAux = 6,
-    RowLocks = 7,
-    RocksWriting = 8,
-    BlockIndexedCache = 9,
-    RowLockCharges = 10,
-    ReadPoints = 11,
+    AdminSessions = 0,
+    TemporaryDatabaseVersions = 1,
+    QueryResultGlobals = 2,
+    QueryResultWriting = 3,
+    RocksCommit = 4,
+    WriteGate = 5,
+    VisibilityGate = 6,
+    VisibilityReaderGate = 7,
+    SqlWritesState = 8,
+    ColumnProtection = 9,
+    ColumnAux = 10,
+    RowLocks = 11,
+    RocksWriting = 12,
+    BlockIndexedCache = 13,
+    RowLockCharges = 14,
+    ReadPoints = 15,
+    PrivilegeCacheGlobals = 16,
+    ProtectedDatabasesGlobals = 17,
+    ColumnMaintenanceState = 18,
+    ObjectCacheShard = 19,
 }
 
 #[cfg(debug_assertions)]
@@ -55,6 +68,33 @@ mod inner {
         LockOrderGuard { level }
     }
 
+    /// Record a non-blocking `try_lock`/`try_read` acquisition on the thread-local
+    /// stack without asserting against higher already-held locks (since non-blocking
+    /// acquisition cannot deadlock), while ensuring subsequent blocking acquisitions
+    /// of lower levels are still caught.
+    pub(crate) fn enter_nonblocking(level: LockLevel) -> LockOrderGuard {
+        HELD.with(|held| {
+            held.borrow_mut().push(level);
+        });
+        LockOrderGuard { level }
+    }
+
+    /// Check whether `level` can be re-entered without panicking while a mutex
+    /// guard is still held (preventing mutex poisoning on lock-order violations).
+    pub(crate) fn check_can_enter(level: LockLevel) -> Result<(), String> {
+        HELD.with(|held| {
+            let stack = held.borrow();
+            if let Some(&top) = stack.last()
+                && top >= level
+            {
+                return Err(format!(
+                    "lock order violation: attempting to acquire {level:?} while holding {top:?} (stack: {stack:?})"
+                ));
+            }
+            Ok(())
+        })
+    }
+
     impl Drop for LockOrderGuard {
         fn drop(&mut self) {
             HELD.with(|held| {
@@ -77,9 +117,19 @@ mod inner {
     pub(crate) fn enter(_level: LockLevel) -> LockOrderGuard {
         LockOrderGuard
     }
+
+    #[inline(always)]
+    pub(crate) fn enter_nonblocking(_level: LockLevel) -> LockOrderGuard {
+        LockOrderGuard
+    }
+
+    #[inline(always)]
+    pub(crate) fn check_can_enter(_level: LockLevel) -> Result<(), String> {
+        Ok(())
+    }
 }
 
-pub(crate) use inner::{LockOrderGuard, enter};
+pub(crate) use inner::{LockOrderGuard, check_can_enter, enter, enter_nonblocking};
 
 /// A `Mutex<T>` paired with a compile-time `LockLevel` so callers cannot forget
 /// to verify lock ordering or leave stale frames on the thread-local stack
@@ -123,22 +173,38 @@ impl<T> OrderedMutex<T> {
 
     /// Non-blocking try_lock never waits, so it cannot participate in a lock-order
     /// deadlock; if acquired, it still pushes the level onto the thread-local stack
-    /// so subsequent nested acquisitions are validated.
+    /// so subsequent nested blocking acquisitions are validated.
     pub(crate) fn try_lock(&self) -> TryLockResult<OrderedMutexGuard<'_, T>> {
         match self.inner.try_lock() {
             Ok(guard) => Ok(OrderedMutexGuard {
                 guard,
-                _order: enter(self.level),
+                _order: enter_nonblocking(self.level),
                 level: self.level,
             }),
             Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
             Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(PoisonError::new(
                 OrderedMutexGuard {
                     guard: poisoned.into_inner(),
-                    _order: enter(self.level),
+                    _order: enter_nonblocking(self.level),
                     level: self.level,
                 },
             ))),
+        }
+    }
+
+    fn reenter_after_wait<'a>(
+        level: LockLevel,
+        guard: MutexGuard<'a, T>,
+    ) -> OrderedMutexGuard<'a, T> {
+        if let Err(msg) = check_can_enter(level) {
+            drop(guard);
+            panic!("{msg}");
+        }
+        let order = enter(level);
+        OrderedMutexGuard {
+            guard,
+            _order: order,
+            level,
         }
     }
 
@@ -156,24 +222,12 @@ impl<T> OrderedMutex<T> {
         } = guard;
         drop(_order);
         let result = condvar.wait_timeout(raw, dur);
-        let order = enter(level);
         match result {
-            Ok((next, timeout)) => Ok((
-                OrderedMutexGuard {
-                    guard: next,
-                    _order: order,
-                    level,
-                },
-                timeout,
-            )),
+            Ok((next, timeout)) => Ok((Self::reenter_after_wait(level, next), timeout)),
             Err(poisoned) => {
                 let (next, timeout) = poisoned.into_inner();
                 Err(PoisonError::new((
-                    OrderedMutexGuard {
-                        guard: next,
-                        _order: order,
-                        level,
-                    },
+                    Self::reenter_after_wait(level, next),
                     timeout,
                 )))
             }
@@ -195,18 +249,12 @@ impl<T> OrderedMutex<T> {
         } = guard;
         drop(_order);
         let result = condvar.wait_while(raw, condition);
-        let order = enter(level);
         match result {
-            Ok(next) => Ok(OrderedMutexGuard {
-                guard: next,
-                _order: order,
+            Ok(next) => Ok(Self::reenter_after_wait(level, next)),
+            Err(poisoned) => Err(PoisonError::new(Self::reenter_after_wait(
                 level,
-            }),
-            Err(poisoned) => Err(PoisonError::new(OrderedMutexGuard {
-                guard: poisoned.into_inner(),
-                _order: order,
-                level,
-            })),
+                poisoned.into_inner(),
+            ))),
         }
     }
 
@@ -227,24 +275,12 @@ impl<T> OrderedMutex<T> {
         } = guard;
         drop(_order);
         let result = condvar.wait_timeout_while(raw, dur, condition);
-        let order = enter(level);
         match result {
-            Ok((next, timeout)) => Ok((
-                OrderedMutexGuard {
-                    guard: next,
-                    _order: order,
-                    level,
-                },
-                timeout,
-            )),
+            Ok((next, timeout)) => Ok((Self::reenter_after_wait(level, next), timeout)),
             Err(poisoned) => {
                 let (next, timeout) = poisoned.into_inner();
                 Err(PoisonError::new((
-                    OrderedMutexGuard {
-                        guard: next,
-                        _order: order,
-                        level,
-                    },
+                    Self::reenter_after_wait(level, next),
                     timeout,
                 )))
             }
@@ -296,13 +332,13 @@ impl<T> OrderedRwLock<T> {
         match self.inner.try_read() {
             Ok(guard) => Ok(OrderedRwLockReadGuard {
                 guard,
-                _order: None,
+                _order: Some(enter_nonblocking(self.level)),
             }),
             Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
             Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(PoisonError::new(
                 OrderedRwLockReadGuard {
                     guard: poisoned.into_inner(),
-                    _order: None,
+                    _order: Some(enter_nonblocking(self.level)),
                 },
             ))),
         }
@@ -391,5 +427,15 @@ mod tests {
         let (mut g, _) = OrderedMutex::wait_timeout(&cv, g, Duration::from_millis(1)).unwrap();
         *g += 1;
         assert_eq!(*g, 1);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "lock order violation")]
+    fn try_read_tracks_held_level_for_subsequent_blocking_locks() {
+        let rw = OrderedRwLock::new(LockLevel::ColumnProtection, 1u32);
+        let low = OrderedMutex::new(LockLevel::WriteGate, 2u32);
+        let _r = rw.try_read().unwrap();
+        let _l = low.lock().unwrap();
     }
 }

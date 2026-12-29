@@ -711,10 +711,16 @@ FORBIDDEN_SUBMODULE_EDGES = (
     ("engine", "password_history", "roles"),
     ("engine", "login_control", "roles"),
     ("engine", "subquery", "select_lock"),
+    ("engine", "multi_update", "select_source"),
+    ("engine", "user_locks", "roles"),
+    ("engine", "user_locks", "bootstrap"),
+    ("engine", "password_history", "bootstrap"),
+    ("engine", "login_control", "bootstrap"),
+    ("engine", "password_policy", "bootstrap"),
 )
 
 # Submodule directories that must remain strictly acyclic across sibling files.
-ACYCLIC_SUBMODULE_DIRS = ("sql", "execute/physical", "rocks", "storage/column_engine", "write")
+ACYCLIC_SUBMODULE_DIRS = ("sql", "execute/physical", "rocks", "storage", "storage/column_engine", "write")
 
 
 def build_submodule_dependency_graph(sources, directory: str):

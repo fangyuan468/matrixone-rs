@@ -61,10 +61,6 @@ impl Engine {
         tenant: u64,
         enabled: bool,
     ) -> Result<()> {
-        let mut settings = self
-            .privilege_cache_globals
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
         let (tx, _permit) = self.write()?;
         View::Write(&tx, tenant, None).check_tenant()?;
         roles::prepare_privilege_cache_format(&tx)?;
@@ -83,7 +79,10 @@ impl Engine {
         })?;
         #[cfg(test)]
         checkpoint("after_commit")?;
-        settings.insert(tenant, enabled);
+        self.privilege_cache_globals
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tenant, enabled);
         Ok(())
     }
 

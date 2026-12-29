@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{
-        Arc, Condvar, Mutex, RwLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -159,7 +159,7 @@ pub struct Engine {
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
     write_gate: crate::lock_order::OrderedMutex<WriteGate>,
-    admin_sessions: Mutex<BTreeMap<u64, usize>>,
+    admin_sessions: crate::lock_order::OrderedMutex<BTreeMap<u64, usize>>,
     logical_locks: Arc<row_locks::Owner>,
     instance_budget: Arc<crate::rocks::sql_writes::InstanceBudget>,
     write_available: Condvar,
@@ -167,11 +167,11 @@ pub struct Engine {
     // Snapshot upgrades use it to conservatively detect intervening writes.
     write_epoch: AtomicU64,
     cache_epoch: AtomicU64,
-    privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
-    protected_databases_globals: RwLock<BTreeMap<u64, String>>,
+    privilege_cache_globals: crate::lock_order::OrderedRwLock<BTreeMap<u64, bool>>,
+    protected_databases_globals: crate::lock_order::OrderedRwLock<BTreeMap<u64, String>>,
     query_results: Arc<query_result::Store>,
     // Transient generations prevent session aliases surviving DROP/recreate.
-    temporary_database_versions: RwLock<BTreeMap<String, u64>>,
+    temporary_database_versions: crate::lock_order::OrderedRwLock<BTreeMap<String, u64>>,
     stopped: Arc<AtomicBool>,
     read_points: Arc<read_points::ReadPoints>,
     column_maintenance: Option<column_maintenance::Maintenance>,

@@ -486,6 +486,11 @@ pub(super) enum NativeScalarFunc {
     Ceil,
     Sign,
     Sqrt,
+    Empty,
+    Ascii,
+    StartsWith,
+    EndsWith,
+    Strcmp,
 }
 
 pub(super) enum FallbackSource {
@@ -726,6 +731,89 @@ impl BoundExpr {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Returns `true` when this expression cannot raise a runtime SQL error
+    /// (such as division by zero, numeric overflow, or domain error) and has
+    /// no side effects or subquery dependencies, making it safe to evaluate on
+    /// rows that might otherwise be eliminated by an enclosing join.
+    pub(super) fn is_infallible_for_pushdown(&self) -> bool {
+        match self {
+            Self::Slot { .. } | Self::Const(_) => true,
+            Self::Year(inner) => inner.is_infallible_for_pushdown(),
+            Self::Substring {
+                expr, from, len, ..
+            } => {
+                expr.is_infallible_for_pushdown()
+                    && from.is_infallible_for_pushdown()
+                    && len.as_ref().is_none_or(|l| l.is_infallible_for_pushdown())
+            }
+            Self::ScalarFunc { func, args, .. } => {
+                let func_infallible = matches!(
+                    func,
+                    NativeScalarFunc::Coalesce
+                        | NativeScalarFunc::NullIf
+                        | NativeScalarFunc::Lower
+                        | NativeScalarFunc::Upper
+                        | NativeScalarFunc::OctetLength
+                        | NativeScalarFunc::CharLength
+                        | NativeScalarFunc::Ltrim
+                        | NativeScalarFunc::Rtrim
+                        | NativeScalarFunc::Trim
+                        | NativeScalarFunc::Reverse
+                        | NativeScalarFunc::Concat
+                        | NativeScalarFunc::ConcatWs
+                        | NativeScalarFunc::Replace
+                        | NativeScalarFunc::Sign
+                        | NativeScalarFunc::Empty
+                        | NativeScalarFunc::Ascii
+                        | NativeScalarFunc::StartsWith
+                        | NativeScalarFunc::EndsWith
+                        | NativeScalarFunc::Strcmp
+                );
+                func_infallible && args.iter().all(Self::is_infallible_for_pushdown)
+            }
+            // Arithmetic (Add/Subtract/Multiply/Divide/ScalarBinary), Abs/Sqrt/Floor/Ceil,
+            // Case, Subquery, ScalarFallback, MatchAgainst may overflow, divide by zero,
+            // or trigger domain/runtime errors on unmatched join rows.
+            _ => false,
+        }
+    }
+
+    pub(super) fn references_any_slot(&self) -> bool {
+        match self {
+            Self::Slot { .. } => true,
+            Self::Const(_) => false,
+            Self::Add { left, right, .. }
+            | Self::Subtract { left, right, .. }
+            | Self::Multiply { left, right, .. }
+            | Self::Divide { left, right, .. }
+            | Self::ScalarBinary { left, right, .. } => {
+                left.references_any_slot() || right.references_any_slot()
+            }
+            Self::Year(inner) => inner.references_any_slot(),
+            Self::Substring {
+                expr, from, len, ..
+            } => {
+                expr.references_any_slot()
+                    || from.references_any_slot()
+                    || len.as_ref().is_some_and(|l| l.references_any_slot())
+            }
+            Self::ScalarFunc { args, .. } => args.iter().any(Self::references_any_slot),
+            Self::Subquery { args, .. } => args.iter().any(Self::references_any_slot),
+            Self::Case {
+                branches,
+                else_branch,
+                ..
+            } => {
+                branches
+                    .iter()
+                    .any(|(p, e)| p.references_any_slot() || e.references_any_slot())
+                    || else_branch.references_any_slot()
+            }
+            Self::PredicateValue { predicate, .. } => predicate.references_any_slot(),
+            Self::ScalarFallback(_) | Self::MatchAgainst(_) => true,
         }
     }
 
@@ -1266,6 +1354,50 @@ impl BoundExpr {
                 crate::string_functions::append(&mut out, rest)?;
                 Ok(Cell::Text(out))
             }
+            NativeScalarFunc::StartsWith => {
+                let s = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("STARTSWITH requires text")),
+                };
+                let prefix = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("STARTSWITH requires text")),
+                };
+                Ok(Cell::Int(i64::from(s.starts_with(&prefix))))
+            }
+            NativeScalarFunc::EndsWith => {
+                let s = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("ENDSWITH requires text")),
+                };
+                let suffix = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("ENDSWITH requires text")),
+                };
+                Ok(Cell::Int(i64::from(s.ends_with(&suffix))))
+            }
+            NativeScalarFunc::Strcmp => {
+                let a = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("STRCMP requires text")),
+                };
+                let b = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
+                    Cell::Null => return Ok(Cell::Null),
+                    Cell::Text(s) => s,
+                    _ => return Err(bad("STRCMP requires text")),
+                };
+                let ord = match a.as_bytes().cmp(b.as_bytes()) {
+                    Ordering::Less => -1,
+                    Ordering::Equal => 0,
+                    Ordering::Greater => 1,
+                };
+                Ok(Cell::Int(ord))
+            }
             unary => {
                 let val = args[0].row_with_env(chunk, physical, env, cancel, patterns)?;
                 Self::apply_native_unary(unary, val, kind)
@@ -1318,6 +1450,10 @@ impl BoundExpr {
                 Ok(Cell::Text(s.trim_matches(' ').to_owned()))
             }
             (NativeScalarFunc::Reverse, Cell::Text(s)) => Ok(Cell::Text(s.chars().rev().collect())),
+            (NativeScalarFunc::Empty, Cell::Text(s)) => Ok(Cell::Int(i64::from(s.is_empty()))),
+            (NativeScalarFunc::Ascii, Cell::Text(s)) => Ok(Cell::Int(i64::from(
+                s.as_bytes().first().copied().unwrap_or(0),
+            ))),
             (NativeScalarFunc::Sign, Cell::Int(v)) => {
                 let s = v.signum();
                 Ok(if *kind == Kind::Float {
@@ -1836,11 +1972,58 @@ impl BoundExpr {
                                 return Ok(());
                             }
                         }
+                        NativeScalarFunc::Empty => {
+                            #[cfg(test)]
+                            TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                (end - start) as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let phys = sel.get(row)? as usize;
+                                let val = match col.value(phys)? {
+                                    BatchValue::Null => Cell::Null,
+                                    BatchValue::Text(s) => Cell::Int(i64::from(s.is_empty())),
+                                    BatchValue::Cell(Cell::Text(s)) => {
+                                        Cell::Int(i64::from(s.is_empty()))
+                                    }
+                                    _ => return Err(bad("EMPTY requires text")),
+                                };
+                                batch.push_projected_exec_value(col_idx, &val)?;
+                            }
+                            return Ok(());
+                        }
+                        NativeScalarFunc::Ascii => {
+                            #[cfg(test)]
+                            TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                (end - start) as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let phys = sel.get(row)? as usize;
+                                let val = match col.value(phys)? {
+                                    BatchValue::Null => Cell::Null,
+                                    BatchValue::Text(s) => Cell::Int(i64::from(
+                                        s.as_bytes().first().copied().unwrap_or(0),
+                                    )),
+                                    BatchValue::Cell(Cell::Text(s)) => Cell::Int(i64::from(
+                                        s.as_bytes().first().copied().unwrap_or(0),
+                                    )),
+                                    _ => return Err(bad("ASCII requires text")),
+                                };
+                                batch.push_projected_exec_value(col_idx, &val)?;
+                            }
+                            return Ok(());
+                        }
                         NativeScalarFunc::Coalesce
                         | NativeScalarFunc::NullIf
                         | NativeScalarFunc::Concat
                         | NativeScalarFunc::ConcatWs
-                        | NativeScalarFunc::Replace => {}
+                        | NativeScalarFunc::Replace
+                        | NativeScalarFunc::StartsWith
+                        | NativeScalarFunc::EndsWith
+                        | NativeScalarFunc::Strcmp => {}
                     }
                 } else if matches!(func, NativeScalarFunc::Coalesce)
                     && let [Self::Slot { slot, .. }, Self::Const(fallback)] = args.as_slice()
@@ -2556,6 +2739,35 @@ impl BoundPredicate {
         }
         self.remap_slots_in_place(map);
         true
+    }
+
+    pub(super) fn is_infallible_for_pushdown(&self) -> bool {
+        match self {
+            Self::IsNull { expr, .. } => expr.is_infallible_for_pushdown(),
+            Self::Compare { left, right, .. } => {
+                left.is_infallible_for_pushdown() && right.is_infallible_for_pushdown()
+            }
+            Self::Not(inner) => inner.is_infallible_for_pushdown(),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.is_infallible_for_pushdown() && right.is_infallible_for_pushdown()
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn references_any_slot(&self) -> bool {
+        match self {
+            Self::IsNull { expr, .. } => expr.references_any_slot(),
+            Self::Compare { left, right, .. } => {
+                left.references_any_slot() || right.references_any_slot()
+            }
+            Self::Not(inner) => inner.references_any_slot(),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.references_any_slot() || right.references_any_slot()
+            }
+            Self::Expr(expr) => expr.references_any_slot(),
+            _ => true,
+        }
     }
 
     pub(super) fn try_remap_optional_slots(&mut self, map: &[Option<SlotId>]) -> bool {

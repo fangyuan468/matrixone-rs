@@ -642,6 +642,50 @@ fn sort_key_runs(
     directions: &[SortDirection],
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let workers = crate::cpu_pool::effective_worker_limit();
+    if workers > 1 && rows.len() >= 4096 {
+        let chunk_count = workers.min(rows.len() / 2048).max(1);
+        if chunk_count > 1 {
+            let chunk_size = rows.len().div_ceil(chunk_count);
+            let mut first_err: Option<Error> = None;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(chunk_count);
+                for chunk in rows.chunks_mut(chunk_size) {
+                    handles
+                        .push(scope.spawn(move || sort_key_runs_serial(chunk, directions, cancel)));
+                }
+                for handle in handles {
+                    match handle.join() {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                        Err(_) => {
+                            if first_err.is_none() {
+                                first_err =
+                                    Some(Error::new(1105, "HY000", "window sort worker panicked"));
+                            }
+                        }
+                    }
+                }
+            });
+            if let Some(error) = first_err {
+                return Err(error);
+            }
+            // Merge sorted chunks in place via a final timsort pass (O(n) on k sorted runs).
+            return sort_key_runs_serial(rows, directions, cancel);
+        }
+    }
+    sort_key_runs_serial(rows, directions, cancel)
+}
+
+fn sort_key_runs_serial(
+    rows: &mut [(Vec<Cell>, Vec<Cell>)],
+    directions: &[SortDirection],
+    cancel: &AtomicBool,
+) -> Result<()> {
     let mut compare_error = None;
     let mut checks = 0u32;
     rows.sort_by(|(ka, _), (kb, _)| {

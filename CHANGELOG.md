@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-29 — 10 项架构与技术债综合整治（谓词下推错误安全、锁序硬化、对象缓存分片、向量化与并行窗口、存储拆离、子模块去环、去实验探针与超大测试拆分）
+
+- **1 & 5. `LogicalPlan` 优化扩展与 Inner HashJoin 谓词下推错误安全性**：为 `BoundExpr`/`BoundPredicate` 新增 `is_infallible_for_pushdown()` 与 `references_any_slot()`，阻止可能触发除零、整型溢出或域错误的表达式以及无列引用常量谓词下推过 `Inner HashJoin`；新增 `LIMIT 0` 消除无界 `Sort` 规则，并将 `execute/compile/set.rs` 的 `ORDER BY`/`LIMIT` 收口经由 `LogicalPlan::lower()` 统一优化。
+- **2 & 8. 扩展原生向量化标量函数与窗口算子并行排序**：在 `execute/expression.rs` 与 `execute/compile/expr.rs` 新增 `Empty`/`Ascii`/`StartsWith`/`EndsWith`/`Strcmp` 5 个原生 `NativeScalarFunc`（`Empty`/`Ascii` 走 `DataChunk` 列批直出，不回退 `ScalarFallback`）；在 `execute/window.rs` 为大输入 `sort_key_runs` 接入基于 `cpu_pool::effective_worker_limit()` 的多核分块并行排序。
+- **3. 存储层旧布局命名清理与列存历史桥接拆离**：将 `storage/column_engine/catalog.rs` 过时的 `require_legacy_layout` 清理重命名为 `validate_layout_marker` 并移除死错误分支；将 `storage.rs` 中约 500 行高内聚的列存 PITR 历史桥接函数抽离至 `storage/column_history.rs`，将 `storage` 目录纳入 `scripts/code_inventory.py` 的 `ACYCLIC_SUBMODULE_DIRS`。
+- **4. 切断 `engine/` 6 条循环依赖边并写入永久门禁**：将 `BOOTSTRAP`/`bootstrap_initialized` 下沉至 `engine/account_tables.rs`，并通过依赖注入切断 `multi_update -> select_source`，将 `multi_update`/`select_source`/`user_locks`/`password_history` 全部剥离出 `engine/` SCC，新增 6 条 `FORBIDDEN_SUBMODULE_EDGES` 守护规则。
+- **6 & 7. `lock_order.rs` 硬化、引擎与存储锁全量收口及 16 分片 `ObjectCache`**：修复 `OrderedRwLock::try_read` 丢弃锁序帧的漏洞，新增 `enter_nonblocking` 与 `reenter_after_wait`（避免 `wait_timeout` 违规断言毒化互斥锁）；将 `Engine` 全局锁、`column_maintenance`、`query_result`、`rocks/sql_writes` 全面迁入 `OrderedMutex`/`OrderedRwLock`；将 `storage/column_engine/object.rs` 全局单把 `ObjectCache` 互斥锁重构为 16 路分片 `OrderedMutex` 且将安装前 `fs::metadata` 移出分片锁外。
+- **9 & 10. 清理滞留 `c09baseline` 探针、消除 `allow(dead_code)` 与拆分超大测试文件**：移除 `internal/kernel/c09_*` 滞留实验文件；将 `rocks/sql_writes.rs` 的 `Undo` 改为具名 `_charge` 字段、将 `storage/column_engine/mvcc.rs` 的 `Publisher::db` 收窄至 `#[cfg(test)]` 消除生产 `#[allow(dead_code)]`；将 14,609 行的 `engine/column_txn_tests.rs` 按测试与辅助项边界拆分为 `engine/column_txn_tests/{mod.rs, part1_tests.rs..part6_tests.rs}`。
+- 经 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-29 — 6 项 P0–P2 架构与实现技术债整治（真逻辑优化深化、BoundExpr 去 AST、全量类型化锁序、子模块去环、实例级历史桥与零重解析 SELECT 校验）
 
 - **1. `LogicalPlan` 优化深化与 `compile/logical` 去环**：补全 `execute/compile/logical.rs` 中 `known_output_schema()` 对 `Scan`/`Set`/`Spool`/`Window`/`HashJoin`/`NestedLoopJoin` 的覆盖，将 `Window` 纳入递归逻辑树优化，并新增 INNER `HashJoin` 单侧合取谓词下推（依托 `BoundPredicate::try_remap_optional_slots` 与 `BoundExpr` 纯算术/函数槽位重映射分别下推至 `probe`/`build` 侧）；通过 `execute/physical` 重导出 `NestedLoopJoinOp`/`SetOp` 切断 `logical` 对外层模块的误报环，并将 `("execute/compile", "logical", "join" | "select")` 写入 `scripts/code_inventory.py` 永久守护。

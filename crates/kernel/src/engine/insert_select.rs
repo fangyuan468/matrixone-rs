@@ -151,10 +151,20 @@ fn materialize_inner(
         )?;
         return Ok((Command::Insert(insert, 0), Some(WriteInput::Load(rows))));
     }
+    let authorize_derived = |s: &Session, q: &Query, v: &View<'_>, c: EvalContext<'_>| {
+        select_source::authorize_inner_sources(s, q, v, c, false)
+    };
     if let Command::Delete(delete, _) = &command
         && crate::sql::projected_delete(delete)
     {
-        let input = multi_update::materialize_delete(session, delete, view, context, prepare)?;
+        let input = multi_update::materialize_delete(
+            session,
+            delete,
+            view,
+            context,
+            prepare,
+            &authorize_derived,
+        )?;
         return Ok((command, Some(WriteInput::Delete(Box::new(input)))));
     }
     if crate::sql::projected_update(&command) {
@@ -162,13 +172,16 @@ fn materialize_inner(
             unreachable!()
         };
         let update = multi_update::materialize(
-            session,
             statement,
             limit.as_deref(),
             order_by,
-            view,
-            context,
-            prepare,
+            multi_update::MaterializeContext {
+                session,
+                view,
+                context,
+                prepare,
+                authorize_derived: &authorize_derived,
+            },
         )?;
         return Ok((command, Some(WriteInput::Update(Box::new(update)))));
     }

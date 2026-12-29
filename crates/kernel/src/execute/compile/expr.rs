@@ -1337,6 +1337,8 @@ pub(super) fn compile_bound_expr_fast(
                     | "rtrim"
                     | "trim"
                     | "reverse"
+                    | "empty"
+                    | "ascii"
             ) && args.len() == 1
             {
                 let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
@@ -1361,6 +1363,8 @@ pub(super) fn compile_bound_expr_fast(
                     "rtrim" => NativeScalarFunc::Rtrim,
                     "trim" => NativeScalarFunc::Trim,
                     "reverse" => NativeScalarFunc::Reverse,
+                    "empty" => NativeScalarFunc::Empty,
+                    "ascii" => NativeScalarFunc::Ascii,
                     _ => unreachable!(),
                 };
                 Some(BoundExpr::ScalarFunc {
@@ -2149,6 +2153,36 @@ fn compile_extra_native_func(
         Some(BoundExpr::ScalarFunc {
             func,
             args: bound_args,
+            kind,
+        })
+    } else if matches!(name, "startswith" | "endswith" | "strcmp") && args.len() == 2 {
+        let (
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e1)),
+        ) = (&args[0], &args[1])
+        else {
+            return None;
+        };
+        let b0 = probe_bound_expr(e0, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+        let b1 = probe_bound_expr(e1, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+        if !b0.kind().is_text() || !b1.kind().is_text() {
+            return None;
+        }
+        let kind = crate::string_functions::validate(
+            name,
+            &[e0, e1],
+            &[b0.kind().clone(), b1.kind().clone()],
+        )
+        .ok()?;
+        let func = match name {
+            "startswith" => NativeScalarFunc::StartsWith,
+            "endswith" => NativeScalarFunc::EndsWith,
+            "strcmp" => NativeScalarFunc::Strcmp,
+            _ => unreachable!(),
+        };
+        Some(BoundExpr::ScalarFunc {
+            func,
+            args: vec![b0, b1],
             kind,
         })
     } else if matches!(name, "sign" | "sqrt") && args.len() == 1 {

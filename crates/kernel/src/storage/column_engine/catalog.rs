@@ -499,18 +499,17 @@ pub(crate) fn mark_object_block(
     tx.column_put(key, [1])
 }
 
-/// Until SQL can read and write the authoritative layout, do not let a
-/// catalog-bound SQL operation silently fall back to legacy row records.
+/// Validate that a persisted table layout marker is either absent (non-column/virtual)
+/// or the single authoritative column layout marker `[1]`. Any other byte sequence
+/// indicates metadata corruption for that table and is rejected without stopping
+/// the rest of the engine.
 pub(crate) const BLOCK_MAX_ROWS: usize = 8192;
 pub(crate) const MAX_BULK_BLOCKS: usize = 16_384;
 pub(crate) const MAX_METADATA_BYTES: usize = 256 * 1024 * 1024;
 
-pub(crate) fn require_legacy_layout(marker: Option<&[u8]>) -> crate::types::Result<()> {
+pub(crate) fn validate_layout_marker(marker: Option<&[u8]>) -> crate::types::Result<()> {
     match marker {
-        None => Ok(()),
-        Some([1]) => Err(crate::types::Error::unsupported(
-            "SQL access to authoritative column tables is not implemented",
-        )),
+        None | Some([1]) => Ok(()),
         // One damaged table must not stop the engine. Callers keep serving
         // every other relation.
         Some(_) => Err(crate::types::Error::new(

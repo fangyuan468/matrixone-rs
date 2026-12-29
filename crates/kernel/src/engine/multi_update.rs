@@ -473,15 +473,19 @@ pub(crate) fn reject_temporary(command: &Command, view: &View<'_>, database: &st
     Ok(())
 }
 
+pub(super) type DerivedAuthorizer<'a> =
+    &'a dyn Fn(&Session, &Query, &View<'_>, EvalContext<'_>) -> Result<()>;
+
 pub(super) fn materialize_delete(
     session: &Session,
     delete: &Delete,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
+    authorize_derived: DerivedAuthorizer<'_>,
 ) -> Result<MaterializedDelete> {
     let (_, targets, query) = delete_plan(delete, view, context.database)?;
-    let (reply, output) = project(session, &query, view, context, prepare)?;
+    let (reply, output) = project(session, &query, view, context, prepare, authorize_derived)?;
     Ok(MaterializedDelete {
         targets,
         output,
@@ -489,15 +493,27 @@ pub(super) fn materialize_delete(
     })
 }
 
+pub(super) struct MaterializeContext<'a> {
+    pub(super) session: &'a Session,
+    pub(super) view: &'a View<'a>,
+    pub(super) context: EvalContext<'a>,
+    pub(super) prepare: bool,
+    pub(super) authorize_derived: DerivedAuthorizer<'a>,
+}
+
 pub(super) fn materialize(
-    session: &Session,
     statement: &Statement,
     limit: Option<&Expr>,
     order_by: &[OrderByExpr],
-    view: &View<'_>,
-    context: EvalContext<'_>,
-    prepare: bool,
+    ctx: MaterializeContext<'_>,
 ) -> Result<MaterializedUpdate> {
+    let MaterializeContext {
+        session,
+        view,
+        context,
+        prepare,
+        authorize_derived,
+    } = ctx;
     let plan = Plan::bind(statement, limit, order_by, view, context.database)?;
     let mut query = plan.query.clone();
     if prepare {
@@ -515,7 +531,7 @@ pub(super) fn materialize(
         // projection schema, so validate it now and evaluate it with the row set.
         query.limit = None;
     }
-    let (reply, output) = project(session, &query, view, context, prepare)?;
+    let (reply, output) = project(session, &query, view, context, prepare, authorize_derived)?;
     plan.validate_types(&output, context)?;
     Ok(MaterializedUpdate {
         targets: plan.targets,
@@ -530,13 +546,12 @@ fn project(
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
+    authorize_derived: DerivedAuthorizer<'_>,
 ) -> Result<(Reply, Schema)> {
     if let SetExpr::Select(select) = query.body.as_ref() {
         let check_derived = |factor: &TableFactor| -> Result<()> {
             if let TableFactor::Derived { subquery, .. } = factor {
-                super::select_source::authorize_inner_sources(
-                    session, subquery, view, context, false,
-                )?;
+                authorize_derived(session, subquery, view, context)?;
             }
             Ok(())
         };
