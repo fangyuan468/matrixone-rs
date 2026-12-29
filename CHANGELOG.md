@@ -7,6 +7,11 @@
 - **P0-2（表达式原生函数收口与嵌套限制解除）**：将 `execute/expression.rs` 的 `BoundExpr`/`BoundPredicate` 最大嵌套深度从硬编码 16 提升至 128；新增原生 `BoundExpr::ScalarFunc`（`COALESCE`/`IFNULL` 短路求值、`LOWER`/`UPPER`、`LENGTH`/`CHAR_LENGTH`、`ABS`）并在 `#[cfg(test)]` 下接入 `TEST_NATIVE_FUNC_EVALS` 与 `TEST_SCALAR_FALLBACK_EVALS` 路径计数，补充正反例对照单测。
 - 经 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
 
+### 2026-12-29 — 更新 README 的单机试用与兼容说明
+
+- 补充条件写入、事务隔离、向量检索和 MOI 的实测边界，说明列批结果传输、建表与重启阻断。历史性能数据保留在原报告。
+- 仅改文档，核对链接、命令和实现依据，未重跑应用验收或性能测试。
+
 ### 2026-12-29 — 开发阶段 5 柱地基加固（预算闭环、逆依赖缩减至 2 条、Debug 锁序检查、向量化过滤快路径与编译期强类型引用）
 
 - **第 1 柱（内存与稳定性防线）**：将 `crates/bridge/src/database.rs` 的 JSON `PendingPayload::Reply` 续传队列纳入 128 MiB 全局 `PendingBytesGuard` 配额，并在 `column_tests.rs` 补齐 `json` 格式超限回归测试；为 `crates/kernel/src/execute/spill.rs` 的外排多路归并加入 `Budget` 预留与 64 路自适应分层 k-way 归并；将 `execute/join.rs`、`execute/physical/aggregate.rs` 与 `storage/column_engine/layout.rs` 中非局部 `Option::unwrap()` 收口为显式错误返回。
