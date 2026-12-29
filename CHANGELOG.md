@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-30 — 修复 typed batch 流式回压死锁
+
+- 将 bridge typed batch 的有界结果通道改为可关闭、可取消的 Condvar 队列。丢弃 pending receiver 会唤醒执行 worker，`SessionClose` 和新 `Execute` 先清理 pending，再获取 session 状态锁，避免慢客户端断连或重执行时的锁与回压反向等待。
+- 将 typed worker 并发许可改为带取消检查的 Condvar 等待，移除超过 16 个 worker 时的 CPU 自旋。worker panic 会停止 engine，零行 typed 结果补发空 BATCH 帧，保持 schema、batch、status、end 序列完整。
+- 验证范围为 Linux 容器中的 bridge 定向回归和 `cargo check -p mors-bridge`。adaptive `typed_batch_or_json` 的已有 JSON fallback 行为未改变。
+
 ### 2026-12-30 — 并发边界、启动校验和桥接锁序
 
 - S3 LOAD DATA 使用双 worker Tokio runtime，并以两个并发许可限制对象请求，保留取消和超时轮询。

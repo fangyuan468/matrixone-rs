@@ -5,8 +5,8 @@ use mors_kernel::engine::{
     format_fixed_decimal,
 };
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 const MAX_PENDING_TYPED_BYTES: usize = 128 * 1024 * 1024;
 static PENDING_TYPED_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -49,6 +49,96 @@ pub(crate) enum StreamMessage {
     Frame(StreamFrame),
     End(StreamStatus),
     Error(Error),
+}
+
+struct StreamQueueState {
+    messages: VecDeque<StreamMessage>,
+    closed: bool,
+}
+
+struct StreamQueue {
+    state: Mutex<StreamQueueState>,
+    available: Condvar,
+    space: Condvar,
+    capacity: usize,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+pub(crate) struct StreamSender(Arc<StreamQueue>);
+
+pub(crate) struct StreamReceiver(Arc<StreamQueue>);
+
+pub(crate) fn stream_channel(
+    capacity: usize,
+    cancel: Arc<AtomicBool>,
+) -> (StreamSender, StreamReceiver) {
+    let queue = Arc::new(StreamQueue {
+        state: Mutex::new(StreamQueueState {
+            messages: VecDeque::new(),
+            closed: false,
+        }),
+        available: Condvar::new(),
+        space: Condvar::new(),
+        capacity,
+        cancel,
+    });
+    (StreamSender(Arc::clone(&queue)), StreamReceiver(queue))
+}
+
+impl StreamSender {
+    pub(crate) fn send(&self, message: StreamMessage) -> KernelResult<()> {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .map_err(|_| Error::new(1105, "HY000", "typed result stream queue is poisoned"))?;
+        while state.messages.len() >= self.0.capacity
+            && !state.closed
+            && !self.0.cancel.load(Ordering::Acquire)
+        {
+            state = self
+                .0
+                .space
+                .wait_timeout(state, std::time::Duration::from_millis(50))
+                .map_err(|_| Error::new(1105, "HY000", "typed result stream queue is poisoned"))?
+                .0;
+        }
+        if state.closed || self.0.cancel.load(Ordering::Acquire) {
+            return Err(Error::new(1105, "HY000", "typed result consumer closed"));
+        }
+        state.messages.push_back(message);
+        self.0.available.notify_one();
+        Ok(())
+    }
+}
+
+impl StreamReceiver {
+    pub(crate) fn recv(&self) -> Option<StreamMessage> {
+        let mut state = self.0.state.lock().ok()?;
+        while state.messages.is_empty() && !state.closed && !self.0.cancel.load(Ordering::Acquire) {
+            state = self
+                .0
+                .available
+                .wait_timeout(state, std::time::Duration::from_millis(50))
+                .ok()?
+                .0;
+        }
+        let message = state.messages.pop_front();
+        self.0.space.notify_one();
+        message
+    }
+}
+
+impl Drop for StreamReceiver {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.closed = true;
+            state.messages.clear();
+            self.0.space.notify_all();
+            self.0.available.notify_all();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -165,7 +255,7 @@ pub(crate) struct TypedBatchSink {
     finished: VecDeque<Vec<u8>>,
     pending_bytes: PendingBytesGuard,
     pending_limit_exceeded: bool,
-    stream: Option<SyncSender<StreamMessage>>,
+    stream: Option<StreamSender>,
     sequence: u64,
     schema_sent: bool,
 }
@@ -179,7 +269,7 @@ impl TypedBatchSink {
     pub(crate) fn new_strict() -> Self {
         Self::default()
     }
-    pub(crate) fn new_streaming(sender: SyncSender<StreamMessage>) -> Self {
+    pub(crate) fn new_streaming(sender: StreamSender) -> Self {
         Self {
             stream: Some(sender),
             ..Self::default()
@@ -242,7 +332,7 @@ impl TypedBatchSink {
     }
 
     pub(crate) fn finish_streaming(mut self, status: StreamStatus) -> KernelResult<()> {
-        if self.batch_rows != 0 {
+        if self.batch_rows != 0 || !self.schema_sent {
             self.seal_batch()?;
         }
         let sender = self

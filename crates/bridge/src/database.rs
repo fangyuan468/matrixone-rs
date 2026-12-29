@@ -6,16 +6,14 @@ use mors_kernel::engine::{
 use mors_kernel::lock_order::{LockLevel, OrderedMutex, OrderedRwLock};
 use serde::Deserialize;
 use serde_json::{Value, json};
-#[cfg(test)]
-use std::sync::Mutex;
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
-        Arc, LazyLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
 };
@@ -23,28 +21,36 @@ use std::{
 static DIRECT_COLUMN_STREAM_HITS: AtomicU64 = AtomicU64::new(0);
 static ROW_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
 static MIDSTREAM_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_TYPED_WORKERS: AtomicUsize = AtomicUsize::new(0);
 const MAX_TYPED_WORKERS: usize = 16;
+static TYPED_WORKERS: LazyLock<(Mutex<usize>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
 struct TypedWorkerPermit;
 impl TypedWorkerPermit {
-    fn acquire() -> Self {
-        loop {
-            let active = ACTIVE_TYPED_WORKERS.load(Ordering::Acquire);
-            if active < MAX_TYPED_WORKERS
-                && ACTIVE_TYPED_WORKERS
-                    .compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                return Self;
+    fn acquire(cancel: &AtomicBool, closed: &AtomicBool) -> Result<Self> {
+        let (active, wake) = &*TYPED_WORKERS;
+        let mut active = active
+            .lock()
+            .map_err(|_| internal("typed worker permits poisoned"))?;
+        while *active >= MAX_TYPED_WORKERS {
+            if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+                return Err(Error::new(1317, "70100", "query interrupted"));
             }
-            std::thread::yield_now();
+            active = wake
+                .wait_timeout(active, std::time::Duration::from_millis(50))
+                .map_err(|_| internal("typed worker permits poisoned"))?
+                .0;
         }
+        *active += 1;
+        Ok(Self)
     }
 }
 impl Drop for TypedWorkerPermit {
     fn drop(&mut self) {
-        ACTIVE_TYPED_WORKERS.fetch_sub(1, Ordering::AcqRel);
+        if let Ok(mut active) = TYPED_WORKERS.0.lock() {
+            *active -= 1;
+            TYPED_WORKERS.1.notify_one();
+        }
     }
 }
 
@@ -68,7 +74,7 @@ enum PendingPayload {
         bytes: typed_batch::PendingBytesGuard,
     },
     Streaming {
-        receiver: Receiver<typed_batch::StreamMessage>,
+        receiver: typed_batch::StreamReceiver,
     },
 }
 
@@ -449,10 +455,6 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 .ok_or_else(invalid)?;
             let connection = connection(handle)?;
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut session = connection
-                    .state
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))?;
                 if connection.closed.load(Ordering::Acquire) {
                     return Err(invalid());
                 }
@@ -460,6 +462,10 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .pending
                     .lock()
                     .map_err(|_| internal("session poisoned"))? = None;
+                let mut session = connection
+                    .state
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
                 let reader = LoadReader {
                     receiver,
                     current: io::Cursor::new(Vec::new()),
@@ -524,7 +530,10 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     session.validate_typed_select(&sql, &params)?;
                 }
                 if typed && !prepare {
-                    let (sender, receiver) = mpsc::sync_channel(2);
+                    let worker_permit =
+                        TypedWorkerPermit::acquire(&connection.cancel, &connection.closed)?;
+                    let (sender, receiver) =
+                        typed_batch::stream_channel(2, Arc::clone(&connection.cancel));
                     *connection
                         .pending
                         .lock()
@@ -538,8 +547,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     let worker_sql = sql;
                     let worker_params = params;
                     let error_sender = sender.clone();
-                    let worker_permit = TypedWorkerPermit::acquire();
-                    std::thread::Builder::new()
+                    let spawn = std::thread::Builder::new()
                         .name("mors-typed-result".to_owned())
                         .spawn(move || {
                             let _worker_permit = worker_permit;
@@ -587,13 +595,20 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                                         error_sender.send(typed_batch::StreamMessage::Error(error));
                                 }
                                 Err(_) => {
+                                    worker_connection.engine.stop();
                                     let _ = error_sender.send(typed_batch::StreamMessage::Error(
                                         internal("native panic in typed result worker"),
                                     ));
                                 }
                             }
-                        })
-                        .map_err(|_| internal("unable to start typed result worker"))?;
+                        });
+                    if spawn.is_err() {
+                        *connection
+                            .pending
+                            .lock()
+                            .map_err(|_| internal("session poisoned"))? = None;
+                        return Err(internal("unable to start typed result worker"));
+                    }
                     drop(session);
                     let first = {
                         let mut pending = connection
@@ -611,7 +626,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                         };
                         let message = receiver
                             .recv()
-                            .map_err(|_| internal("typed result worker stopped"))?;
+                            .ok_or_else(|| internal("typed result worker stopped"))?;
                         match message {
                             typed_batch::StreamMessage::Schema(schema) => {
                                 *pending = Some(Pending {
@@ -705,7 +720,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             if let PendingPayload::Streaming { receiver } = stored.payload {
                 let message = receiver
                     .recv()
-                    .map_err(|_| internal("typed result worker stopped"))?;
+                    .ok_or_else(|| internal("typed result worker stopped"))?;
                 return match message {
                     typed_batch::StreamMessage::Frame(frame) => {
                         let sequence = stored.sequence + 1;
@@ -1017,15 +1032,15 @@ fn invoke_value(request: Request) -> Result<Value> {
             let connection = sessions_write()?.remove(&handle).ok_or_else(invalid)?;
             connection.closed.store(true, Ordering::Release);
             connection.engine.cancel(&connection.cancel);
+            *connection
+                .pending
+                .lock()
+                .map_err(|_| internal("session poisoned"))? = None;
             // Arc keeps in-flight users alive. Dropping Session rolls back an open transaction.
             let guard = connection
                 .state
                 .lock()
                 .map_err(|_| internal("session poisoned"))?;
-            *connection
-                .pending
-                .lock()
-                .map_err(|_| internal("session poisoned"))? = None;
             drop(guard);
             Ok(json!({}))
         }

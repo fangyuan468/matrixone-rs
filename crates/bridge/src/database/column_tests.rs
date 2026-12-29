@@ -237,6 +237,34 @@ fn column_result_paths() {
         check(q);
     }
     assert_eq!(check("SELECT id FROM t WHERE id=99"), [0]);
+    let close_handle = open(json!({"op":"session_open","engine":engine}));
+    request(close_handle, "SELECT 1", vec![], false, "typed_batch").unwrap();
+    invoke(Request::SessionClose {
+        handle: close_handle,
+    })
+    .unwrap();
+    let empty_handle = open(json!({"op":"session_open","engine":engine}));
+    request(
+        empty_handle,
+        "SELECT 1 WHERE 1 = 0",
+        vec![],
+        false,
+        "typed_batch",
+    )
+    .unwrap();
+    let empty_batch = fetch(empty_handle);
+    assert_eq!(&empty_batch[..8], b"MORSBCH1");
+    assert_eq!(empty_batch[10], 2);
+    assert_eq!(
+        u32::from_le_bytes(empty_batch[49..53].try_into().unwrap()),
+        0
+    );
+    fetch(empty_handle);
+    fetch(empty_handle);
+    invoke(Request::SessionClose {
+        handle: empty_handle,
+    })
+    .unwrap();
     sql("CREATE VIEW lock_v AS SELECT id FROM t");
     sql("BEGIN");
     for source in ["t", "lock_v", "(SELECT id FROM t) AS d"] {

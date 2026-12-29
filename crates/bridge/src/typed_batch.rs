@@ -14,7 +14,9 @@ pub(crate) fn interrupt_after_chunk(flag: std::sync::Arc<std::sync::atomic::Atom
 }
 #[cfg(test)]
 use serde_json::{Value, json};
-pub(crate) use sink::{PendingBytesGuard, StreamMessage, StreamStatus, TypedBatchSink};
+pub(crate) use sink::{
+    PendingBytesGuard, StreamMessage, StreamReceiver, StreamStatus, TypedBatchSink, stream_channel,
+};
 #[cfg(test)]
 pub(crate) use sink::{pending_typed_bytes, set_pending_typed_limit_for_test};
 type Result<T> = std::result::Result<T, &'static str>;
