@@ -913,7 +913,7 @@ impl DataBatch {
         Self::with_capacity(schema, None, 0)
     }
 
-    fn with_capacity(
+    pub(crate) fn with_capacity(
         schema: &Schema,
         projection: Option<&[bool]>,
         capacity: usize,
@@ -1038,8 +1038,54 @@ impl DataBatch {
                 text.push(value);
                 Ok(())
             }
-            _ => Err(bad("invalid projected text column")),
+            _ => match value {
+                Some(s) => self.push_projected_exec_value(column, &Cell::Text(s.to_owned())),
+                None => self.push_projected_exec_value(column, &Cell::Null),
+            },
         }
+    }
+
+    pub(crate) fn push_projected_int(&mut self, column: usize, value: Option<i64>) -> Result<()> {
+        match self.columns.get_mut(column) {
+            Some(Vector::Int(values)) => {
+                values.push(value);
+                Ok(())
+            }
+            _ => match value {
+                Some(v) => self.push_projected_exec_value(column, &Cell::Int(v)),
+                None => self.push_projected_exec_value(column, &Cell::Null),
+            },
+        }
+    }
+
+    pub(crate) fn push_projected_uint(&mut self, column: usize, value: Option<u64>) -> Result<()> {
+        match self.columns.get_mut(column) {
+            Some(Vector::UInt(values)) => {
+                values.push(value);
+                Ok(())
+            }
+            _ => match value {
+                Some(v) => self.push_projected_exec_value(column, &Cell::UInt(v)),
+                None => self.push_projected_exec_value(column, &Cell::Null),
+            },
+        }
+    }
+
+    pub(crate) fn push_projected_float(&mut self, column: usize, value: Option<f64>) -> Result<()> {
+        match self.columns.get_mut(column) {
+            Some(Vector::Float(values)) => {
+                values.push(value);
+                Ok(())
+            }
+            _ => match value {
+                Some(v) => self.push_projected_exec_value(column, &Cell::Float(v)),
+                None => self.push_projected_exec_value(column, &Cell::Null),
+            },
+        }
+    }
+
+    pub(crate) fn set_projected_rows(&mut self, rows: usize) {
+        self.rows = rows;
     }
 
     pub(crate) fn push_projected_fixed(
@@ -1047,17 +1093,48 @@ impl DataBatch {
         column: usize,
         value: BatchValue<'_>,
     ) -> Result<()> {
-        if let (Some(Vector::Date(values)), BatchValue::DateDays(value)) =
-            (self.columns.get_mut(column), value)
-        {
-            values.push_days(value);
-            return Ok(());
-        }
-        if let (Some(Vector::Decimal(values)), BatchValue::Decimal(value)) =
-            (self.columns.get_mut(column), value)
-        {
-            values.push(Some(DecimalValue::Fixed(value)));
-            return Ok(());
+        match (self.columns.get_mut(column), value) {
+            (Some(Vector::Int(values)), BatchValue::Null) => {
+                values.push(None);
+                return Ok(());
+            }
+            (Some(Vector::Int(values)), BatchValue::Int(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::UInt(values)), BatchValue::Null) => {
+                values.push(None);
+                return Ok(());
+            }
+            (Some(Vector::UInt(values)), BatchValue::UInt(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::Float(values)), BatchValue::Null) => {
+                values.push(None);
+                return Ok(());
+            }
+            (Some(Vector::Float(values)), BatchValue::Float(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::Text(values)), BatchValue::Null) => {
+                values.push(None);
+                return Ok(());
+            }
+            (Some(Vector::Text(values)), BatchValue::Text(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::Date(values)), BatchValue::DateDays(value)) => {
+                values.push_days(value);
+                return Ok(());
+            }
+            (Some(Vector::Decimal(values)), BatchValue::Decimal(value)) => {
+                values.push(Some(DecimalValue::Fixed(value)));
+                return Ok(());
+            }
+            _ => {}
         }
         self.push_projected_exec_value(column, &value.into_cell())
     }

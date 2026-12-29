@@ -2608,7 +2608,7 @@ pub(super) fn bind_correlated_expr(
                 resolve_in_scope(reference.qualifier, reference.column, inputs, ranges)
             };
             let reference = match resolve(inner_inputs, inner_ranges) {
-                ColumnLookup::Found { slot, .. } => format!("__mors_join_{slot}"),
+                ColumnLookup::Found { slot, .. } => InternalRef::join_slot_name(slot),
                 ColumnLookup::NotFound => match resolve(outer_inputs, outer_ranges) {
                     ColumnLookup::Found { slot, .. } => {
                         *used_outer = true;

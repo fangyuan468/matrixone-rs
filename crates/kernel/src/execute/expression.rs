@@ -1,9 +1,10 @@
 //! Fixed-domain vector expressions.
-use crate::batch::{
-    BatchValue, DataChunk, FixedColumnSlice, SelectionVector, SlotId, TypedScalar, lease::Budget,
-};
 #[cfg(test)]
-use crate::batch::{ChunkVector, DataBatch};
+use crate::batch::ChunkVector;
+use crate::batch::{
+    BatchValue, DataBatch, DataChunk, FixedColumnSlice, SelectionVector, SlotId, TypedScalar,
+    canonical_date_days, lease::Budget,
+};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan, FixedDecimal};
 use crate::types::check_cancel;
 use crate::types::{Cell, Error, Kind, Result, Schema, bad};
@@ -24,6 +25,7 @@ pub(super) enum KeyAtom {
     Binary(Vec<u8>),
     Decimal(i128, usize),
     WideDecimal(String),
+    DateDays(i32),
     Date(String),
     DateTime(String),
     Timestamp(String),
@@ -75,6 +77,10 @@ impl Hash for KeyAtom {
                 5u8.hash(state);
                 s.as_str().hash(state);
             }
+            Self::DateDays(days) => {
+                12u8.hash(state);
+                days.hash(state);
+            }
             Self::Date(s) => {
                 6u8.hash(state);
                 s.as_str().hash(state);
@@ -108,6 +114,7 @@ pub(super) enum KeyRef<'a> {
     Binary(&'a [u8]),
     Decimal(i128, usize),
     WideDecimal(&'a str),
+    DateDays(i32),
     Date(Cow<'a, str>),
     DateTime(&'a str),
     Timestamp(&'a str),
@@ -142,6 +149,10 @@ impl Hash for KeyRef<'_> {
             Self::WideDecimal(s) => {
                 5u8.hash(state);
                 (*s).hash(state);
+            }
+            Self::DateDays(days) => {
+                12u8.hash(state);
+                days.hash(state);
             }
             Self::Date(s) => {
                 6u8.hash(state);
@@ -187,7 +198,10 @@ impl<'a> KeyRef<'a> {
             Cell::Float(v) => Self::Float(if *v == 0.0 { 0u64 } else { v.to_bits() }),
             Cell::Text(s) => Self::Text(s.as_str()),
             Cell::Binary(b) => Self::Binary(b.as_slice()),
-            Cell::Date(s) => Self::Date(Cow::Borrowed(s.as_str())),
+            Cell::Date(s) => match canonical_date_days(s) {
+                Some(days) => Self::DateDays(days),
+                None => Self::Date(Cow::Borrowed(s.as_str())),
+            },
             Cell::DateTime(s) => Self::DateTime(s.as_str()),
             Cell::Timestamp(s) => Self::Timestamp(s.as_str()),
             Cell::Time(t) => Self::Time(*t),
@@ -222,13 +236,11 @@ impl<'a> KeyRef<'a> {
                     Self::WideDecimal(s)
                 }
             }
-            BatchValue::Date(s) => Self::Date(Cow::Borrowed(s)),
-            BatchValue::DateDays(days) => {
-                let Cell::Date(s) = BatchValue::DateDays(days).into_cell() else {
-                    unreachable!()
-                };
-                Self::Date(Cow::Owned(s))
-            }
+            BatchValue::Date(s) => match canonical_date_days(s) {
+                Some(days) => Self::DateDays(days),
+                None => Self::Date(Cow::Borrowed(s)),
+            },
+            BatchValue::DateDays(days) => Self::DateDays(days),
             BatchValue::DateTime(s) => Self::DateTime(s),
             BatchValue::Timestamp(s) => Self::Timestamp(s),
             BatchValue::Time(t) => Self::Time(t),
@@ -246,6 +258,7 @@ impl<'a> KeyRef<'a> {
             (Self::Binary(a), KeyAtom::Binary(b)) => *a == b.as_slice(),
             (Self::Decimal(c1, s1), KeyAtom::Decimal(c2, s2)) => c1 == c2 && s1 == s2,
             (Self::WideDecimal(a), KeyAtom::WideDecimal(b)) => *a == b.as_str(),
+            (Self::DateDays(a), KeyAtom::DateDays(b)) => a == b,
             (Self::Date(a), KeyAtom::Date(b)) => a.as_ref() == b.as_str(),
             (Self::DateTime(a), KeyAtom::DateTime(b)) => *a == b.as_str(),
             (Self::Timestamp(a), KeyAtom::Timestamp(b)) => *a == b.as_str(),
@@ -264,6 +277,7 @@ impl<'a> KeyRef<'a> {
             KeyAtom::Binary(b) => Self::Binary(b.as_slice()),
             KeyAtom::Decimal(c, sc) => Self::Decimal(*c, *sc),
             KeyAtom::WideDecimal(s) => Self::WideDecimal(s.as_str()),
+            KeyAtom::DateDays(days) => Self::DateDays(*days),
             KeyAtom::Date(s) => Self::Date(Cow::Borrowed(s.as_str())),
             KeyAtom::DateTime(s) => Self::DateTime(s.as_str()),
             KeyAtom::Timestamp(s) => Self::Timestamp(s.as_str()),
@@ -281,6 +295,7 @@ impl<'a> KeyRef<'a> {
             Self::Binary(b) => KeyAtom::Binary((*b).to_vec()),
             Self::Decimal(c, s) => KeyAtom::Decimal(*c, *s),
             Self::WideDecimal(s) => KeyAtom::WideDecimal((*s).to_owned()),
+            Self::DateDays(days) => KeyAtom::DateDays(*days),
             Self::Date(s) => KeyAtom::Date(s.as_ref().to_owned()),
             Self::DateTime(s) => KeyAtom::DateTime((*s).to_owned()),
             Self::Timestamp(s) => KeyAtom::Timestamp((*s).to_owned()),
@@ -1233,6 +1248,311 @@ impl BoundExpr {
         }
         Ok(value)
     }
+    /// Evaluate this expression for logical rows `[start, end)` directly into
+    /// `batch` column `col_idx`, using column-wise unboxed loops where possible.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn eval_range_into_batch_col(
+        &self,
+        chunk: &DataChunk,
+        start: usize,
+        end: usize,
+        col_idx: usize,
+        batch: &mut DataBatch,
+        env: &EvalEnv<'_>,
+        cancel: &AtomicBool,
+        patterns: &crate::like::Patterns,
+    ) -> Result<()> {
+        let sel = chunk.selected();
+        match self {
+            Self::Slot { slot, kind } => {
+                let col = chunk
+                    .columns()
+                    .get(slot.0 as usize)
+                    .ok_or_else(|| bad("invalid slot"))?;
+                for row in start..end {
+                    check_cancel(cancel)?;
+                    let physical = sel.get(row)? as usize;
+                    let val = col.value(physical)?;
+                    match val {
+                        BatchValue::Null => {
+                            batch.push_projected_fixed(col_idx, BatchValue::Null)?
+                        }
+                        BatchValue::Int(v)
+                            if *kind == Kind::Bool
+                                || (kind.is_integer() && *kind != Kind::Uint64) =>
+                        {
+                            batch.push_projected_int(col_idx, Some(v))?;
+                        }
+                        BatchValue::UInt(v) if *kind == Kind::Uint64 => {
+                            batch.push_projected_uint(col_idx, Some(v))?;
+                        }
+                        BatchValue::Float(v) if matches!(kind, Kind::Float | Kind::Float32) => {
+                            batch.push_projected_float(col_idx, Some(v))?;
+                        }
+                        BatchValue::Text(s) if kind.is_text() => {
+                            batch.push_projected_text(col_idx, Some(s))?;
+                        }
+                        BatchValue::DateDays(d) if *kind == Kind::Date => {
+                            batch.push_projected_fixed(col_idx, BatchValue::DateDays(d))?;
+                        }
+                        BatchValue::Decimal(d)
+                            if matches!(kind, Kind::Decimal(..))
+                                && d.formatted_len().is_some_and(|n| n <= 128) =>
+                        {
+                            batch.push_projected_fixed(col_idx, BatchValue::Decimal(d))?;
+                        }
+                        other => {
+                            let cell = Self::bounded(other, kind)?;
+                            batch.push_projected_exec_value(col_idx, &cell)?;
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            Self::Const(scalar) => {
+                let value = scalar.value();
+                for _ in start..end {
+                    check_cancel(cancel)?;
+                    batch.push_projected_exec_value(col_idx, value)?;
+                }
+                return Ok(());
+            }
+            Self::ScalarFunc { func, args, kind } => {
+                if let [Self::Slot { slot, .. }] = args.as_slice()
+                    && let Some(col) = chunk.columns().get(slot.0 as usize)
+                {
+                    match func {
+                        NativeScalarFunc::Abs => {
+                            if let Some(FixedColumnSlice::Int(vals, validity, base)) =
+                                col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid {
+                                        batch.push_projected_int(col_idx, None)?;
+                                    } else {
+                                        let v = vals[phys].checked_abs().ok_or_else(|| {
+                                            Error::new(
+                                                1690,
+                                                "22003",
+                                                "BIGINT value is out of range",
+                                            )
+                                        })?;
+                                        batch.push_projected_int(col_idx, Some(v))?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            if let Some(FixedColumnSlice::Float(vals, validity, base)) =
+                                col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid {
+                                        batch.push_projected_float(col_idx, None)?;
+                                    } else {
+                                        batch.push_projected_float(
+                                            col_idx,
+                                            Some(vals[phys].abs()),
+                                        )?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                        }
+                        NativeScalarFunc::OctetLength => {
+                            #[cfg(test)]
+                            TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                (end - start) as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let phys = sel.get(row)? as usize;
+                                let text = match col.value(phys)? {
+                                    BatchValue::Null => {
+                                        batch.push_projected_int(col_idx, None)?;
+                                        continue;
+                                    }
+                                    BatchValue::Text(s) => s,
+                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
+                                    _ => return Err(bad("LENGTH requires text")),
+                                };
+                                let len = i64::try_from(text.len()).map_err(|_| {
+                                    Error::new(1690, "22003", "BIGINT value is out of range")
+                                })?;
+                                batch.push_projected_int(col_idx, Some(len))?;
+                            }
+                            return Ok(());
+                        }
+                        NativeScalarFunc::CharLength => {
+                            #[cfg(test)]
+                            TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                (end - start) as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            let is_u64 = *kind == Kind::Uint64;
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let phys = sel.get(row)? as usize;
+                                let text = match col.value(phys)? {
+                                    BatchValue::Null => {
+                                        if is_u64 {
+                                            batch.push_projected_uint(col_idx, None)?;
+                                        } else {
+                                            batch.push_projected_int(col_idx, None)?;
+                                        }
+                                        continue;
+                                    }
+                                    BatchValue::Text(s) => s,
+                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
+                                    _ => return Err(bad("CHAR_LENGTH requires text")),
+                                };
+                                let count = text.chars().count();
+                                if is_u64 {
+                                    let v = u64::try_from(count).map_err(|_| {
+                                        Error::new(1690, "22003", "BIGINT value is out of range")
+                                    })?;
+                                    batch.push_projected_uint(col_idx, Some(v))?;
+                                } else {
+                                    let v = i64::try_from(count).map_err(|_| {
+                                        Error::new(1690, "22003", "BIGINT value is out of range")
+                                    })?;
+                                    batch.push_projected_int(col_idx, Some(v))?;
+                                }
+                            }
+                            return Ok(());
+                        }
+                        NativeScalarFunc::Lower | NativeScalarFunc::Upper => {
+                            #[cfg(test)]
+                            TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                (end - start) as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            let to_upper = matches!(func, NativeScalarFunc::Upper);
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let phys = sel.get(row)? as usize;
+                                let text = match col.value(phys)? {
+                                    BatchValue::Null => {
+                                        batch.push_projected_text(col_idx, None)?;
+                                        continue;
+                                    }
+                                    BatchValue::Text(s) => s,
+                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
+                                    _ => {
+                                        return Err(bad(if to_upper {
+                                            "UPPER requires text"
+                                        } else {
+                                            "LOWER requires text"
+                                        }));
+                                    }
+                                };
+                                let mapped = crate::string_functions::map_case(text, to_upper)?;
+                                batch.push_projected_text(col_idx, Some(&mapped))?;
+                            }
+                            return Ok(());
+                        }
+                        NativeScalarFunc::Coalesce => {}
+                    }
+                }
+            }
+            Self::Add {
+                left,
+                right,
+                left_kind,
+                right_kind,
+                plan,
+                ..
+            }
+            | Self::Subtract {
+                left,
+                right,
+                left_kind,
+                right_kind,
+                plan,
+                ..
+            }
+            | Self::Multiply {
+                left,
+                right,
+                left_kind,
+                right_kind,
+                plan,
+                ..
+            } if *plan.result() == Kind::Int
+                && left_kind.is_integer()
+                && *left_kind != Kind::Uint64
+                && right_kind.is_integer()
+                && *right_kind != Kind::Uint64 =>
+            {
+                if let (Self::Slot { slot: lslot, .. }, Self::Const(rscalar)) =
+                    (left.as_ref(), right.as_ref())
+                    && let Cell::Int(rv) = rscalar.value()
+                    && let Some(col) = chunk.columns().get(lslot.0 as usize)
+                    && let Some(FixedColumnSlice::Int(vals, validity, base)) =
+                        col.flat_fixed_slice()
+                {
+                    let is_add = matches!(self, Self::Add { .. });
+                    let is_sub = matches!(self, Self::Subtract { .. });
+                    let rv = *rv;
+                    for row in start..end {
+                        check_cancel(cancel)?;
+                        let phys = sel.get(row)? as usize;
+                        let valid = validity.is_none_or(|bits| {
+                            let bit = base + phys;
+                            bits[bit / 64] & (1 << (bit % 64)) != 0
+                        });
+                        if !valid {
+                            batch.push_projected_int(col_idx, None)?;
+                        } else {
+                            let res = if is_add {
+                                vals[phys].checked_add(rv)
+                            } else if is_sub {
+                                vals[phys].checked_sub(rv)
+                            } else {
+                                vals[phys].checked_mul(rv)
+                            };
+                            let v = res.ok_or_else(|| {
+                                Error::new(1690, "22003", "BIGINT value is out of range")
+                            })?;
+                            batch.push_projected_int(col_idx, Some(v))?;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        for row in start..end {
+            check_cancel(cancel)?;
+            let physical = sel.get(row)? as usize;
+            let cell = self.row_with_env(chunk, physical, env, cancel, patterns)?;
+            batch.push_projected_exec_value(col_idx, &cell)?;
+        }
+        Ok(())
+    }
+
     /// Output uses the input physical row domain. Only selected positions are evaluated.
     #[cfg(test)]
     pub(super) fn eval(

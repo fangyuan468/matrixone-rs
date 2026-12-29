@@ -1,59 +1,27 @@
-use super::{Cell, Error, MAX_SQL_REQUEST, Reply, Result, Session};
+use super::{Cell, Error, Reply, Result, Session};
 use crate::types::bad;
 use sha1::{Digest, Sha1};
-use sqlparser::{
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
-};
+use sqlparser::tokenizer::Token;
 
 // Account DDL is a deliberately narrow subset. Reject unknown options rather
 // than creating an account with different security or lifecycle semantics.
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let trimmed = sql.trim_start();
-    if !trimmed
-        .get(..6)
-        .is_some_and(|s| s.eq_ignore_ascii_case("create"))
-        && !trimmed
-            .get(..4)
-            .is_some_and(|s| s.eq_ignore_ascii_case("drop"))
-        && !trimmed
-            .get(..5)
-            .is_some_and(|s| s.eq_ignore_ascii_case("alter"))
-        && !trimmed
-            .get(..4)
-            .is_some_and(|s| s.eq_ignore_ascii_case("show"))
-        && !trimmed.starts_with("/*")
-        && !trimmed.starts_with("--")
-        && !trimmed.starts_with('#')
-    {
+    if !matches!(
+        preparsed.route(),
+        crate::sql::EarlyRoute::AdminDdl | crate::sql::EarlyRoute::Show
+    ) {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let mut statement_started = false;
-    let has_comment = raw.iter().any(|token| match token {
-        Token::Whitespace(
-            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
-        ) => statement_started,
-        Token::Whitespace(_) => false,
-        _ => {
-            statement_started = true;
-            false
-        }
-    });
-    let tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_)))
-        .collect();
+    let has_comment = tokenized.has_inline_comments;
+    let tokens = &tokenized.tokens;
     if keyword(tokens.first(), "show") && keyword(tokens.get(1), "accounts") {
         if session.principal.is_some() {
             return Err(super::roles::denied());

@@ -322,28 +322,42 @@ impl ProjectOp {
             });
         }
         let patterns = crate::like::Patterns::default();
-        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         self.input.execute(exec, &mut |chunk| {
             let count = chunk.selected().len();
-            let mut evaluated = Vec::with_capacity(self.exprs.len());
-            for row in 0..count {
+            if count == 0 {
+                return Ok(());
+            }
+            let mut start = 0usize;
+            while start < count {
                 check_cancel(exec.cancel)?;
-                let physical = chunk.selected().get(row)? as usize;
-                evaluated.clear();
-                for expr in &self.exprs {
-                    evaluated.push(expr.row_with_env(
+                let end = (start + CHUNK_ROWS).min(count);
+                let rows = end - start;
+                let bytes = DataBatch::scan_allocation_bound(
+                    &self.output_schema,
+                    self.output_schema.fields.len(),
+                    rows,
+                    0,
+                )?;
+                let ticket = exec.budget.reserve(bytes)?;
+                let mut batch = DataBatch::with_capacity(&self.output_schema, None, rows)?;
+                for (col_idx, expr) in self.exprs.iter().enumerate() {
+                    expr.eval_range_into_batch_col(
                         &chunk,
-                        physical,
+                        start,
+                        end,
+                        col_idx,
+                        &mut batch,
                         &exec.eval_env,
                         exec.cancel,
                         &patterns,
-                    )?);
+                    )?;
                 }
-                gather.push_cells(&evaluated, exec.cancel, sink)?;
+                batch.set_projected_rows(rows);
+                sink(DataChunk::from_batch(batch, ticket)?)?;
+                start = end;
             }
             Ok(())
-        })?;
-        gather.flush(exec.cancel, sink)
+        })
     }
 }
 

@@ -85,6 +85,14 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     out.extend_from_slice(&payload);
     Ok(out)
 }
+fn slice_u32_le(bytes: &[u8], start: usize) -> Result<u32> {
+    let raw: [u8; 4] = bytes
+        .get(start..start + 4)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| invalid("truncated u32 in catalog record"))?;
+    Ok(u32::from_le_bytes(raw))
+}
+
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     if bytes.len() < HEADER || &bytes[..4] != MAGIC {
         return Err(invalid("invalid catalog record header"));
@@ -92,7 +100,7 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     if u16::from_le_bytes([bytes[4], bytes[5]]) != VERSION {
         return Err(invalid("unsupported catalog record version"));
     }
-    if crc32fast::hash(&bytes[HEADER..]) != u32::from_le_bytes(bytes[6..10].try_into().unwrap()) {
+    if crc32fast::hash(&bytes[HEADER..]) != slice_u32_le(bytes, 6)? {
         return Err(invalid("catalog record checksum mismatch"));
     }
     serde_json::from_slice(&bytes[HEADER..]).map_err(|error| invalid(error.to_string()))
@@ -116,12 +124,12 @@ fn decode_snapshot_record<T: DeserializeOwned>(magic: &[u8; 4], bytes: &[u8]) ->
     if bytes.len() < SNAPSHOT_HEADER || &bytes[..4] != magic || bytes[4..6] != 1u16.to_le_bytes() {
         return Err(invalid("invalid snapshot record header"));
     }
-    let len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+    let len = slice_u32_le(bytes, 6)? as usize;
     if len > SNAPSHOT_RECORD_LIMIT || bytes.len() != SNAPSHOT_HEADER + len {
         return Err(invalid("invalid snapshot record length"));
     }
     let payload = &bytes[SNAPSHOT_HEADER..];
-    if crc32fast::hash(payload) != u32::from_le_bytes(bytes[10..14].try_into().unwrap()) {
+    if crc32fast::hash(payload) != slice_u32_le(bytes, 10)? {
         return Err(invalid("snapshot record checksum mismatch"));
     }
     serde_json::from_slice(payload).map_err(|error| invalid(error.to_string()))
@@ -244,15 +252,17 @@ fn read_u8(input: &mut &[u8]) -> Result<u8> {
 }
 
 fn read_u32(input: &mut &[u8]) -> Result<u32> {
-    Ok(u32::from_le_bytes(
-        read_bytes(input, 4)?.try_into().unwrap(),
-    ))
+    let raw: [u8; 4] = read_bytes(input, 4)?
+        .try_into()
+        .map_err(|_| invalid("truncated u32 in binary catalog record"))?;
+    Ok(u32::from_le_bytes(raw))
 }
 
 fn read_u64(input: &mut &[u8]) -> Result<u64> {
-    Ok(u64::from_le_bytes(
-        read_bytes(input, 8)?.try_into().unwrap(),
-    ))
+    let raw: [u8; 8] = read_bytes(input, 8)?
+        .try_into()
+        .map_err(|_| invalid("truncated u64 in binary catalog record"))?;
+    Ok(u64::from_le_bytes(raw))
 }
 
 fn read_opt_u64(input: &mut &[u8]) -> Result<Option<u64>> {

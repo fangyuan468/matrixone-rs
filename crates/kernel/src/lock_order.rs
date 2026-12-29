@@ -2,16 +2,17 @@
 //! inversions during tests without adding release-mode overhead.
 //!
 //! Canonical acquisition order (strictly ascending when nested on one thread):
-//!   WriteGate(1) -> RocksWriting(2) -> VisibilityGate(3) -> VisibilityReaderGate(4)
-//!   -> ColumnProtection(5)
+//!   WriteGate(1) -> RocksCommit(2) -> RocksWriting(3) -> VisibilityGate(4)
+//!   -> VisibilityReaderGate(5) -> ColumnProtection(6)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LockLevel {
     WriteGate = 1,
-    RocksWriting = 2,
-    VisibilityGate = 3,
-    VisibilityReaderGate = 4,
-    ColumnProtection = 5,
+    RocksCommit = 2,
+    RocksWriting = 3,
+    VisibilityGate = 4,
+    VisibilityReaderGate = 5,
+    ColumnProtection = 6,
 }
 
 #[cfg(debug_assertions)]
@@ -74,10 +75,11 @@ mod tests {
     #[test]
     fn ascending_lock_order_is_permitted() {
         let _g1 = enter(LockLevel::WriteGate);
-        let _g2 = enter(LockLevel::RocksWriting);
-        let _g3 = enter(LockLevel::VisibilityGate);
-        let _g4 = enter(LockLevel::VisibilityReaderGate);
-        let _g5 = enter(LockLevel::ColumnProtection);
+        let _g2 = enter(LockLevel::RocksCommit);
+        let _g3 = enter(LockLevel::RocksWriting);
+        let _g4 = enter(LockLevel::VisibilityGate);
+        let _g5 = enter(LockLevel::VisibilityReaderGate);
+        let _g6 = enter(LockLevel::ColumnProtection);
     }
 
     #[test]

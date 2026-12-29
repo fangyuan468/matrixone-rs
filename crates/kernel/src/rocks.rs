@@ -2765,6 +2765,7 @@ impl WriteTransaction {
     // Hold the same gate for publication preparation and the durable commit.
     pub(crate) fn with_commit_lock<T>(self, f: impl FnOnce(Self) -> T) -> Result<T> {
         let owner = self.lease.0.clone();
+        let _commit_order = crate::lock_order::enter(crate::lock_order::LockLevel::RocksCommit);
         let _commit = owner
             .commit
             .lock()

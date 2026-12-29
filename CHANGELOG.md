@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-12-29 — 架构债与技术债 5 项全链路优化（0 模块环、逻辑优化器、列级批投影与锁/预算加固）
+
+- **1. 逻辑计划优化器与 `InternalRef` 收口**：扩充 `crates/kernel/src/execute/compile/logical.rs` 的 `LogicalPlan`（移除 `#[allow(dead_code)]`，新增 `HashAggregate` 与 `optimize()`），实现相邻 `Filter` 合取融合、冗余恒等 `Project` 消除、无界 `Sort + Limit` Top-N 融合与嵌套 `Limit` 合并，并将 `compile/select.rs` 输出管道统一接入 `LogicalPlan::lower()`；将散落在 `select.rs`、`expr.rs`、`subquery.rs` 与 `window.rs` 的 `__mors_join_` / `__mors_window_` / `__mors_row_key` / `__mors_update_row_key` 硬编码收口至 `InternalRef` 与集中常量。
+- **2. 列级批投影与 `DateDays` 零格式化键**：在 `batch.rs` 新增零装箱列写接口（`push_projected_int`/`uint`/`float`、`set_projected_rows`），在 `execute/expression.rs` 新增 `BoundExpr::eval_range_into_batch_col` 与 `KeyAtom::DateDays`/`KeyRef::DateDays`，让 `ProjectOp`（`execute/physical/pipeline.rs`）按列批直接写入 `DataBatch`，消除简单列、`ABS`/`LENGTH`/`CHAR_LENGTH`/`LOWER`/`UPPER` 及定宽整数运算的逐行 `Cell` 装箱，并消除日期分组/连接的每行字符串格式化。
+- **3. SQL 前端复用词法流与 `execute_inner` 解耦**：在 `sql/frontend.rs` 的 `TokenizedSql` 中记录 `has_inline_comments`，将 `engine/protected_databases.rs` 与 `engine/account_sql.rs` 接入共享 `PreparsedSql::tokens()` 移除 2 处重复 `Tokenizer::new`；将 `engine/session_execute.rs` 中每条 SQL 4 次 `.to_ascii_lowercase()` 堆分配改为零分配 `contains_ascii_icase`，并从 `execute_inner` 抽离 `ensure_temporary_workspace`、`fast_check_create_database_duplicate` 与 `validate_explicit_txn_ddl`。
+- **4. 彻底清零内核模块循环依赖与锁序加固**：在 `rocks/history.rs` 定义 `ColumnHistoryBridge` 依赖倒置 trait 并由 `storage.rs` 实现、在 `engine/lifecycle.rs` 注册，切断全仓最后 1 条生产循环边 `("rocks", "storage")`，将 `scripts/code_inventory.py` 的 `LEGACY_KERNEL_CYCLE_EDGES` 清零为 `frozenset()`；在 `lock_order.rs` 新增 `LockLevel::RocksCommit` 并在 `rocks.rs::with_commit_lock` 挂接严格锁序校验。
+- **5. 外排归并写缓冲预算与存储解码加固**：在 `execute/spill.rs` 将多路中间归并的写者缓冲纳入 `Budget` 预留；在 `storage/column_engine/catalog.rs` 消除头部/快照校验与二进制解码的 `.try_into().unwrap()`，统一返回显式 `invalid` 错误。
+- 经 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-29 — P0 三阶段架构债整治（统一前端路由、逻辑计划 IR 与依赖解耦、表达式原生收口）
 
 - **P0-3（统一语句前端与分派拆解）**：新增 `crates/kernel/src/sql/frontend.rs`（`PreparsedSql` / `EarlyRoute` / 共享 `TokenizedSql` 缓存），O(1) 跳过前导空白与普通注释完成首词路由，让普通 `SELECT`/`INSERT`/`UPDATE`/`DELETE`/事务控制语句一步跳过 9 个管理拦截器；`session_roles.rs` 与 `password_policy.rs` 复用共享词法流并修复前导注释绕过问题；在 `engine/session_execute.rs` 抽出 `dispatch_early_command` 与 `execute_txn_command` 拆解超长 `execute_inner`。

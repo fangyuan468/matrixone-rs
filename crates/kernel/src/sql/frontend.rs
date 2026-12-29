@@ -24,6 +24,7 @@ pub(crate) enum EarlyRoute {
 pub(crate) struct TokenizedSql {
     pub(crate) tokens: Vec<Token>,
     pub(crate) has_comments: bool,
+    pub(crate) has_inline_comments: bool,
 }
 
 impl TokenizedSql {
@@ -73,6 +74,8 @@ impl<'a> PreparsedSql<'a> {
             let parsed = match Tokenizer::new(&MySqlDialect {}, self.sql).tokenize() {
                 Ok(raw) => {
                     let mut has_comments = false;
+                    let mut has_inline_comments = false;
+                    let mut statement_started = false;
                     let mut tokens = Vec::with_capacity(raw.len());
                     for token in raw {
                         match token {
@@ -81,9 +84,13 @@ impl<'a> PreparsedSql<'a> {
                                 | Whitespace::MultiLineComment(_),
                             ) => {
                                 has_comments = true;
+                                if statement_started {
+                                    has_inline_comments = true;
+                                }
                             }
                             Token::Whitespace(_) => {}
                             other => {
+                                statement_started = true;
                                 tokens.push(other);
                             }
                         }
@@ -94,6 +101,7 @@ impl<'a> PreparsedSql<'a> {
                     Some(TokenizedSql {
                         tokens,
                         has_comments,
+                        has_inline_comments,
                     })
                 }
                 Err(_) => None,
@@ -243,13 +251,20 @@ mod tests {
         let mut preparsed = PreparsedSql::inspect("/* lead */ SET ROLE r1;");
         let first = preparsed.tokens().unwrap().unwrap();
         assert!(first.has_comments);
+        assert!(!first.has_inline_comments);
         assert_eq!(first.tokens.len(), 3);
         assert!(TokenizedSql::word(first.tokens.first(), "set"));
         assert!(TokenizedSql::word(first.tokens.get(1), "role"));
 
+        let mut inline = PreparsedSql::inspect("SET /* mid */ ROLE r1;");
+        let mid = inline.tokens().unwrap().unwrap();
+        assert!(mid.has_comments);
+        assert!(mid.has_inline_comments);
+
         let mut plain = PreparsedSql::inspect("SET ROLE r1;");
         let second = plain.tokens().unwrap().unwrap();
         assert!(!second.has_comments);
+        assert!(!second.has_inline_comments);
         assert_eq!(second.tokens.len(), 3);
     }
 }

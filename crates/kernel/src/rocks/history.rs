@@ -1,12 +1,81 @@
 //! Explicitly registered row preimages, committed with the authoritative rows.
 use super::*;
-use crate::types::{HistoryProtectedDdl, Schema};
+use crate::types::{Cell as SqlCell, HistoryProtectedDdl, Schema};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Dependency-inverted bridge implemented by `crate::storage` so `rocks::history`
+/// never depends upward on `crate::storage`.
+pub(crate) trait ColumnHistoryBridge: Send + Sync {
+    fn primary_row_key(
+        &self,
+        table: &str,
+        schema: &Schema,
+        row: &[SqlCell],
+    ) -> crate::types::Result<String>;
+
+    fn is_column_history_table(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        id: u64,
+    ) -> crate::types::Result<bool>;
+
+    fn column_visible_history_row(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        row_key: &str,
+    ) -> crate::types::Result<Option<Vec<u8>>>;
+
+    fn column_history_value(
+        &self,
+        tx: &ReadTransaction,
+        table: &str,
+        row_key: &str,
+    ) -> crate::types::Result<Option<Vec<u8>>>;
+
+    fn collect_column_history_keys(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        keys: &mut BTreeSet<String>,
+    ) -> crate::types::Result<()>;
+
+    fn restore_column_history(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        desired: &[(String, Option<Vec<u8>>)],
+        reserve_rows: &mut dyn FnMut(u64) -> crate::types::Result<std::ops::RangeInclusive<u64>>,
+        on_row: &mut dyn FnMut() -> crate::types::Result<()>,
+    ) -> crate::types::Result<()>;
+}
+
+static COLUMN_HISTORY_BRIDGE: OnceLock<&'static dyn ColumnHistoryBridge> = OnceLock::new();
+
+pub(crate) fn install_column_history_bridge(bridge: &'static dyn ColumnHistoryBridge) {
+    let _ = COLUMN_HISTORY_BRIDGE.set(bridge);
+}
+
+fn column_history_bridge() -> Result<&'static dyn ColumnHistoryBridge> {
+    #[cfg(test)]
+    if COLUMN_HISTORY_BRIDGE.get().is_none() {
+        crate::storage::install_column_history_bridge();
+    }
+    COLUMN_HISTORY_BRIDGE
+        .get()
+        .copied()
+        .ok_or_else(|| io::Error::other("column history bridge is not initialized"))
+}
 
 const RULE: &[u8] = b"\x02pitr-rule/";
 const VERSION: &[u8] = b"\x02pitr-version/";
@@ -637,7 +706,8 @@ impl WriteTransaction {
         for row in keys {
             let value = match snapshot.history_preimage(id, &row, point)? {
                 Some(value) => value,
-                None => crate::storage::column_visible_history_row(self, table, &schema, &row)
+                None => column_history_bridge()?
+                    .column_visible_history_row(self, table, &schema, &row)
                     .map_err(|error| io::Error::other(error.message))?,
             };
             if let Some(bytes) = value {
@@ -682,7 +752,8 @@ fn valid_historical_identity(
         let id = (u64::from_str_radix(encoded, 16).map_err(io::Error::other)? ^ (1 << 63)) as i64;
         Ok(id > 0)
     } else {
-        Ok(crate::storage::primary_row_key(table, schema, row)
+        Ok(column_history_bridge()?
+            .primary_row_key(table, schema, row)
             .map_err(|e| io::Error::other(e.message))?
             == key)
     }
@@ -1479,12 +1550,14 @@ impl WriteTransaction {
             }
         }
         if let Some(table_id) = schema.id
-            && crate::storage::is_column_history_table(self, table, table_id)
+            && column_history_bridge()?
+                .is_column_history_table(self, table, table_id)
                 .map_err(|error| io::Error::other(error.message))?
         {
             // Unchanged column rows are not in the version log.
             // Their current values are the baseline.
-            crate::storage::collect_column_history_keys(self, table, &schema, &mut keys)
+            column_history_bridge()?
+                .collect_column_history_keys(self, table, &schema, &mut keys)
                 .map_err(|error| io::Error::other(error.message))?;
         }
         if keys.len() > crate::types::MAX_SCAN / 64 {
@@ -1509,19 +1582,20 @@ impl WriteTransaction {
             }
             desired.push((row, value));
         }
-        crate::storage::restore_column_history(
-            self,
-            table,
-            &schema,
-            &desired,
-            &mut |count| reserve_row_ids(self, count),
-            &mut || {
-                #[cfg(test)]
-                crate::ownership::checkpoint("pitr_restore_row")?;
-                Ok(())
-            },
-        )
-        .map_err(|error| io::Error::other(error.message))
+        column_history_bridge()?
+            .restore_column_history(
+                self,
+                table,
+                &schema,
+                &desired,
+                &mut |count| reserve_row_ids(self, count),
+                &mut || {
+                    #[cfg(test)]
+                    crate::ownership::checkpoint("pitr_restore_row")?;
+                    Ok(())
+                },
+            )
+            .map_err(|error| io::Error::other(error.message))
     }
 
     fn record_catalog_preimage(&self, name: &[u8], old: Option<&[u8]>) -> Result<()> {
@@ -1608,7 +1682,8 @@ impl WriteTransaction {
                 .map_err(|_| io::Error::other("invalid history row key"))?;
             let row = std::str::from_utf8(key_bytes)
                 .map_err(|_| io::Error::other("invalid history row key"))?;
-            crate::storage::column_history_value(self.column_read_snapshot(), table, row)
+            column_history_bridge()?
+                .column_history_value(self.column_read_snapshot(), table, row)
                 .map_err(|error| io::Error::other(error.message))?
         } else {
             None
@@ -1877,7 +1952,8 @@ impl ReadTransaction {
         if let Some(old) = self.history_preimage(id, row, at)? {
             return Ok(old);
         }
-        crate::storage::column_history_value(self, table, row)
+        column_history_bridge()?
+            .column_history_value(self, table, row)
             .map_err(|error| io::Error::other(error.message))
     }
 

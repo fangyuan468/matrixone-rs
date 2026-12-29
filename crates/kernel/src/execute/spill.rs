@@ -720,7 +720,10 @@ impl ExternalSortRuns {
             let mut way = cap;
             let mut ticket = None;
             while way >= 2 {
-                let need = way.saturating_mul(PARTITION_BUFFER_BYTES);
+                let extra_writer = usize::from(way < self.runs.len());
+                let need = way
+                    .saturating_add(extra_writer)
+                    .saturating_mul(PARTITION_BUFFER_BYTES);
                 if let Ok(res) = budget.reserve(need) {
                     ticket = Some(res);
                     break;
@@ -739,7 +742,9 @@ impl ExternalSortRuns {
             }
             let _ticket = match ticket {
                 Some(res) => res,
-                None => budget.reserve(way.saturating_mul(PARTITION_BUFFER_BYTES))?,
+                None => {
+                    budget.reserve(way.saturating_add(1).saturating_mul(PARTITION_BUFFER_BYTES))?
+                }
             };
             let batch: Vec<PartitionFile> = self.runs.drain(..way).collect();
             let path = self.dir.file_path(&format!("run{next_run_id}.bin"));

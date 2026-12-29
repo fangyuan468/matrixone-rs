@@ -3754,6 +3754,64 @@ fn stage_restored_column_row(
     on_row()
 }
 
+struct StorageColumnHistoryBridge;
+
+impl crate::rocks::history::ColumnHistoryBridge for StorageColumnHistoryBridge {
+    fn primary_row_key(&self, table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
+        primary_row_key(table, schema, row)
+    }
+
+    fn is_column_history_table(&self, tx: &WriteTransaction, table: &str, id: u64) -> Result<bool> {
+        is_column_history_table(tx, table, id)
+    }
+
+    fn column_visible_history_row(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        row_key: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        column_visible_history_row(tx, table, schema, row_key)
+    }
+
+    fn column_history_value(
+        &self,
+        tx: &ReadTransaction,
+        table: &str,
+        row_key: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        column_history_value(tx, table, row_key)
+    }
+
+    fn collect_column_history_keys(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        keys: &mut std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        collect_column_history_keys(tx, table, schema, keys)
+    }
+
+    fn restore_column_history(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        desired: &[(String, Option<Vec<u8>>)],
+        reserve_rows: &mut dyn FnMut(u64) -> Result<std::ops::RangeInclusive<u64>>,
+        on_row: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        restore_column_history(tx, table, schema, desired, reserve_rows, on_row)
+    }
+}
+
+pub(crate) fn install_column_history_bridge() {
+    static BRIDGE: StorageColumnHistoryBridge = StorageColumnHistoryBridge;
+    crate::rocks::history::install_column_history_bridge(&BRIDGE);
+}
+
 /// Rewrite one history-protected column table to the restored logical rows.
 pub(crate) fn restore_column_history(
     tx: &WriteTransaction,

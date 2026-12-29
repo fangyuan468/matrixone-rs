@@ -353,7 +353,7 @@ impl Binder<'_, '_> {
                 direction: key.direction,
             });
         }
-        let field_name = format!("__mors_window_{}", self.windows.len());
+        let field_name = crate::execute::compile::InternalRef::window_slot_name(self.windows.len());
         let field = Field {
             origin_name: None,
             name: field_name,

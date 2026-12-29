@@ -23,6 +23,7 @@ use super::{
         LeafNode, assemble_join_pipeline, assemble_outer_join_tree, build_leaf_node,
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
+    logical::{InternalRef, LogicalPlan, ROW_KEY_NAME, UPDATE_ROW_KEY_NAME},
     subquery::{
         CorrelatedJoinSpec, CorrelatedSubqueryMode, SubqueryScope, compile_correlated_subquery,
         compute_ranges_and_info, detach_subqueries, replace_corr_placeholders,
@@ -172,7 +173,7 @@ impl ParsedSource {
 fn row_key_field() -> crate::types::Field {
     crate::types::Field {
         origin_name: None,
-        name: "__mors_row_key".into(),
+        name: ROW_KEY_NAME.into(),
         kind: Kind::Text,
         nullable: true,
         float_display: None,
@@ -190,7 +191,7 @@ fn has_update_row_key(query: &Query) -> bool {
         if let Expr::CompoundIdentifier(parts) = expr
             && let Some(last) = parts.last()
             && last.quote_style == Some('[')
-            && last.value == "__mors_update_row_key"
+            && last.value == UPDATE_ROW_KEY_NAME
         {
             found = true;
             return std::ops::ControlFlow::Break(());
@@ -1035,7 +1036,7 @@ fn parse_select_inputs_with_candidates<'a>(
         }
         let mut left_schema = left.schema.clone();
         for (index, field) in left_schema.fields.iter_mut().enumerate() {
-            field.name = format!("__mors_join_{index}");
+            field.name = InternalRef::join_slot_name(index);
         }
         let mut source = crate::series::source(&table)?.expect("bound APPLY source");
         source.set_column(&column);
@@ -1454,9 +1455,9 @@ pub(super) fn bind_select_clauses(
         for src in &parsed.inputs {
             all_exprs.push(Expr::CompoundIdentifier(vec![
                 Ident::new(&src.alias),
-                Ident::with_quote('[', "__mors_update_row_key"),
+                Ident::with_quote('[', UPDATE_ROW_KEY_NAME),
             ]));
-            select_names.push("__mors_row_key".into());
+            select_names.push(ROW_KEY_NAME.into());
         }
     }
     let select_end = all_exprs.len();
@@ -1471,7 +1472,7 @@ pub(super) fn bind_select_clauses(
         let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
             return None;
         };
-        if id.value.starts_with("__mors_join_") || is_input_col(&id.value) {
+        if InternalRef::is_join_slot_name(&id.value) || is_input_col(&id.value) {
             return None;
         }
         let mut matches = select_aliases.iter().enumerate().filter_map(|(i, alias)| {
@@ -1797,7 +1798,7 @@ pub(super) fn bind_select_clauses(
     for range in &node_on_ranges {
         for expr in &all_exprs[range.clone()] {
             if let Expr::Identifier(name) = crate::bind::unparenthesized(expr)
-                && !name.value.starts_with("__mors_join_")
+                && !InternalRef::is_join_slot_name(&name.value)
                 && !crate::bind::is_unquoted_variable(name)
             {
                 return Err(Error::new(
@@ -1857,7 +1858,7 @@ pub(super) fn window_slot_index(expr: &Expr) -> Option<usize> {
     let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
         return None;
     };
-    id.value.strip_prefix("__mors_window_")?.parse().ok()
+    InternalRef::window_slot_from_name(&id.value)
 }
 
 pub(super) fn apply_window_op(
@@ -2043,7 +2044,7 @@ pub(super) fn build_output_pipeline(
         )
     };
 
-    let (mut root_op, mut post_kinds, hidden_order_slots) = if has_aggregates {
+    let (root_op, mut post_kinds, hidden_order_slots) = if has_aggregates {
         let mut bound_groups = Vec::with_capacity(group_ast.len());
         let mut group_kinds = Vec::with_capacity(group_ast.len());
         for g_expr in group_ast {
@@ -2237,7 +2238,7 @@ pub(super) fn build_output_pipeline(
         let mut win_input_schema = crate::execute::schema(vec![Kind::Int; base_width]);
         for (&g, (slot, kind)) in base_slots {
             let field = &mut win_input_schema.fields[slot.0 as usize];
-            field.name = format!("__mors_join_{g}");
+            field.name = InternalRef::join_slot_name(g);
             field.kind = kind.clone();
         }
         let (mut post_win_op, win_rewritten, win_kinds) =
@@ -2298,11 +2299,12 @@ pub(super) fn build_output_pipeline(
         (proj_op, proj_kinds, order_matching_select)
     };
 
+    let mut logical = LogicalPlan::Physical(root_op);
     if !has_aggregates && filters_projection {
         for (i, expr) in select_ast.iter().enumerate() {
             if crate::fulltext::is_projection(expr) {
-                root_op = PhysicalOp::Filter(FilterOp {
-                    input: Box::new(root_op),
+                logical = LogicalPlan::Filter {
+                    input: Box::new(logical),
                     predicate: BoundPredicate::IsNull {
                         expr: Box::new(BoundExpr::Slot {
                             slot: SlotId(i as u16),
@@ -2310,7 +2312,7 @@ pub(super) fn build_output_pipeline(
                         }),
                         negated: true,
                     },
-                });
+                };
             }
         }
     }
@@ -2342,13 +2344,13 @@ pub(super) fn build_output_pipeline(
                 })
             })
             .collect();
-        root_op = PhysicalOp::HashAggregate(HashAggregateOp {
-            input: Box::new(root_op),
+        logical = LogicalPlan::HashAggregate {
+            input: Box::new(logical),
             group_by: dedup_groups,
             aggregates,
             output_schema: crate::execute::schema(post_kinds.clone()),
             json_distinct,
-        });
+        };
     }
 
     if !hidden_order_slots.is_empty() {
@@ -2379,13 +2381,20 @@ pub(super) fn build_output_pipeline(
                 direction,
             ));
         }
-        let mut logical = super::logical::LogicalPlan::Sort {
-            input: Box::new(super::logical::LogicalPlan::Physical(root_op)),
+        logical = LogicalPlan::Sort {
+            input: Box::new(logical),
             keys: sort_keys,
-            limit,
-            offset,
+            limit: None,
+            offset: 0,
             output_schema: crate::execute::schema(post_kinds.clone()),
         };
+        if limit.is_some() || offset > 0 {
+            logical = LogicalPlan::Limit {
+                input: Box::new(logical),
+                limit,
+                offset,
+            };
+        }
         if has_extra_sort_cols {
             let trim_kinds = post_kinds[..select_ast.len()].to_vec();
             let trim_exprs = trim_kinds
@@ -2396,7 +2405,7 @@ pub(super) fn build_output_pipeline(
                     kind: k.clone(),
                 })
                 .collect();
-            logical = super::logical::LogicalPlan::Project {
+            logical = LogicalPlan::Project {
                 input: Box::new(logical),
                 exprs: trim_exprs,
                 output_schema: crate::execute::schema(trim_kinds.clone()),
@@ -2404,15 +2413,14 @@ pub(super) fn build_output_pipeline(
             };
             post_kinds = trim_kinds;
         }
-        root_op = logical.lower();
     } else if limit.is_some() || offset > 0 {
-        root_op = super::logical::LogicalPlan::Limit {
-            input: Box::new(super::logical::LogicalPlan::Physical(root_op)),
+        logical = LogicalPlan::Limit {
+            input: Box::new(logical),
             limit,
             offset,
-        }
-        .lower();
+        };
     }
+    let root_op = logical.lower();
 
     let mut out_schema = crate::execute::schema(post_kinds[..select_ast.len()].to_vec());
     let mut columns = Vec::with_capacity(select_ast.len());

@@ -87,6 +87,7 @@ impl Engine {
         require_empty: bool,
         service: bool,
     ) -> Result<Arc<Self>> {
+        crate::storage::install_column_history_bridge();
         let execution = crate::execute::route::Route::new();
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;

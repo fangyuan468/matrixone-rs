@@ -1,5 +1,16 @@
 use super::*;
 
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
 impl Session {
     /// Inspect and validate a LOCAL statement before requesting client data.
     pub fn local_infile(&mut self, sql: &str) -> Result<Option<String>> {
@@ -241,7 +252,8 @@ impl Session {
                 if let Some(reply) = query_result::execute(self, sql, params, prepare)? {
                     return Ok(Some(reply));
                 }
-                if let Some(reply) = protected_databases::execute(self, sql, params, prepare)? {
+                if let Some(reply) = protected_databases::execute(self, preparsed, params, prepare)?
+                {
                     return Ok(Some(reply));
                 }
                 if !prepare
@@ -272,11 +284,12 @@ impl Session {
                     return Ok(Some(reply));
                 }
                 if !snapshot_show
-                    && let Some(reply) = protected_databases::execute(self, sql, params, prepare)?
+                    && let Some(reply) =
+                        protected_databases::execute(self, preparsed, params, prepare)?
                 {
                     return Ok(Some(reply));
                 }
-                if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
+                if let Some(reply) = account_sql::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
                 role_sql::execute(self, sql, params, prepare)
@@ -290,7 +303,7 @@ impl Session {
                 {
                     return Ok(Some(reply));
                 }
-                if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
+                if let Some(reply) = account_sql::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
                 role_sql::execute(self, sql, params, prepare)
@@ -480,6 +493,199 @@ impl Session {
         }
     }
 
+    fn ensure_temporary_workspace(&mut self) -> Result<()> {
+        if !self.logical_savepoints.is_empty()
+            || matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.savepoints.is_empty())
+            || matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
+        {
+            return Err(Error::unsupported(
+                "temporary tables are not supported while column savepoints are active",
+            ));
+        }
+        let mut temporary = temporary::Temporary::new(self.tenant)?;
+        if self.transaction.is_some() {
+            temporary.begin()?;
+        }
+        self.temporary = Some(temporary);
+        Ok(())
+    }
+
+    fn fast_check_create_database_duplicate(
+        &mut self,
+        command: &crate::sql::Command,
+    ) -> Result<()> {
+        let crate::sql::Command::CreateDatabase(name, false, _) = command else {
+            return Ok(());
+        };
+        // A committed duplicate needs no write admission. A missing name
+        // still goes through authorization and a catalog recheck under the writer.
+        self.with_view(|view| {
+            if let Some(principal) = &self.principal {
+                roles::check(&view, principal, true, self.secondary_roles, &self.cancel)?;
+                roles::authorize(
+                    &view,
+                    principal,
+                    command,
+                    &self.database,
+                    self.secondary_roles,
+                    &self.cancel,
+                )?;
+            }
+            if view.contains_database(name)? {
+                return Err(crate::write::duplicate_database(name));
+            }
+            Ok(())
+        })
+    }
+
+    fn validate_explicit_txn_ddl(&mut self, command: &crate::sql::Command) -> Result<()> {
+        if let crate::sql::Command::Create(create, options, inferred, ..) = command
+            && !create.temporary
+        {
+            if inferred.is_some()
+                || create.constraints.iter().any(|constraint| {
+                    matches!(
+                        constraint,
+                        sqlparser::ast::TableConstraint::ForeignKey { on_delete, on_update, .. }
+                            if on_delete.is_some() || on_update.is_some()
+                    )
+                })
+            {
+                return Err(Error::unsupported(
+                    "column table creation in an explicit transaction is not implemented for this schema",
+                ));
+            }
+            let schema = crate::schema::schema(create, true, options)?;
+            if schema.primary.iter().any(|&column| {
+                let kind = &schema.fields[column].kind;
+                !kind.is_integer() && !matches!(kind, Kind::Varchar(_) | Kind::Char(_))
+            }) || schema.indexes.iter().any(|index| {
+                !(index.is_regular()
+                    || index.is_fulltext()
+                        && matches!(index.parser.as_str(), "" | "default" | "ngram"))
+            }) {
+                return Err(Error::unsupported(
+                    "column table creation in an explicit transaction is not implemented for this schema",
+                ));
+            }
+        }
+        if matches!(
+            command,
+            crate::sql::Command::Drop(..)
+                | crate::sql::Command::DropMany(..)
+                | crate::sql::Command::DropDatabase(..)
+                | crate::sql::Command::Truncate(..)
+                | crate::sql::Command::Alter(..)
+        ) {
+            let has_column = self.with_view(|view| {
+                let _access = view.column_access();
+                let is_column = |name: &str| match view.column_table(name) {
+                    Ok(table) => Ok(table.is_some()),
+                    Err(error) if error.code == 1146 => Ok(false),
+                    Err(error) => Err(error),
+                };
+                let no_pending_rows = matches!(&self.transaction, Some(Transaction::Snapshot { .. }))
+                    || matches!(&self.transaction, Some(Transaction::Staged(staged)) if staged.writes.is_empty())
+                    || matches!(&self.transaction, Some(Transaction::Write(tx))
+                        if !tx.has_column_pending() && !tx.has_private_column_copy());
+                match command {
+                    crate::sql::Command::Drop(object, _) | crate::sql::Command::Truncate(object) => {
+                        if no_pending_rows {
+                            return Ok(false);
+                        }
+                        let name = crate::schema::table_name(object, &self.database)?;
+                        match view.column_table(&name) {
+                            Ok(Some((_, schema))) => {
+                                if view.private_new_column_table(&name, self.tenant, &schema)? {
+                                    return Ok(false);
+                                }
+                                if matches!(command, crate::sql::Command::Drop(..))
+                                    && let Some(Transaction::Write(tx)) = &self.transaction
+                                    && tx
+                                        .history_registered(&view.key(&name))
+                                        .map_err(crate::types::storage)?
+                                {
+                                    return Ok(false);
+                                }
+                                if matches!(command, crate::sql::Command::Drop(..))
+                                    && !matches!(
+                                        &self.transaction,
+                                        Some(Transaction::Write(tx))
+                                            if tx.has_private_column_copy()
+                                    )
+                                {
+                                    return Ok(false);
+                                }
+                                Ok(true)
+                            }
+                            Ok(None) => Ok(false),
+                            Err(error) if error.code == 1146 => Ok(false),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    crate::sql::Command::Alter(object, operations) => {
+                        let name = crate::schema::table_name(object, &self.database)?;
+                        let schema = match view.column_table(&name) {
+                            Ok(Some((_, schema))) => schema,
+                            Ok(None) => return Ok(false),
+                            Err(error) if error.code == 1146 => return Ok(false),
+                            Err(error) => return Err(error),
+                        };
+                        if crate::write::private_primary_alter(operations, &schema)
+                            && view.private_new_column_table(&name, self.tenant, &schema)?
+                        {
+                            return Ok(false);
+                        }
+                        if let [crate::sql::AlterOperation::AddColumn(field, position)] =
+                            &operations[..]
+                        {
+                            if let Some(principal) = &self.principal {
+                                roles::authorize(
+                                    &view,
+                                    principal,
+                                    command,
+                                    &self.database,
+                                    self.secondary_roles,
+                                    &self.cancel,
+                                )?;
+                            }
+                            crate::write::protect_system_table(&view, &name)?;
+                            if schema.fields.iter().any(|old| old.name == field.name) {
+                                return Err(Error::new(
+                                    1060,
+                                    "HY000",
+                                    format!("Duplicate column name '{}'", field.name),
+                                ));
+                            }
+                            if position.is_none()
+                                && view.private_new_column_table(&name, self.tenant, &schema)?
+                            {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    crate::sql::Command::DropMany(objects, _) => {
+                        for object in objects {
+                            if is_column(&crate::schema::table_name(object, &self.database)?)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    crate::sql::Command::DropDatabase(_, _) => Ok(false),
+                    _ => unreachable!(),
+                }
+            })?;
+            if has_column {
+                return Err(Error::unsupported(
+                    "column lifecycle DDL requires autocommit",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn execute_inner(
         &mut self,
         sql: &str,
@@ -607,10 +813,10 @@ impl Session {
         {
             self.transaction_isolation_override = self.next_isolation.take();
         }
-        let password_policy = if sql.to_ascii_lowercase().contains("validate_password")
-            || sql.to_ascii_lowercase().contains("connection_control_")
-            || sql.to_ascii_lowercase().contains("password_history")
-            || sql.to_ascii_lowercase().contains("password_reuse_interval")
+        let password_policy = if contains_ascii_icase(sql, "validate_password")
+            || contains_ascii_icase(sql, "connection_control_")
+            || contains_ascii_icase(sql, "password_history")
+            || contains_ascii_icase(sql, "password_reuse_interval")
         {
             self.with_view(|view| password_policy::read(&view))?
         } else {
@@ -620,43 +826,10 @@ impl Session {
             && matches!(&command, crate::sql::Command::Create(create, ..) if create.temporary)
             && self.temporary.is_none()
         {
-            if !self.logical_savepoints.is_empty()
-                || matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.savepoints.is_empty())
-                || matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
-            {
-                return Err(Error::unsupported(
-                    "temporary tables are not supported while column savepoints are active",
-                ));
-            }
-            let mut temporary = temporary::Temporary::new(self.tenant)?;
-            if self.transaction.is_some() {
-                temporary.begin()?;
-            }
-            self.temporary = Some(temporary);
+            self.ensure_temporary_workspace()?;
         }
-        if !prepare
-            && self.transaction.is_none()
-            && let crate::sql::Command::CreateDatabase(name, false, _) = &command
-        {
-            // A committed duplicate needs no write admission. A missing name
-            // still goes through authorization and a catalog recheck under the writer.
-            self.with_view(|view| {
-                if let Some(principal) = &self.principal {
-                    roles::check(&view, principal, true, self.secondary_roles, &self.cancel)?;
-                    roles::authorize(
-                        &view,
-                        principal,
-                        &command,
-                        &self.database,
-                        self.secondary_roles,
-                        &self.cancel,
-                    )?;
-                }
-                if view.contains_database(name)? {
-                    return Err(crate::write::duplicate_database(name));
-                }
-                Ok(())
-            })?;
+        if !prepare && self.transaction.is_none() {
+            self.fast_check_create_database_duplicate(&command)?;
         }
         // This guard covers the entire normal SQL execution, including commit.
         let mut filtered_write = None;
@@ -667,163 +840,8 @@ impl Session {
             && self.transaction.is_none()
             && matches!(&command, crate::sql::Command::Delete(d, _) if d.selection.is_none());
         let mut statement_shared = false;
-        if !prepare
-            && self.transaction.is_some()
-            && let crate::sql::Command::Create(create, options, inferred, ..) = &command
-            && !create.temporary
-        {
-            if inferred.is_some()
-                || create.constraints.iter().any(|constraint| {
-                    matches!(
-                        constraint,
-                        sqlparser::ast::TableConstraint::ForeignKey { on_delete, on_update, .. }
-                            if on_delete.is_some() || on_update.is_some()
-                    )
-                })
-            {
-                return Err(Error::unsupported(
-                    "column table creation in an explicit transaction is not implemented for this schema",
-                ));
-            }
-            let schema = crate::schema::schema(create, true, options)?;
-            if schema.primary.iter().any(|&column| {
-                let kind = &schema.fields[column].kind;
-                !kind.is_integer() && !matches!(kind, Kind::Varchar(_) | Kind::Char(_))
-            }) || schema.indexes.iter().any(|index| {
-                !(index.is_regular()
-                    || index.is_fulltext()
-                        && matches!(index.parser.as_str(), "" | "default" | "ngram"))
-            }) {
-                return Err(Error::unsupported(
-                    "column table creation in an explicit transaction is not implemented for this schema",
-                ));
-            }
-        }
-        if !prepare
-            && self.transaction.is_some()
-            && matches!(
-                &command,
-                crate::sql::Command::Drop(..)
-                    | crate::sql::Command::DropMany(..)
-                    | crate::sql::Command::DropDatabase(..)
-                    | crate::sql::Command::Truncate(..)
-                    | crate::sql::Command::Alter(..)
-            )
-        {
-            let has_column = self.with_view(|view| {
-                let _access = view.column_access();
-                let is_column = |name: &str| match view.column_table(name) {
-                    Ok(table) => Ok(table.is_some()),
-                    Err(error) if error.code == 1146 => Ok(false),
-                    Err(error) => Err(error),
-                };
-                let no_pending_rows = matches!(&self.transaction, Some(Transaction::Snapshot { .. }))
-                    || matches!(&self.transaction, Some(Transaction::Staged(staged)) if staged.writes.is_empty())
-                    || matches!(&self.transaction, Some(Transaction::Write(tx))
-                        if !tx.has_column_pending() && !tx.has_private_column_copy());
-                match &command {
-                    crate::sql::Command::Drop(object, _) | crate::sql::Command::Truncate(object) => {
-                        if no_pending_rows {
-                            return Ok(false);
-                        }
-                        let name = crate::schema::table_name(object, &self.database)?;
-                        match view.column_table(&name) {
-                            Ok(Some((_, schema))) => {
-                                if view.private_new_column_table(&name, self.tenant, &schema)? {
-                                    return Ok(false);
-                                }
-                                // A PITR-registered drop rolls back with the
-                                // transaction. Other published drops discard that
-                                // table's pending rows. TRUNCATE, and any drop
-                                // while a private column copy is active, stay
-                                // autocommit-only.
-                                if matches!(command, crate::sql::Command::Drop(..))
-                                    && let Some(Transaction::Write(tx)) = &self.transaction
-                                    && tx
-                                        .history_registered(&view.key(&name))
-                                        .map_err(crate::types::storage)?
-                                {
-                                    return Ok(false);
-                                }
-                                // Pending writes on this published table can be
-                                // discarded with the drop. A live private column
-                                // copy, and TRUNCATE of a published table, stay
-                                // autocommit-only.
-                                if matches!(command, crate::sql::Command::Drop(..))
-                                    && !matches!(
-                                        &self.transaction,
-                                        Some(Transaction::Write(tx))
-                                            if tx.has_private_column_copy()
-                                    )
-                                {
-                                    return Ok(false);
-                                }
-                                Ok(true)
-                            }
-                            Ok(None) => Ok(false),
-                            Err(error) if error.code == 1146 => Ok(false),
-                            Err(error) => Err(error),
-                        }
-                    }
-                    crate::sql::Command::Alter(object, operations) => {
-                        let name = crate::schema::table_name(object, &self.database)?;
-                        let schema = match view.column_table(&name) {
-                            Ok(Some((_, schema))) => schema,
-                            Ok(None) => return Ok(false),
-                            Err(error) if error.code == 1146 => return Ok(false),
-                            Err(error) => return Err(error),
-                        };
-                        if crate::write::private_primary_alter(operations, &schema)
-                            && view.private_new_column_table(&name, self.tenant, &schema)?
-                        {
-                            return Ok(false);
-                        }
-                        if let [crate::sql::AlterOperation::AddColumn(field, position)] =
-                            &operations[..]
-                        {
-                            if let Some(principal) = &self.principal {
-                                roles::authorize(
-                                    &view,
-                                    principal,
-                                    &command,
-                                    &self.database,
-                                    self.secondary_roles,
-                                    &self.cancel,
-                                )?;
-                            }
-                            crate::write::protect_system_table(&view, &name)?;
-                            if schema.fields.iter().any(|old| old.name == field.name) {
-                                return Err(Error::new(
-                                    1060,
-                                    "HY000",
-                                    format!("Duplicate column name '{}'", field.name),
-                                ));
-                            }
-                            if position.is_none()
-                                && view.private_new_column_table(&name, self.tenant, &schema)?
-                            {
-                                return Ok(false);
-                            }
-                        }
-                        Ok(false)
-                    }
-                    crate::sql::Command::DropMany(objects, _) => {
-                        for object in objects {
-                            if is_column(&crate::schema::table_name(object, &self.database)?)? {
-                                return Ok(true);
-                            }
-                        }
-                        Ok(false)
-                    }
-                    crate::sql::Command::DropDatabase(_, _) => Ok(false),
-                    _ => unreachable!(),
-                }
-            })?;
-            if has_column {
-                return Err(Error::unsupported(
-                    "column lifecycle DDL requires autocommit",
-                ));
-            }
+        if !prepare && self.transaction.is_some() {
+            self.validate_explicit_txn_ddl(&command)?;
         }
         let write_temporary = if matches!(
             &command,

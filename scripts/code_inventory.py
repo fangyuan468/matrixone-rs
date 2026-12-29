@@ -60,12 +60,8 @@ BENCHMARK_STRING_RE = re.compile(
 # baseline. Never add a path.
 LEGACY_MODULE_ALLOW_FILES = frozenset()
 
-# Shrinking baseline of upward cross-module edges across all kernel production
-# sources (including nested subdirectories). Never add an edge; remove entries
-# as cycles are broken.
-LEGACY_KERNEL_CYCLE_EDGES = frozenset({
-    ("rocks", "storage"),
-})
+# Cross-module upward cycle baseline is now zero. Never add an edge.
+LEGACY_KERNEL_CYCLE_EDGES = frozenset()
 
 
 def is_kernel_production_rs(name: str) -> bool:

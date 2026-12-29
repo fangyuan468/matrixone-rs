@@ -411,11 +411,7 @@ pub(super) fn collect_slots_with(
             match node {
                 Expr::MatchAgainst { columns, .. } => {
                     for col in columns {
-                        if let Some(index) = col
-                            .value
-                            .strip_prefix("__mors_join_")
-                            .and_then(|s| s.parse::<usize>().ok())
-                        {
+                        if let Some(index) = InternalRef::join_slot_from_name(&col.value) {
                             self.out.insert(index);
                         }
                     }
@@ -462,7 +458,7 @@ pub(super) fn supported_key_kind(kind: &Kind) -> bool {
 pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> Option<Expr> {
     Some(match crate::bind::unparenthesized(expr) {
         Expr::Identifier(id) => {
-            let global: usize = id.value.strip_prefix("__mors_join_")?.parse().ok()?;
+            let global = InternalRef::join_slot_from_name(&id.value)?;
             let local = global.checked_sub(base)?;
             let field = schema.fields.get(local)?;
             Expr::Identifier(Ident::new(&field.name))
@@ -516,7 +512,7 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
             let columns = columns
                 .iter()
                 .map(|column| {
-                    let global: usize = column.value.strip_prefix("__mors_join_")?.parse().ok()?;
+                    let global = InternalRef::join_slot_from_name(&column.value)?;
                     let field = schema.fields.get(global.checked_sub(base)?)?;
                     Some(Ident::new(&field.name))
                 })
@@ -1114,13 +1110,7 @@ fn compile_match_against(
     else {
         return Ok(None);
     };
-    let index = |column: &Ident| {
-        column
-            .value
-            .strip_prefix("__mors_join_")?
-            .parse::<usize>()
-            .ok()
-    };
+    let index = |column: &Ident| InternalRef::join_slot_from_name(&column.value);
     let Some(globals) = columns.iter().map(index).collect::<Option<Vec<_>>>() else {
         return Err(crate::fulltext::missing_index());
     };

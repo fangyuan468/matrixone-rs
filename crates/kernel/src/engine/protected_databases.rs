@@ -3,8 +3,7 @@ use super::*;
 use crate::kv::TableDefinition;
 use sqlparser::{
     ast::{ShowStatementFilter, Statement},
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
+    tokenizer::Token,
 };
 
 const SETTINGS: TableDefinition<u64, &str> = TableDefinition::new("protected_databases_v1");
@@ -233,34 +232,21 @@ impl Engine {
 
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let prefix = sql.trim_start();
-    if !prefix
-        .get(..4)
-        .is_some_and(|value| value.eq_ignore_ascii_case("show"))
-        && !prefix
-            .get(..3)
-            .is_some_and(|value| value.eq_ignore_ascii_case("set"))
-        && !prefix.starts_with("/*")
-        && !prefix.starts_with("--")
-        && !prefix.starts_with('#')
-    {
+    if !matches!(
+        preparsed.route(),
+        crate::sql::EarlyRoute::Show | crate::sql::EarlyRoute::Set
+    ) {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let sql = preparsed.sql();
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    if word(
-        raw.iter()
-            .find(|token| !matches!(token, Token::Whitespace(_))),
-        "show",
-    ) {
+    if word(tokenized.tokens.first(), "show") {
         let Statement::ShowVariables {
             filter: Some(ShowStatementFilter::Like(pattern)),
             global,
@@ -296,24 +282,8 @@ pub(super) fn execute(
             ..Reply::default()
         }));
     }
-    let mut statement_started = false;
-    let comments = raw.iter().any(|token| match token {
-        Token::Whitespace(
-            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
-        ) => statement_started,
-        Token::Whitespace(_) => false,
-        _ => {
-            statement_started = true;
-            false
-        }
-    });
-    let mut tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_)))
-        .collect();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
+    let comments = tokenized.has_inline_comments;
+    let tokens = &tokenized.tokens;
     if !word(tokens.first(), "set") {
         return Ok(None);
     }

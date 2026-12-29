@@ -82,21 +82,23 @@ pub(super) fn execute(
                 "invalid input: cannot prepare TCL and DCL statement",
             ));
         }
-        let info = if let Some(info) = super::account_sql::execute(session, &source, &[], true)? {
-            info
-        } else {
-            let command = crate::sql::compile(&source, &[], true)?;
-            if matches!(
-                command,
-                crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
-            ) {
-                return Err(Error::unsupported(
-                    "preparing USE or DROP DATABASE is not implemented",
-                ));
-            }
-            // The existing binary prepare path validates/binds without executing.
-            session.execute_inner(&source, &[], true, save_decision, "", None)?
-        };
+        let mut preparsed = crate::sql::PreparsedSql::inspect(&source);
+        let info =
+            if let Some(info) = super::account_sql::execute(session, &mut preparsed, &[], true)? {
+                info
+            } else {
+                let command = crate::sql::compile(&source, &[], true)?;
+                if matches!(
+                    command,
+                    crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
+                ) {
+                    return Err(Error::unsupported(
+                        "preparing USE or DROP DATABASE is not implemented",
+                    ));
+                }
+                // The existing binary prepare path validates/binds without executing.
+                session.execute_inner(&source, &[], true, save_decision, "", None)?
+            };
         let count =
             session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
         let bytes = session
