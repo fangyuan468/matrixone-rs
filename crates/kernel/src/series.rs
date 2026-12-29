@@ -7,6 +7,11 @@ use sqlparser::ast::*;
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_INTEGER_EVALS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
 /// Properties of each independently bound series projection after expansion.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Projection {
@@ -28,9 +33,12 @@ enum SourceKind {
     MetaScan,
 }
 
-pub(crate) struct Source<'a> {
+pub(crate) type Source<'a> = TableSource<&'a Expr>;
+pub(crate) type BoundSource = TableSource<Expr>;
+
+pub(crate) struct TableSource<A> {
     pub alias: String,
-    args: Vec<&'a Expr>,
+    pub(crate) args: Vec<A>,
     kind: SourceKind,
     column: String,
 }
@@ -61,6 +69,35 @@ fn function_name(factor: &TableFactor) -> Option<&str> {
 }
 
 pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
+    parse_source(&table.relation, !table.joins.is_empty())
+}
+
+pub(crate) fn bind_source(factor: &TableFactor) -> Result<Option<BoundSource>> {
+    Ok(parse_source(factor, false)?.map(|source| BoundSource {
+        alias: source.alias,
+        kind: source.kind,
+        column: source.column,
+        args: source.args.into_iter().cloned().collect(),
+    }))
+}
+
+impl BoundSource {
+    pub(crate) fn borrowed(&self) -> Source<'_> {
+        Source {
+            alias: self.alias.clone(),
+            column: self.column.clone(),
+            kind: self.kind,
+            args: self.args.iter().collect(),
+        }
+    }
+
+    pub(crate) fn is_integer_series(&self, schema: &Schema) -> bool {
+        self.kind == SourceKind::Series
+            && matches!(schema.fields.as_slice(),[field] if field.kind==Kind::Int)
+    }
+}
+
+fn parse_source(factor: &TableFactor, has_joins: bool) -> Result<Option<Source<'_>>> {
     let TableFactor::Table {
         name,
         alias,
@@ -70,11 +107,11 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
         with_ordinality,
         partitions,
         json_path,
-    } = &table.relation
+    } = factor
     else {
         return Ok(None);
     };
-    if !table.joins.is_empty() || name.0.len() != 1 {
+    if has_joins || name.0.len() != 1 {
         return Err(Error::unsupported("table function is not implemented"));
     }
     let function = name.0[0].value.as_str();
@@ -356,14 +393,6 @@ impl SavedRows {
 }
 
 impl Source<'_> {
-    pub(crate) fn column(&self) -> &str {
-        &self.column
-    }
-
-    pub(crate) fn set_column(&mut self, column: &str) {
-        self.column = column.to_owned();
-    }
-
     pub(crate) fn independent_datetime_arguments(&self) -> bool {
         self.kind == SourceKind::Series
             && self.args.len() == 3
@@ -512,17 +541,11 @@ impl Source<'_> {
                 subqueries: None,
                 ..context
             };
+            #[cfg(test)]
+            TEST_INTEGER_EVALS.set(TEST_INTEGER_EVALS.get() + 1);
             let value = match crate::expr::eval(arg, outer_schema, outer_row, context)? {
                 Cell::Int(value) => value,
-                Cell::Null => {
-                    return Err(Error::new(
-                        20101,
-                        "HY000",
-                        format!(
-                            "invalid input: the value of generate_series {label} can't be NULL"
-                        ),
-                    ));
-                }
+                Cell::Null => return Err(null_integer_arg(self.args.len(), index)),
                 _ => return Err(integer_type_error(arg, &kind, label)),
             };
             values.push(value);
@@ -530,31 +553,7 @@ impl Source<'_> {
         if prepare {
             return Ok((None, schema));
         }
-        let (start, end) = if values.len() == 1 {
-            (1, values[0])
-        } else {
-            (values[0], values[1])
-        };
-        let step = values
-            .get(2)
-            .copied()
-            .unwrap_or(if start < end { 1 } else { -1 });
-        if step == 0 {
-            return Err(Error::new(
-                20101,
-                "HY000",
-                "invalid input: generate_series step cannot be zero",
-            ));
-        }
-        let len = if (step > 0 && start > end) || (step < 0 && start < end) {
-            0
-        } else {
-            let distance = (i128::from(end) - i128::from(start)).abs();
-            distance / i128::from(step).abs() + 1
-        };
-        let len = usize::try_from(len)
-            .map_err(|_| Error::resource("generate_series exceeds addressable row count"))?;
-        Ok((Some(Plan::Integer(Range { start, step, len })), schema))
+        Ok((Some(integer_plan(&values)?), schema))
     }
 
     fn datetime_series(
@@ -950,6 +949,46 @@ impl RandomPlan {
         }
         Ok(())
     }
+}
+
+pub(crate) fn null_integer_arg(count: usize, index: usize) -> Error {
+    invalid_input(format!(
+        "the value of generate_series {} can't be NULL",
+        argument_label(count, index)
+    ))
+}
+
+/// Both validated SQL arguments and directly bound APPLY slots use the
+/// same range arithmetic, including descending ranges and a zero step.
+pub(crate) fn integer_plan(values: &[i64]) -> Result<Plan> {
+    if !(1..=3).contains(&values.len()) {
+        return Err(bad("invalid integer series width"));
+    }
+    let (start, end) = if values.len() == 1 {
+        (1, values[0])
+    } else {
+        (values[0], values[1])
+    };
+    let step = values
+        .get(2)
+        .copied()
+        .unwrap_or(if start < end { 1 } else { -1 });
+    if step == 0 {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "invalid input: generate_series step cannot be zero",
+        ));
+    }
+    let len = if (step > 0 && start > end) || (step < 0 && start < end) {
+        0
+    } else {
+        let distance = (i128::from(end) - i128::from(start)).abs();
+        distance / i128::from(step).abs() + 1
+    };
+    let len = usize::try_from(len)
+        .map_err(|_| Error::resource("generate_series exceeds addressable row count"))?;
+    Ok(Plan::Integer(Range { start, step, len }))
 }
 
 fn argument_label(count: usize, index: usize) -> &'static str {

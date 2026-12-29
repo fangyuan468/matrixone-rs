@@ -17,22 +17,22 @@
 
 S-01b 已完成。`sql.rs` 保留编译入口和重导出。方言、解析、规整、参数绑定、语句分类、CTE 和快照等职责已移入 `sql/`，外部调用方保持不变。
 
-## 物理计划与执行
+## 绑定、优化与执行
 
-以下路径相对 [crates/kernel/src/](../crates/kernel/src/)。编译入口已拆入 [execute/compile/](../crates/kernel/src/execute/compile/)，执行时沿 [execute/physical/](../crates/kernel/src/execute/physical/) 的算子树核实真正命中的路径。目录中 `mod` 负责计划、共享上下文和算子分发，`runtime_filter`、`scan`、`pipeline`、`hash_join`、`aggregate`、`sort`、`window` 分别负责运行时过滤、扫描、流水线、哈希连接、聚合、排序与窗口。编译递归统一由 SharedCompile 调度，来源绑定在 `execute/compile/source.rs`，语法识别在 `execute/compile/syntax.rs`。
+以下路径相对 [crates/kernel/src/](../crates/kernel/src/)。编译入口已拆入 [execute/compile/](../crates/kernel/src/execute/compile/)，执行时沿 [execute/physical/](../crates/kernel/src/execute/physical/) 的算子树核实真正命中的路径。目录中 `mod` 负责计划、共享上下文和算子分发，`runtime_filter`、`scan`、`pipeline`、`hash_join`、`aggregate`、`sort`、`window` 分别负责运行时过滤、扫描、流水线、哈希连接、聚合、排序与窗口。编译递归统一由 SharedCompile 调度，绑定逻辑节点在 `execute/compile/logical.rs`，通用绑定描述在 `execute/plan.rs`，物理生成集中在 `execute/compile/lower.rs`。来源绑定在 `execute/compile/source.rs`，语法识别在 `execute/compile/syntax.rs`，仍需经过 SQL 绑定器的内部槽位标记由 `execute/compile/slots.rs` 处理。
 
 | 职责 | 关键文件 | 排查重点 |
 |---|---|---|
 | 准入与准备 | `execute/route.rs`、`execute/compile/mod.rs`、`execute/compile/select.rs` | 共同绑定、准备列定义、执行期读视图，以及不支持形状的错误 |
-| 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs`、`arithmetic.rs` | 列槽、参数身份、类型化常量、求值时点、标量和列批共用的算术结果类型 |
+| 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs`、`arithmetic.rs`、`string_functions/unary.rs` | 列槽、参数身份、类型化常量、求值时点、标量和列批共用的算术结果类型 |
 | JOIN、聚合与窗口 | `execute/compile/join.rs`、`execute/join.rs`、`execute/physical/nested_loop.rs`、`execute/aggregate.rs`、`aggregate/core.rs`、`execute/window.rs`、`execute/physical/window.rs` | 候选键、空组、排序、预算与溢写 |
 | 集合、派生来源、视图 | `execute/compile/set.rs`、`execute/set.rs`、`execute/physical/set.rs`、`execute/compile/select.rs`、`engine/view_binding.rs` | 分支类型对齐、来源权限、共享物化及读者生命周期 |
 | 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs`、`execute/physical/subquery.rs` | 外层依赖槽、中间块、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑、语句内复用及候选读取上限 |
-| 批次与资源 | `batch.rs`、`batch/compact.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`execute/spill.rs` | 批量传递、内存租约、任务与文件释放 |
+| 批次与资源 | `batch.rs`、`batch/compact.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`cpu_pool.rs`、`execute/spill.rs` | 批量传递、内存租约、工作线程复用与 CPU 许可、任务与文件释放 |
 
 角色规则目录在 `engine/role_rule_catalog.rs`，授权选项在 `engine/role_grant_options.rs`。行头和当前位置的编码在 `storage/column_engine/row_metadata.rs`，发布与位置变更归 `storage/column_engine/layout.rs`。
 
-列槽解析归 [bind/columns.rs](../crates/kernel/src/bind/columns.rs)，标量哈希键归 [keys.rs](../crates/kernel/src/keys.rs)，行大小估算归 [types.rs](../crates/kernel/src/types.rs)，连接顺序规划归 [execute/compile/join_order.rs](../crates/kernel/src/execute/compile/join_order.rs)。
+列槽解析归 [bind/columns.rs](../crates/kernel/src/bind/columns.rs)，比较符与标量哈希键归 [keys.rs](../crates/kernel/src/keys.rs)，行大小估算归 [types.rs](../crates/kernel/src/types.rs)，连接顺序规划归 [execute/compile/join_order.rs](../crates/kernel/src/execute/compile/join_order.rs)。
 
 **子查询执行。** [语句上下文](../crates/kernel/src/engine/subquery.rs) 负责描述、视图授权、缓存和统计。[编译器](../crates/kernel/src/execute/compile/subquery.rs) 解析依赖，[物理探测入口](../crates/kernel/src/execute/route.rs) 向 [SINGLE 和 MARK](../crates/kernel/src/execute/physical/subquery.rs) 传递槽值。`query.rs` 保存投影元数据、锁源标识、EXPLAIN 与扫描谓词辅助。`aggregate.rs` 保存聚合签名、类型规则和关联绑定诊断。聚合的读取、状态和结果均由物理算子驱动。`exec_guard.rs` 的物理执行计数仅在测试构建启用。
 

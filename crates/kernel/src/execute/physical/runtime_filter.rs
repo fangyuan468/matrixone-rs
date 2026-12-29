@@ -6,13 +6,6 @@ use std::sync::Arc;
 const RF_BLOOM_WORDS: usize = 32 * 1024;
 const RF_BLOOM_MAX_ROWS: usize = 524_288;
 
-#[derive(Clone)]
-pub(in crate::execute) struct RuntimeTarget {
-    pub(in crate::execute) scan_id: usize,
-    pub(in crate::execute) column: usize,
-    pub(in crate::execute) kind: Kind,
-}
-
 pub(in crate::execute) struct KeyRangeBloom {
     min_val: i128,
     max_val: i128,

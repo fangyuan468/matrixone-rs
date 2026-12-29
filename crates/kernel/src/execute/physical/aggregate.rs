@@ -15,44 +15,7 @@ use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-pub(in crate::execute) enum AggregateSpec {
-    CountAll,
-    Count(BoundExpr),
-    CountDistinct(BoundExpr),
-    Sum {
-        expr: BoundExpr,
-        kind: Kind,
-        distinct: bool,
-    },
-    Avg {
-        expr: BoundExpr,
-        kind: Kind,
-        distinct: bool,
-    },
-    Min(BoundExpr),
-    Max(BoundExpr),
-    Median {
-        expr: BoundExpr,
-        kind: Kind,
-        distinct: bool,
-    },
-    Bitwise {
-        expr: BoundExpr,
-        op: crate::aggregate::bitwise::Bitwise,
-    },
-    Statistic {
-        expr: BoundExpr,
-        kind: Kind,
-        stat: crate::aggregate::statistics::Statistic,
-        distinct: bool,
-    },
-    AnyValue(BoundExpr),
-    GroupConcat {
-        exprs: Vec<BoundExpr>,
-        separator: String,
-        distinct: bool,
-    },
-}
+use crate::execute::plan::AggregateSpec;
 
 impl AggregateSpec {
     fn input_count(&self) -> usize {

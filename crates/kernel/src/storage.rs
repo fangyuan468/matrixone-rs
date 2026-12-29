@@ -2378,7 +2378,16 @@ impl View<'_> {
             Err(_) => return Ok(None),
         };
         let Some(mut counts) = column_engine_read::parallel_count_cold_with_budget(
-            &view, tenant, table, schema, &inputs, cancel, workers, columns, budget,
+            crate::cpu_pool::CpuPool::shared(),
+            &view,
+            tenant,
+            table,
+            schema,
+            &inputs,
+            cancel,
+            workers,
+            columns,
+            budget,
         )?
         else {
             return Ok(None);

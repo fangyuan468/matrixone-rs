@@ -14,15 +14,17 @@ mors 用一个进程提供 MySQL 协议服务。Go 负责客户端连接，Rust 
 
 ## 单机执行架构
 
-图示对应已合入的 [A-4 统一查询执行入口](adr/0200-single-query-executor.md)。
+图示包含 [A-4 统一查询执行入口](adr/0200-single-query-executor.md)与[绑定、优化和物理生成](adr/0222-bound-query-and-workers.md)。
 
 ```mermaid
 flowchart TD
     Client["MySQL 客户端"] --> Go["Go 网关 · 协议、认证、会话"]
     Go --> Bridge["internal/kernel ↔ mors-bridge · C ABI 15.3"]
     Bridge --> Session["Rust Session · SQL、授权、事务视图"]
-    Session -->|查询| Compile["execute/compile · 绑定与物理计划"]
-    Compile --> Batch["列批执行 · 扫描、连接、聚合、窗口、子查询"]
+    Session -->|查询| Compile["绑定列、表达式和查询作用域"]
+    Compile --> Logical["逻辑计划 · 裁剪列与下推条件"]
+    Logical -->|执行或解释| Lower["生成物理算子、扫描掩码和共享状态"]
+    Lower --> Batch["列批执行 · 扫描、连接、聚合、窗口、子查询"]
     Session -->|写入| Write["写集、约束、索引维护"]
     Write -->|查询来源| Compile
     Batch -->|列批读取| View["事务视图与列存"]
@@ -34,7 +36,7 @@ flowchart TD
 ### 一条查询走哪些步骤
 
 1. 网关接收普通查询、SQL 预处理或二进制预处理。Go 负责连接身份、协议和权限策略，Rust 负责语句绑定、对象授权和事务中的可见性。只有 [internal/kernel](../internal/kernel/) 使用 cgo，只有 [mors-bridge](../crates/bridge/src/) 导出 C ABI。
-2. Rust 会话确定库、参数、可见来源和事务视图。[查询编译器](../crates/kernel/src/execute/compile/)将列引用绑定到输入位置，生成物理算子。准备阶段只描述语句，执行阶段才消费数据。A-04 在合入版本上对照三种入口的行值、列定义和错误阶段，并以独立内核计数确认准备阶段没有打开物理计划。覆盖样本见[审计报告](benchmarks/a04-b05.md#a-04)。
+2. Rust 会话确定库、参数、可见来源和事务视图。[查询编译器](../crates/kernel/src/execute/compile/)将列引用绑定到输入位置，按查询作用域生成和优化逻辑计划。准备阶段可以直接描述结果列。执行查询或生成 EXPLAIN 输出时才选择物理算子，只有执行查询会读取结果。A-04 在合入版本上对照三种入口的行值、列定义和错误阶段，并以独立内核计数确认准备阶段没有打开物理计划。覆盖样本见[审计报告](benchmarks/a04-b05.md#a-04)。
 3. 执行器按列批传递数据。扫描、连接、聚合、窗口、集合、派生来源、视图以及受支持的子查询形状已接入。独立子查询和部分单层等值关联走 [SINGLE 与 MARK](adr/0197-unify-vector-executor-p3c1.md)。前者区分零行、一行和多行，后者保留集合比较的真、假和未知。单层确定性关联可按绑定后的外层依赖选择候选列批，在同一读视图和语句预算内复用普通 SELECT 子计划，覆盖聚合、HAVING 及每组排序切片。候选在首次消费时构建，复用限于本次执行。向量路径准备与执行共用列槽绑定，算术重载在编译时确定投影类型。覆盖范围见 [ADR 0198](adr/0198-unify-vector-executor-p3c2.md)、[ADR 0199](adr/0199-unify-vector-executor-p3c3.md) 和 [ADR 0200](adr/0200-single-query-executor.md)。
 4. 关联比较在列批执行中可按绑定的依赖值运行候选分区。直接列比较可用现有等值或范围索引，表达式比较可在分区内部执行。可安全共享的内侧输入按语句复用，易变表达式按实际外行求值。可绑定的嵌套查询通过中间候选输入传递跨级列，父子物理计划共享候选读取上限。 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)
 5. DML 的查询来源使用同一编译入口。写入和锁定读中的标量表达式按作用域槽调用已绑定的物理子计划。视图保留 DEFINER/INVOKER 授权上下文，锁定读从物理结果提取行身份。未实现的查询形状返回 1235 / 0A000。
@@ -42,6 +44,8 @@ flowchart TD
    原生调用默认结果仍经 JSON 帧返回 Go，显式 `result_format: "typed_batch"` 的窄 plain SELECT 和已 Prepare 的 prepared SELECT 使用同一 typed 帧与 fetch 生命周期，单帧上限 8 MiB。prepare 阶段继续走 JSON，prepared typed execution 固定使用 `prepare: false` 和 `prepared_execution: true`。还有结果时由同一会话继续 fetch。typed 帧按 `SCHEMA → BATCH* → STATUS → END` 返回（Go 解码器已支持 `ERROR` typed frame 类型 4），Go 恢复现有 Reply 状态。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float、有符号整数、NULL、文本/VARCHAR、CHAR（0–255）、BLOB 和 JSON，C-09.3c 增加定长 VECF32/VECF64（1–4096 维）。Rust 按绑定类型写入 kind 12/13 和实际维度，Go 保留 SCHEMA kind 验证每一批，包括首批全 NULL 的结果。每批单列 payload 上限 4 MiB，适用于定长和变长列。严格 typed 模式拒绝上述范围外的类型，capability bit 仍未广告。C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 plain SELECT 接入和 C-09.2 prepared SELECT 接入均保持默认 JSON、MySQL 网关协议、ABI、cursor 和 buffer 所有权契约不变。
 
 ### 绑定与物理算法
+
+纯列映射允许裁剪普通派生表和无类型转换的 UNION ALL 分支。连接输出裁剪保留两侧键、所需列与行数。直接列的空值判断和整数比较可以下推到各分支的扫描，遇到 LIMIT 时保留原过滤顺序。六种比较符和一元文本函数分别由 [keys.rs](../crates/kernel/src/keys.rs) 和 [string_functions/unary.rs](../crates/kernel/src/string_functions/unary.rs) 提供公共实现。
 
 同一语句共享列与参数身份、类型推导、逻辑语义及物理计划生成规则。准备和执行共用绑定结果的语义，执行期参数、快照和权限仍按各自有效期检查。同一执行器可组合多种物理算法。全表扫描、索引探测、哈希连接、范围匹配和分区排序可以在同一计划内组合。
 
@@ -62,9 +66,9 @@ S-01 的结构拆分只改变文件边界，不改变这条调用链。每个拆
 
 ## 计算资源与索引
 
-[调度器](../crates/kernel/src/execute/scheduler.rs)按进程级 CPU 许可限制并发，窗口排序和冷块扫描共用许可。物理扫描按冷块数限制执行路数，热表和单冷块走当前线程。工作线程仍按任务创建。有效上限取主机可用并行度与 `MORS_PARALLEL_WORKERS` 的较小值，未设置配置时默认使用 2，至少保留 1。冷存储并行入口直接读取同一个上限，避免执行调度器与存储路径各自计算 worker 数。这不代表整个进程只有该数量的线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。[外排](adr/0221-execution-buffers.md)在文件读写缓冲之外，为编码暂存、每路最大序列化记录、解码堆首及读者槽位预留内存。执行器溢写目录与进程字节上限分别由 `MORS_SPILL_DIR`、`MORS_SPILL_MAX_BYTES` 配置。预算较小时缩小归并路数，无法容纳最小归并时返回资源错误。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
+[调度器](../crates/kernel/src/execute/scheduler.rs)按进程级 CPU 许可限制并发，窗口排序和冷块扫描共用许可。物理扫描按冷块数限制执行路数，热表和单冷块走当前线程。首次需要并行执行时，[进程线程池](../crates/kernel/src/cpu_pool.rs)按上限创建常驻工作线程。每轮先尝试一次性预订所需线程，空闲线程不足时由调用线程继续执行。阻塞时归还 CPU 许可，任务结束后释放线程预订。有效上限取主机可用并行度与 `MORS_PARALLEL_WORKERS` 的较小值，未设置配置时默认使用 2，至少保留 1。冷存储并行入口直接读取同一个上限，避免执行调度器与存储路径各自计算 worker 数。这不代表整个进程只有该数量的线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。[外排](adr/0221-execution-buffers.md)在文件读写缓冲之外，为编码暂存、每路最大序列化记录、解码堆首及读者槽位预留内存。执行器溢写目录与进程字节上限分别由 `MORS_SPILL_DIR`、`MORS_SPILL_MAX_BYTES` 配置。预算较小时缩小归并路数，无法容纳最小归并时返回资源错误。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
 
-C-08 的生产并行边界已经用独立场景验证。冷块扫描和 ORDER BY 输入扫描可以使用 worker lane。[C-08.2e](adr/0204-multicore-morsel-scheduler.md) 允许顶层内存 Hash Join 在建表结束时按桶并行恢复重复键顺序。建表插入、probe、runtime filter、结果合并和 spill，ORDER BY 的排序主体，以及关联子查询的候选构建、依赖探测和结果合并仍在 producer 线程。
+C-08 的生产并行边界已经用独立场景验证。冷块扫描和 ORDER BY 的输入扫描可以复用常驻工作线程。[C-08.2e](adr/0204-multicore-morsel-scheduler.md) 允许顶层内存 Hash Join 在建表结束时按桶并行恢复重复键顺序。建表插入、probe、runtime filter、结果合并和 spill，ORDER BY 的排序主体，以及关联子查询的候选构建、依赖探测和结果合并仍在 producer 线程。并行范围、计划生成和资源约束见 [ADR 0222](adr/0222-bound-query-and-workers.md)。
 
 **向量化执行**是计算数据的方式。**向量检索**是按相似度找数据的能力。两者共享事务视图和资源约束。普通订单查询同样使用列批。
 

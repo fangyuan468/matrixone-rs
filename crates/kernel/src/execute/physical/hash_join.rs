@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::TEST_HASH_JOIN_BUILD_HOOK;
-use super::runtime_filter::{RuntimeFilterBuilder, RuntimeFilterTable, RuntimeTarget};
+use super::runtime_filter::{RuntimeFilterBuilder, RuntimeFilterTable};
 use super::{
     CHUNK_ROWS, ChunkGather, ExecContext, ExecutionStats, MAX_SPILL_DEPTH, PhysicalOp,
     is_limit_stopped, join_spill_threshold,
@@ -26,39 +26,7 @@ fn join_needs_spill(tbl: &CompactHashTable<'_>, threshold: usize, budget: &Budge
     allocated >= threshold || budget.available() < JOIN_HEADROOM_BYTES.max(growth_headroom)
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::execute) enum JoinOutputSlot {
-    Probe(usize),
-    Build(usize),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::execute) enum JoinType {
-    Inner,
-    Left,
-    Right,
-    Full,
-    Semi,
-    Anti,
-}
-
-impl JoinType {
-    pub(in crate::execute) fn emits_unmatched(self) -> bool {
-        matches!(self, Self::Left | Self::Full | Self::Anti)
-    }
-
-    pub(in crate::execute) fn emits_unmatched_build(self) -> bool {
-        matches!(self, Self::Right | Self::Full)
-    }
-
-    pub(in crate::execute) fn drops_empty_build(self) -> bool {
-        matches!(self, Self::Inner | Self::Semi | Self::Right)
-    }
-
-    pub(in crate::execute) fn is_semi_or_anti(self) -> bool {
-        matches!(self, Self::Semi | Self::Anti)
-    }
-}
+use crate::execute::plan::{JoinOutputSlot, JoinType, RuntimeTarget};
 
 pub(in crate::execute) struct HashJoinOp {
     pub(in crate::execute) join_type: JoinType,

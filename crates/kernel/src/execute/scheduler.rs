@@ -15,7 +15,7 @@ use crate::types::{Error, Result, check_cancel, storage};
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static LEASED_LANES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl CpuPool {
@@ -67,7 +67,7 @@ impl CpuPool {
             stop: None,
             permit: Some(self.acquire(cancel)?),
         };
-        coordinator.with_worker_limit(lanes, |input, _| run(input), produce)
+        coordinator.run_team(lanes, |input, _| run(input), produce)
     }
 }
 
@@ -83,6 +83,22 @@ pub(super) struct Coordinator<'a> {
     cancel: &'a AtomicBool,
     stop: Option<&'a AtomicBool>,
     permit: Option<CpuPermit<'a>>,
+}
+
+struct ProducerGuard<'a, 'b> {
+    coordinator: &'a mut Coordinator<'b>,
+    stop: &'a AtomicBool,
+}
+
+impl Drop for ProducerGuard<'_, '_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            signal_stop(self.coordinator.pool, self.stop);
+        }
+        // A stopped producer may leave a read in flight. Let it reacquire
+        // CPU and release its snapshot borrow before the scope returns.
+        drop(self.coordinator.permit.take());
+    }
 }
 
 pub(super) struct Worker<I, O> {
@@ -103,16 +119,24 @@ impl<'a> Coordinator<'a> {
         (!self.nested && self.stop.is_none() && self.pool.has_idle_worker()).then_some(self.pool)
     }
 
-    #[cfg(test)]
-    pub(super) fn with_worker<I: Send, O: Send, T>(
+    pub(super) fn with_worker_limit<I: Send, O: Send, T>(
         &mut self,
+        lanes: usize,
         run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
-        self.with_worker_limit(self.pool.limit(), run, produce)
+        // A scan can be followed by another scan or a blocking operator.
+        // The team drops our permit before joining, so restore the caller's
+        // admission on success. Nested queries never own a permit.
+        let admitted = self.permit.is_some();
+        let output = self.run_team(lanes, run, produce)?;
+        if admitted && self.permit.is_none() {
+            self.permit = Some(self.pool.acquire_with_stop(self.cancel, self.stop)?);
+        }
+        Ok(output)
     }
 
-    pub(super) fn with_worker_limit<I: Send, O: Send, T>(
+    fn run_team<I: Send, O: Send, T>(
         &mut self,
         lanes: usize,
         run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
@@ -123,72 +147,74 @@ impl<'a> Coordinator<'a> {
         if self.permit.is_none() || lane_count < 2 {
             return produce(self, None);
         }
-        std::thread::scope(|scope| {
-            let run = Arc::new(run);
+        let Some(team) = pool.try_workers(lane_count - 1)? else {
+            return produce(self, None);
+        };
+        team.scope(|scope| {
+            let run = &run;
             let stop = Arc::new(AtomicBool::new(false));
             let fatal_error = Arc::new(OnceLock::new());
             let mut lanes = Vec::with_capacity(lane_count - 1);
-            let mut tasks = Vec::with_capacity(lane_count - 1);
-            for index in 0..lane_count - 1 {
+            // A producer panic can strand peers waiting for its permit. The
+            // guard runs inside the scope, before Rayon waits for the peers.
+            let guard = ProducerGuard {
+                coordinator: self,
+                stop: &stop,
+            };
+            for _ in 0..lane_count - 1 {
                 let (supply, next) = sync_channel(1);
                 let (complete, results) = sync_channel(1);
-                let run = Arc::clone(&run);
                 let stop = Arc::clone(&stop);
                 let fatal_error = Arc::clone(&fatal_error);
-                let task = std::thread::Builder::new()
-                    .name(format!("mors-morsel-{index}"))
-                    .spawn_scoped(scope, move || {
-                        while !stop.load(Ordering::Acquire) {
-                            let Ok(input) = next.recv() else {
-                                break;
-                            };
-                            if stop.load(Ordering::Acquire) {
-                                break;
-                            }
-                            let result =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    pool.acquire_with_stop(cancel, Some(stop.as_ref()))
-                                        .and_then(|permit| {
-                                            run(
-                                                input,
-                                                &mut Coordinator {
-                                                    nested: false,
-                                                    pool,
-                                                    cancel,
-                                                    stop: Some(stop.as_ref()),
-                                                    permit: Some(permit),
-                                                },
-                                            )
-                                        })
-                                }))
-                                .unwrap_or_else(|_| Err(storage("morsel worker panicked")));
-                            if let Err(error) = &result {
-                                if !is_worker_stop_error(error) && !cancel.load(Ordering::Acquire) {
-                                    fatal_error.get_or_init(|| error.clone());
-                                }
-                                signal_stop(pool, stop.as_ref());
-                            }
-                            if complete.send(result).is_err() {
-                                signal_stop(pool, stop.as_ref());
-                                break;
-                            }
-                            if check_cancel(cancel).is_err() {
-                                signal_stop(pool, stop.as_ref());
-                                break;
-                            }
-                            if stop.load(Ordering::Acquire) {
-                                break;
-                            }
+                scope.spawn(move |_| {
+                    while !stop.load(Ordering::Acquire) {
+                        let Ok(input) = next.recv() else {
+                            break;
+                        };
+                        if stop.load(Ordering::Acquire) {
+                            break;
                         }
-                    })
-                    .map_err(storage)?;
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            pool.acquire_with_stop(cancel, Some(stop.as_ref()))
+                                .and_then(|permit| {
+                                    run(
+                                        input,
+                                        &mut Coordinator {
+                                            nested: false,
+                                            pool,
+                                            cancel,
+                                            stop: Some(stop.as_ref()),
+                                            permit: Some(permit),
+                                        },
+                                    )
+                                })
+                        }))
+                        .unwrap_or_else(|_| Err(storage("morsel worker panicked")));
+                        if let Err(error) = &result {
+                            if !is_worker_stop_error(error) && !cancel.load(Ordering::Acquire) {
+                                fatal_error.get_or_init(|| error.clone());
+                            }
+                            signal_stop(pool, stop.as_ref());
+                        }
+                        if complete.send(result).is_err() {
+                            signal_stop(pool, stop.as_ref());
+                            break;
+                        }
+                        if check_cancel(cancel).is_err() {
+                            signal_stop(pool, stop.as_ref());
+                            break;
+                        }
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                });
                 lanes.push(WorkerLane { supply, results });
                 #[cfg(test)]
-                SPAWNED.set(SPAWNED.get() + 1);
-                tasks.push(task);
+                LEASED_LANES.set(LEASED_LANES.get() + 1);
             }
             let result = produce(
-                self,
+                guard.coordinator,
                 Some(Worker {
                     lanes,
                     pending: VecDeque::new(),
@@ -200,15 +226,6 @@ impl<'a> Coordinator<'a> {
             .map_err(|error| prefer_worker_error(error, &fatal_error, cancel));
             if result.is_err() {
                 signal_stop(pool, stop.as_ref());
-            }
-            // A stopped producer may leave a read in flight. Let it reacquire
-            // CPU and release its snapshot borrow before returning.
-            drop(self.permit.take());
-            for task in tasks {
-                if task.join().is_err() {
-                    signal_stop(pool, stop.as_ref());
-                    return Err(storage("morsel worker panicked"));
-                }
             }
             result
         })
@@ -379,6 +396,111 @@ fn prefer_worker_error(error: Error, fatal_error: &OnceLock<Error>, cancel: &Ato
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn successive_scan_teams_restore_the_outer_cpu_permit() {
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        pool.run_ready(
+            &cancel,
+            false,
+            |()| Ok(()),
+            |outer, _| {
+                for v in [7, 9] {
+                    let got = outer.with_worker_limit(
+                        2,
+                        |v: i32, _| Ok(v + 1),
+                        |primary, worker| {
+                            let mut w = worker.expect("a new scan can use the available team");
+                            w.submit(v, &cancel)?;
+                            Ok(w.drain(primary)?.unwrap())
+                        },
+                    )?;
+                    assert_eq!(got, v + 1);
+                    assert_eq!(pool.active_for_test(), 1, "post-scan work must hold CPU");
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn worker_thread_survives_sequential_queries_and_borrowed_inputs() {
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let mut ids = std::collections::HashSet::new();
+        let mut input = [0; 16];
+        for (i, v) in input.iter_mut().enumerate() {
+            let id = pool
+                .run_ready(
+                    &cancel,
+                    true,
+                    |slot: &mut usize| {
+                        *slot = i + 1;
+                        Ok(std::thread::current().id())
+                    },
+                    |coordinator, worker| {
+                        let mut w = worker.unwrap();
+                        w.submit(v, &cancel)?;
+                        Ok(w.drain(coordinator)?.unwrap())
+                    },
+                )
+                .unwrap();
+            ids.insert(id);
+            assert_eq!(pool.active_for_test(), 0);
+        }
+        assert_eq!(input, std::array::from_fn(|i| i + 1));
+        // Rayon may choose any thread in the fixed team across scopes.
+        assert!(ids.len() <= pool.limit(), "created {} threads", ids.len());
+    }
+
+    #[test]
+    fn busy_pool_does_not_queue_blocking_lanes_and_refunds_on_panic() {
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let busy = pool.try_workers(2).unwrap().unwrap();
+        pool.run_ready(
+            &cancel,
+            true,
+            |()| panic!("busy lanes must not run"),
+            |_, worker: Option<Worker<(), ()>>| {
+                assert!(worker.is_none());
+                assert_eq!(pool.active_for_test(), 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        drop(busy);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = pool.run_ready(
+                &cancel,
+                true,
+                |()| Ok(()),
+                |_, worker| -> Result<()> {
+                    let mut worker = worker.unwrap();
+                    worker.submit((), &cancel)?;
+                    panic!("producer failed");
+                },
+            );
+        }));
+        assert!(run.is_err());
+        assert_eq!(pool.active_for_test(), 0);
+        assert!(pool.try_workers(2).unwrap().is_some());
+        pool.run_ready(
+            &cancel,
+            true,
+            |n: i32| Ok(n + 1),
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                worker.submit(41, &cancel)?;
+                assert_eq!(worker.drain(coordinator)?, Some(42));
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
 
     #[test]
     fn configured_worker_limit_has_one_explicit_policy() {
@@ -682,7 +804,8 @@ mod tests {
             permit: Some(pool.acquire(&cancel).unwrap()),
         };
 
-        let result = coordinator.with_worker(
+        let result = coordinator.with_worker_limit(
+            pool.limit(),
             move |id: usize, worker_coordinator| {
                 if id == 0 {
                     let lanes_ready = Arc::clone(&lanes_ready);
@@ -882,7 +1005,8 @@ mod tests {
             permit: Some(pool.acquire(&cancel).unwrap()),
         };
 
-        let result = coordinator.with_worker(
+        let result = coordinator.with_worker_limit(
+            pool.limit(),
             move |id: usize, worker_coordinator| {
                 if id == 0 {
                     let lanes_ready = Arc::clone(&lanes_ready);
@@ -923,7 +1047,11 @@ mod tests {
             },
         );
 
+        // The producer inspected the peer error and explicitly returned
+        // success, so its outer coordinator still owns one CPU permit.
         result.unwrap();
+        assert_eq!(pool.active_for_test(), 1);
+        drop(coordinator);
         assert_eq!(pool.active_for_test(), 0);
     }
 

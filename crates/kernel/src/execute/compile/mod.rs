@@ -1,4 +1,4 @@
-//! General SQL SELECT compilation into a composable PhysicalOp tree.
+//! Bind SQL scopes and optimize the resulting logical query before execution.
 use std::sync::{Arc, atomic::AtomicBool};
 
 use sqlparser::ast::{
@@ -6,12 +6,12 @@ use sqlparser::ast::{
     JoinOperator, Query, SelectItem, SetExpr, TableFactor,
 };
 
-use super::physical::{PhysicalPlan, SpoolNode};
 use crate::{
     context::EvalContext,
     storage::View,
     types::{Column, Result, Schema},
 };
+use logical::{BoundQuery, SpoolRef};
 
 mod aggregate;
 mod expr;
@@ -19,15 +19,18 @@ mod group;
 mod join;
 mod join_order;
 mod logical;
+mod lower;
 mod select;
 mod set;
+mod slots;
 mod source;
 mod subquery;
 mod syntax;
 #[cfg(test)]
 mod tests;
 
-pub(super) use subquery::{bind_subquery_for_row, describe_subquery_for_row, projection_nulls};
+pub(super) use lower::bind_subquery_for_row;
+pub(super) use subquery::{describe_subquery_for_row, projection_nulls};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct TableMask(Vec<u64>);
@@ -91,11 +94,12 @@ impl TableMask {
 #[derive(Default)]
 pub(super) struct SharedCompile {
     check_stored_prepare: bool,
+    explain: bool,
     limited_subqueries: Option<Vec<subquery::ScopedSubquery>>,
     view_stack: Vec<String>,
     query_meta: crate::sql::ParsedQueryMeta,
     pub(super) derived_counts: Vec<(Query, usize)>,
-    pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
+    spools: Vec<(Query, Arc<SpoolRef>, BoundQuery, u64)>,
     pub(super) subquery_builds: Vec<SharedSubqueryBuild>,
     pub(super) next_scan_id: usize,
     pub(super) in_derived: bool,
@@ -108,14 +112,19 @@ pub(super) struct SharedSubqueryBuild {
     database: String,
     query: Query,
     binding: super::subquery::SubqueryBinding,
-    build: Arc<super::physical::SharedBuild>,
 }
 
-pub(super) type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64, Vec<Option<Expr>>);
+pub(super) struct BoundStatement {
+    query: BoundQuery,
+    spools: Vec<(BoundQuery, Schema)>,
+}
+
+type CompiledSelectPlan<P = BoundQuery> = (P, Schema, Vec<Column>, u64, Vec<Option<Expr>>);
 
 pub(in crate::execute) enum CompileMode {
     Execute,
     Describe,
+    Explain,
 }
 
 pub(in crate::execute) fn compile_select(
@@ -124,7 +133,7 @@ pub(in crate::execute) fn compile_select(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     mode: CompileMode,
-) -> Result<Option<CompiledSelectPlan>> {
+) -> Result<Option<CompiledSelectPlan<BoundStatement>>> {
     let query = input.query;
     let bind_only = !matches!(mode, CompileMode::Execute);
     // Both protocol paths compile the same plain SELECT and admit the
@@ -141,6 +150,7 @@ pub(in crate::execute) fn compile_select(
         && source::plain_select(query).is_some_and(|select| !crate::sql::has_group_keys(select));
     let mut shared = SharedCompile {
         query_meta: input.meta,
+        explain: matches!(mode, CompileMode::Explain),
         limited_subqueries: scoped_subquery_limit.then(Vec::new),
         check_stored_prepare: bind_only && !view_definition,
         ..SharedCompile::default()
@@ -150,10 +160,26 @@ pub(in crate::execute) fn compile_select(
         ..context
     };
     shared.count_in_query(query);
-    shared.compile_query(query, view, context, cancel, None)
+    let Some((query, schema, columns, rows, projections)) =
+        shared.compile_query(query, view, context, cancel, None)?
+    else {
+        return Ok(None);
+    };
+    let plan = BoundStatement {
+        query,
+        spools: shared.into_spools(),
+    };
+    Ok(Some((plan, schema, columns, rows, projections)))
 }
 
 impl SharedCompile {
+    fn into_spools(self) -> Vec<(BoundQuery, Schema)> {
+        self.spools
+            .into_iter()
+            .map(|(_, spool, plan, _)| (plan, spool.schema.clone()))
+            .collect()
+    }
+
     /// All query bodies, including nested view, set and dependent inputs, use
     /// the same statement state and share the scan-ID and spool namespaces.
     fn compile_query(

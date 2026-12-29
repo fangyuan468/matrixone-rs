@@ -6,13 +6,15 @@ use super::{
 use crate::batch::lease::Reservation;
 use crate::batch::{DataBatch, DataChunk, SelectionVector, SlotId};
 use crate::execute::expression::{BatchEvalCtx, BoundExpr, BoundPredicate, EvalEnv, ExprScratch};
+use crate::execute::plan::{ApplySource, SeriesArgument};
 use crate::execute::spill::{self, HashPartitions, read_record};
 use crate::types::{Cell, Error, Kind, Result, Schema, bad, check_cancel};
 use once_cell::sync::OnceCell;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 pub(in crate::execute) struct TableFunctionOp {
-    pub(in crate::execute) table: sqlparser::ast::TableWithJoins,
+    pub(in crate::execute) source: crate::series::BoundSource,
+    pub(in crate::execute) label: String,
     pub(in crate::execute) schema: Schema,
 }
 
@@ -20,6 +22,7 @@ pub(in crate::execute) struct TableFunctionOp {
 std::thread_local! {
     pub(crate) static TEST_PROJECT_SLICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_PROJECT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_SERIES_ROWS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
     pub(crate) static TEST_FUNCTION_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -32,14 +35,14 @@ impl TableFunctionOp {
         if is_limit_stopped(exec) {
             return Ok(());
         }
-        let source = crate::series::source(&self.table)?.expect("bound table function");
+        let source = self.source.borrowed();
         let (plan, _) = source.plan(
             exec.eval_env
                 .context
-                .expect("table function evaluation context"),
+                .ok_or_else(|| bad("table function evaluation context"))?,
             false,
         )?;
-        let plan = plan.expect("runtime table function plan");
+        let plan = plan.ok_or_else(|| bad("missing table function plan"))?;
         let _saved_result = exec.budget.reserve(plan.saved_result_bytes())?;
         let mut gather = ChunkGather::new(self.schema.clone(), exec.budget);
         plan.for_each(exec.cancel, &mut |(_, row)| {
@@ -54,10 +57,9 @@ impl TableFunctionOp {
 
 pub(in crate::execute) struct ApplyOp {
     pub(in crate::execute) input: Box<PhysicalOp>,
-    pub(in crate::execute) table: sqlparser::ast::TableWithJoins,
+    pub(in crate::execute) source: ApplySource,
     pub(in crate::execute) left_schema: Schema,
     pub(in crate::execute) output_schema: Schema,
-    pub(in crate::execute) column: String,
 }
 
 fn apply_candidate_limit(message: &str) -> Error {
@@ -72,8 +74,50 @@ impl ApplyOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut source = crate::series::source(&self.table)?.expect("compiled APPLY source");
-        source.set_column(&self.column);
+        match &self.source {
+            ApplySource::IntegerSeries(args) => self.execute_rows(exec, sink, |left| {
+                let mut buffer = [0; 3];
+                let values = buffer
+                    .get_mut(..args.len())
+                    .ok_or_else(|| bad("invalid integer series width"))?;
+                for (i, (value, arg)) in values.iter_mut().zip(args).enumerate() {
+                    let n = match arg {
+                        SeriesArgument::Constant(n) => *n,
+                        SeriesArgument::Column(slot) => match left.get(usize::from(slot.0)) {
+                            Some(Cell::Int(n)) => Some(*n),
+                            Some(Cell::Null) => None,
+                            _ => return Err(bad("invalid integer series slot")),
+                        },
+                    };
+                    *value = n.ok_or_else(|| crate::series::null_integer_arg(args.len(), i))?;
+                }
+                #[cfg(test)]
+                TEST_SERIES_ROWS.set(TEST_SERIES_ROWS.get() + 1);
+                crate::series::integer_plan(values)
+            }),
+            ApplySource::Function(source) => {
+                let source = source.borrowed();
+                self.execute_rows(exec, sink, |left| {
+                    let (generated, _) = source.plan_at(
+                        exec.eval_env
+                            .context
+                            .ok_or_else(|| bad("APPLY evaluation context"))?,
+                        false,
+                        Some(&self.left_schema),
+                        left,
+                    )?;
+                    generated.ok_or_else(|| bad("missing APPLY plan"))
+                })
+            }
+        }
+    }
+
+    fn execute_rows(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+        generate: impl Fn(&[Cell]) -> Result<crate::series::Plan>,
+    ) -> Result<()> {
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         let mut pairs = 0usize;
         let mut bytes = 0usize;
@@ -90,37 +134,29 @@ impl ApplyOp {
                             .map(|value| value.into_cell())
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let (generated, _) = source.plan_at(
-                    exec.eval_env.context.expect("APPLY evaluation context"),
-                    false,
-                    Some(&self.left_schema),
-                    &left,
-                )?;
+                let generated = generate(&left)?;
                 let width = left.len();
                 let left_bytes = crate::types::row_size(&left);
-                generated.expect("runtime APPLY plan").for_each(
-                    exec.cancel,
-                    &mut |(_, right)| {
-                        pairs += 1;
-                        if pairs > 1_000_000 {
-                            return Err(apply_candidate_limit(
-                                "join exceeds 1000000 candidate pairs",
-                            ));
-                        }
-                        bytes = bytes
-                            .saturating_add(left_bytes)
-                            .saturating_add(crate::types::row_size(&right));
-                        if bytes > 128 * 1024 * 1024 {
-                            return Err(apply_candidate_limit(
-                                "join candidate processing exceeds 128 MiB",
-                            ));
-                        }
-                        left.extend(right);
-                        gather.push_cells(&left, exec.cancel, sink)?;
-                        left.truncate(width);
-                        Ok(!is_limit_stopped(exec))
-                    },
-                )?;
+                generated.for_each(exec.cancel, &mut |(_, right)| {
+                    pairs += 1;
+                    if pairs > 1_000_000 {
+                        return Err(apply_candidate_limit(
+                            "join exceeds 1000000 candidate pairs",
+                        ));
+                    }
+                    bytes = bytes
+                        .saturating_add(left_bytes)
+                        .saturating_add(crate::types::row_size(&right));
+                    if bytes > 128 * 1024 * 1024 {
+                        return Err(apply_candidate_limit(
+                            "join candidate processing exceeds 128 MiB",
+                        ));
+                    }
+                    left.extend(right);
+                    gather.push_cells(&left, exec.cancel, sink)?;
+                    left.truncate(width);
+                    Ok(!is_limit_stopped(exec))
+                })?;
             }
             Ok(())
         })?;
@@ -528,10 +564,6 @@ impl SpoolNode {
             schema,
             state: OnceCell::new(),
         }
-    }
-
-    pub(in crate::execute) fn schema(&self) -> &Schema {
-        &self.schema
     }
 
     fn materialize(&self, exec: &ExecContext<'_, '_, '_>) -> Result<SpoolStorage> {

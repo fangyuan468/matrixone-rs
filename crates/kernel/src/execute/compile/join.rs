@@ -11,6 +11,7 @@ use super::{
         split_disjuncts, supported_column_kind,
     },
     join_order,
+    logical::{BoundJoin, BoundScan, JoinCondition, LogicalPlan},
     source::{
         BoundClauses, CorrelatedJoinSpec, JoinTree, ParsedSelect, ParsedSource,
         trace_output_runtime_target,
@@ -19,17 +20,11 @@ use super::{
 use crate::{
     batch::SlotId,
     execute::{
-        join::KeyLayout,
-        physical::{
-            FilterOp, HashJoinOp, JoinOutputSlot, JoinType, NestedLoopJoinOp, PhysicalOp,
-            ScanLookup, ScanOp,
-        },
+        join::supports_key_pair,
+        plan::{JoinOutputSlot, JoinType, ScanLookup},
     },
     query::ParallelPredicate,
-    storage::{
-        View,
-        column_engine_read::{ColumnMask, PruneOp},
-    },
+    storage::{View, column_engine_read::PruneOp},
     types::{Kind, Result},
 };
 
@@ -222,8 +217,7 @@ pub(super) fn classify_inner_predicates(
                 if *lt < table_count
                     && *rt < table_count
                     && lt != rt
-                    && KeyLayout::bind(&[(SlotId(0), lkind.clone(), SlotId(0), rkind.clone())])
-                        .is_ok()
+                    && supports_key_pair(lkind, rkind)
                 {
                     join_edges.push(JoinEdge {
                         left_table: *lt,
@@ -255,7 +249,7 @@ pub(super) struct JoinOrderPlan {
 }
 
 pub(super) struct LeafNode {
-    pub(super) op: PhysicalOp,
+    pub(super) op: LogicalPlan,
     pub(super) globals: Vec<usize>,
     pub(super) filtered_rows: f64,
 }
@@ -426,19 +420,21 @@ pub(super) fn build_leaf_node(
     let schema = &src.schema;
 
     if let Some(mut node) = src.derived_op.take() {
-        let globals: Vec<usize> = range.clone().collect();
         if let Some(combined) = combine_conjuncts(leaf_predicates.to_vec()) {
+            let globals: Vec<_> = range.clone().collect();
             let slot_map = slot_lookup_map(&globals, global_info);
             let Some(pred) =
                 compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
             else {
                 return Ok(None);
             };
-            node = PhysicalOp::Filter(FilterOp {
+            node = LogicalPlan::Filter {
                 input: Box::new(node),
                 predicate: pred,
-            });
+            }
+            .optimize();
         }
+        let globals = node.retain_input_columns(range, all_needed);
         return Ok(Some(LeafNode {
             op: node,
             globals,
@@ -448,7 +444,7 @@ pub(super) fn build_leaf_node(
 
     let table = src.base_table.as_deref().unwrap();
     let is_virtual_system = src.is_virtual_system;
-    let mut pushdown_exprs = Vec::new();
+    let mut parallel_predicate = None;
     let mut residual_leaf_exprs = Vec::new();
     let mut local_conjuncts = Vec::new();
     let mut prune_ops: Vec<(usize, PruneOp)> = Vec::new();
@@ -460,9 +456,12 @@ pub(super) fn build_leaf_node(
                 schema,
                 cenv.context,
             ));
-            if ParallelPredicate::new(&local, schema, cenv.context).is_some() {
-                pushdown_exprs.push(local);
-            } else {
+            if !ParallelPredicate::add_conjunct(
+                &mut parallel_predicate,
+                &local,
+                schema,
+                cenv.context,
+            ) {
                 residual_leaf_exprs.push(pred.clone());
             }
         } else {
@@ -502,15 +501,6 @@ pub(super) fn build_leaf_node(
     } else {
         None
     };
-    let parallel_predicate = if let Some(combined) = combine_conjuncts(pushdown_exprs) {
-        Some(
-            ParallelPredicate::new(&combined, schema, cenv.context)
-                .ok_or_else(|| crate::types::bad("leaf predicate vanished"))?,
-        )
-    } else {
-        None
-    };
-
     let mut leaf_output_globals: Vec<usize> = all_needed
         .iter()
         .copied()
@@ -529,45 +519,23 @@ pub(super) fn build_leaf_node(
         leaf_output_globals.push(range.start);
     }
 
-    let mut early_bits = parallel_predicate
-        .as_ref()
-        .map_or_else(|| vec![false; schema.fields.len()], |p| p.columns.clone());
-    let has_rf_early = leaf_output_globals
+    let columns = leaf_output_globals
         .iter()
-        .any(|g| join_key_globals.contains(g));
-    let mut late_bits = vec![false; schema.fields.len()];
-    let mut has_late = false;
-    let mut output_sources = Vec::with_capacity(leaf_output_globals.len());
-
-    let use_split = parallel_predicate.is_some() || has_rf_early;
-    for &g in &leaf_output_globals {
-        let local = g - range.start;
-        let is_early_col = early_bits[local] || join_key_globals.contains(&g);
-        if use_split && !is_early_col {
-            late_bits[local] = true;
-            has_late = true;
-            output_sources.push((true, local));
-        } else {
-            early_bits[local] = true;
-            output_sources.push((false, local));
-        }
-    }
-
-    let early = ColumnMask::new(early_bits)?;
-    let late = if has_late {
-        Some(ColumnMask::new(late_bits)?)
-    } else {
-        None
-    };
-    let mut node = PhysicalOp::ColumnScan(Box::new(ScanOp {
+        .map(|&g| g - range.start)
+        .collect();
+    let join_keys = leaf_output_globals
+        .iter()
+        .filter(|g| join_key_globals.contains(g))
+        .map(|&g| g - range.start)
+        .collect();
+    let mut node = LogicalPlan::Scan(Box::new(BoundScan {
         scan_id,
         table: table.to_string(),
         schema: schema.clone(),
-        early,
-        late,
+        columns,
+        join_keys,
         predicate: parallel_predicate,
         prune: prune_ops,
-        output_sources,
         lookup,
         ivfflat_query: cenv
             .ivfflat_query
@@ -582,10 +550,10 @@ pub(super) fn build_leaf_node(
         else {
             return Ok(None);
         };
-        node = PhysicalOp::Filter(FilterOp {
+        node = LogicalPlan::Filter {
             input: Box::new(node),
             predicate: pred,
-        });
+        };
     }
     Ok(Some(LeafNode {
         op: node,
@@ -595,7 +563,7 @@ pub(super) fn build_leaf_node(
 }
 
 pub(super) fn apply_ready_residuals(
-    current_op: &mut PhysicalOp,
+    current_op: &mut LogicalPlan,
     current_globals: &[usize],
     current_mask: &TableMask,
     residuals: &[(TableMask, Expr, BTreeSet<usize>)],
@@ -619,18 +587,18 @@ pub(super) fn apply_ready_residuals(
         else {
             return Ok(None);
         };
-        let prev = std::mem::replace(current_op, PhysicalOp::OneRow);
-        *current_op = PhysicalOp::Filter(FilterOp {
+        let prev = std::mem::replace(current_op, LogicalPlan::OneRow);
+        *current_op = LogicalPlan::Filter {
             input: Box::new(prev),
             predicate: pred,
-        });
+        };
     }
     Ok(Some(()))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn attach_correlated_joins(
-    mut current_op: PhysicalOp,
+    mut current_op: LogicalPlan,
     mut current_globals: Vec<usize>,
     current_mask: &TableMask,
     corr_joins: Vec<CorrelatedJoinSpec>,
@@ -640,7 +608,7 @@ pub(super) fn attach_correlated_joins(
     global_info: &[(usize, usize, Kind)],
     view: &View<'_>,
     cenv: &CompileEnv<'_>,
-) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
+) -> Result<Option<(LogicalPlan, Vec<usize>)>> {
     let (semi_anti, scalar_aggs): (Vec<_>, Vec<_>) = corr_joins
         .into_iter()
         .partition(|c| c.join_type != JoinType::Left);
@@ -652,7 +620,7 @@ pub(super) fn attach_correlated_joins(
             &mut ordered[pos],
             CorrelatedJoinSpec {
                 join_type: JoinType::Semi,
-                build_op: PhysicalOp::OneRow,
+                build_op: LogicalPlan::OneRow,
                 inner_globals: Vec::new(),
                 inner_info: Vec::new(),
                 corr_edges: Vec::new(),
@@ -697,7 +665,6 @@ pub(super) fn attach_correlated_joins(
                 global_info[edge.outer_global].2.clone(),
             ));
         }
-        let layout = KeyLayout::bind(&key_parts)?;
 
         let mut new_globals = Vec::new();
         let mut output_sources = Vec::new();
@@ -784,11 +751,15 @@ pub(super) fn attach_correlated_joins(
         );
         let output_schema = crate::execute::schema(output_kinds);
         let runtime_targets = vec![None; key_parts.len()];
-        current_op = PhysicalOp::HashJoin(Box::new(HashJoinOp {
+        current_op = LogicalPlan::Join(Box::new(BoundJoin {
             join_type: corr.join_type,
-            build: Box::new(corr.build_op),
-            probe: Box::new(current_op),
-            layout,
+            build: corr.build_op,
+            probe: current_op,
+            condition: JoinCondition::Equi {
+                keys: key_parts,
+                runtime_targets,
+                probe_runtime_targets,
+            },
             build_projected,
             probe_schema,
             output_sources,
@@ -796,8 +767,6 @@ pub(super) fn attach_correlated_joins(
             residual,
             residual_sources,
             residual_schema,
-            runtime_targets,
-            probe_runtime_targets,
         }));
         current_globals = new_globals;
         if apply_ready_residuals(
@@ -832,9 +801,9 @@ pub(super) fn assemble_join_pipeline(
     corr_joins: Vec<CorrelatedJoinSpec>,
     view: &View<'_>,
     cenv: &CompileEnv<'_>,
-) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
+) -> Result<Option<(LogicalPlan, Vec<usize>)>> {
     if order.is_empty() {
-        return Ok(Some((PhysicalOp::OneRow, Vec::new())));
+        return Ok(Some((LogicalPlan::OneRow, Vec::new())));
     }
     let first = order[0];
     let LeafNode {
@@ -997,18 +966,18 @@ pub(super) fn assemble_join_pipeline(
                     .map(|&g| global_info[g].2.clone())
                     .collect(),
             );
-            current_op = PhysicalOp::NestedLoopJoin(Box::new(NestedLoopJoinOp {
+            current_op = LogicalPlan::Join(Box::new(BoundJoin {
                 join_type,
-                build: Box::new(build_op),
-                probe: Box::new(probe_op),
+                build: build_op,
+                probe: probe_op,
                 build_projected,
-                build_schema,
+                condition: JoinCondition::Other { build_schema },
                 probe_schema,
                 output_sources,
                 output_schema,
-                condition: residual,
-                condition_sources: Vec::new(),
-                condition_schema: None,
+                residual,
+                residual_sources: Vec::new(),
+                residual_schema: None,
             }));
         } else {
             let mut key_parts = Vec::with_capacity(step_edges.len());
@@ -1042,13 +1011,16 @@ pub(super) fn assemble_join_pipeline(
                     global_info[probe_g].2.clone(),
                 ));
             }
-            let layout = KeyLayout::bind(&key_parts)?;
 
-            current_op = PhysicalOp::HashJoin(Box::new(HashJoinOp {
+            current_op = LogicalPlan::Join(Box::new(BoundJoin {
                 join_type,
-                build: Box::new(build_op),
-                probe: Box::new(probe_op),
-                layout,
+                build: build_op,
+                probe: probe_op,
+                condition: JoinCondition::Equi {
+                    keys: key_parts,
+                    runtime_targets,
+                    probe_runtime_targets: Vec::new(),
+                },
                 build_projected,
                 probe_schema,
                 output_sources,
@@ -1056,8 +1028,6 @@ pub(super) fn assemble_join_pipeline(
                 residual,
                 residual_sources: Vec::new(),
                 residual_schema: None,
-                runtime_targets,
-                probe_runtime_targets: Vec::new(),
             }));
         }
         current_globals = new_globals;
@@ -1115,10 +1085,10 @@ pub(super) fn assemble_join_pipeline(
         else {
             return Ok(None);
         };
-        current_op = PhysicalOp::Filter(FilterOp {
+        current_op = LogicalPlan::Filter {
             input: Box::new(current_op),
             predicate: pred,
-        });
+        };
     }
 
     Ok(Some((current_op, current_globals)))
@@ -1135,7 +1105,7 @@ pub(super) fn assemble_outer_join_tree(
     corr_joins: Vec<CorrelatedJoinSpec>,
     view: &View<'_>,
     cenv: &CompileEnv<'_>,
-) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
+) -> Result<Option<(LogicalPlan, Vec<usize>)>> {
     fn collect_tree_needed(
         node: &JoinTree,
         on_exprs_by_node: &[Vec<Expr>],
@@ -1167,7 +1137,7 @@ pub(super) fn assemble_outer_join_tree(
         global_info: &[(usize, usize, Kind)],
         view: &View<'_>,
         cenv: &CompileEnv<'_>,
-    ) -> Result<Option<(PhysicalOp, Vec<usize>, TableMask, f64)>> {
+    ) -> Result<Option<(LogicalPlan, Vec<usize>, TableMask, f64)>> {
         match node {
             JoinTree::Leaf(t) => {
                 let LeafNode {
@@ -1229,14 +1199,7 @@ pub(super) fn assemble_outer_join_tree(
                         let r_in_right = right_globals.contains(&rg);
                         if (l_in_left && r_in_right) || (l_in_right && r_in_left) {
                             let (lg_side, rg_side) = if l_in_left { (lg, rg) } else { (rg, lg) };
-                            if KeyLayout::bind(&[(
-                                SlotId(0),
-                                global_info[lg_side].2.clone(),
-                                SlotId(0),
-                                global_info[rg_side].2.clone(),
-                            )])
-                            .is_ok()
-                            {
+                            if supports_key_pair(&global_info[lg_side].2, &global_info[rg_side].2) {
                                 step_edges.push((lg_side, rg_side));
                                 continue;
                             }
@@ -1325,18 +1288,18 @@ pub(super) fn assemble_outer_join_tree(
                             .map(|&g| global_info[g].2.clone())
                             .collect(),
                     );
-                    PhysicalOp::NestedLoopJoin(Box::new(NestedLoopJoinOp {
+                    LogicalPlan::Join(Box::new(BoundJoin {
                         join_type: *join_type,
-                        build: Box::new(build_op),
-                        probe: Box::new(probe_op),
+                        build: build_op,
+                        probe: probe_op,
                         build_projected,
-                        build_schema,
+                        condition: JoinCondition::Other { build_schema },
                         probe_schema,
                         output_sources,
                         output_schema,
-                        condition: residual,
-                        condition_sources: Vec::new(),
-                        condition_schema: None,
+                        residual,
+                        residual_sources: Vec::new(),
+                        residual_schema: None,
                     }))
                 } else {
                     let mut key_parts = Vec::with_capacity(step_edges.len());
@@ -1358,12 +1321,15 @@ pub(super) fn assemble_outer_join_tree(
                             global_info[probe_g].2.clone(),
                         ));
                     }
-                    let layout = KeyLayout::bind(&key_parts)?;
-                    PhysicalOp::HashJoin(Box::new(HashJoinOp {
+                    LogicalPlan::Join(Box::new(BoundJoin {
                         join_type: *join_type,
-                        build: Box::new(build_op),
-                        probe: Box::new(probe_op),
-                        layout,
+                        build: build_op,
+                        probe: probe_op,
+                        condition: JoinCondition::Equi {
+                            keys: key_parts,
+                            runtime_targets,
+                            probe_runtime_targets: Vec::new(),
+                        },
                         build_projected,
                         probe_schema,
                         output_sources,
@@ -1371,8 +1337,6 @@ pub(super) fn assemble_outer_join_tree(
                         residual,
                         residual_sources: Vec::new(),
                         residual_schema: None,
-                        runtime_targets,
-                        probe_runtime_targets: Vec::new(),
                     }))
                 };
                 let mut combined_mask = left_mask;
@@ -1452,10 +1416,10 @@ pub(super) fn assemble_outer_join_tree(
         else {
             return Ok(None);
         };
-        current_op = PhysicalOp::Filter(FilterOp {
+        current_op = LogicalPlan::Filter {
             input: Box::new(current_op),
             predicate: pred,
-        });
+        };
     }
 
     Ok(Some((current_op, current_globals)))

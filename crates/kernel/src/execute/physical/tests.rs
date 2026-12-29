@@ -1397,7 +1397,7 @@ fn external_sort_charges_encoding_before_writing() {
 #[test]
 fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
     use super::pipeline::{TEST_PROJECT_COPIES, TEST_PROJECT_SLICES};
-    use crate::execute::scheduler::SPAWNED;
+    use crate::execute::scheduler::LEASED_LANES;
     let (guard, parent) = S2aTestGuards::new("borrowed-projection", 64 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -1410,7 +1410,7 @@ fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
         &mut session,
         "INSERT INTO projected VALUES (1,'a',NULL),(2,NULL,'b'),(3,'c',NULL)",
     );
-    SPAWNED.set(0);
+    LEASED_LANES.set(0);
     TEST_PROJECT_COPIES.set(0);
     TEST_PROJECT_SLICES.set(0);
     let q = "SELECT s,id,s,MD5(s) FROM projected";
@@ -1419,7 +1419,7 @@ fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
     scan::TEST_SCAN_OUTPUT.with(|trace| assert!(!trace.borrow().0));
     assert_eq!(TEST_PROJECT_COPIES.get(), 0);
     assert_eq!(TEST_PROJECT_SLICES.get(), 9);
-    assert_eq!(SPAWNED.get(), 0);
+    assert_eq!(LEASED_LANES.get(), 0);
     let repeated = exec(&mut session, "SELECT s,id,s FROM projected");
     assert_eq!(
         repeated.rows[0],
@@ -1433,7 +1433,7 @@ fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
     assert_eq!(sparse.rows, vec![hot.rows[0].clone(), hot.rows[2].clone()]);
     assert_eq!(TEST_PROJECT_COPIES.get(), 6);
     scan::TEST_SCAN_OUTPUT.with(|trace| assert!(trace.borrow().0));
-    assert_eq!(SPAWNED.get(), 0);
+    assert_eq!(LEASED_LANES.get(), 0);
     seal_blocks(&engine, "default.projected", 1);
     assert_eq!(
         exec(
@@ -1444,7 +1444,7 @@ fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
         hot.rows
     );
     if crate::cpu_pool::effective_worker_limit() > 1 {
-        assert!(SPAWNED.get() > 0);
+        assert!(LEASED_LANES.get() > 0);
     }
     let nulls = exec(
         &mut session,
@@ -1466,4 +1466,522 @@ fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
     assert_eq!(negative.rows, vec![vec![Cell::Int(2)]]);
     scan::TEST_SCAN_OUTPUT.with(|trace| assert!(!trace.borrow().0));
     assert_eq!(parent.used(), 0);
+}
+
+#[test]
+fn column_pruning_crosses_derived_and_union_all_but_preserves_set_keys() {
+    let (guard, budget) = S2aTestGuards::new("derived-prune", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE pruning(id INT PRIMARY KEY, label VARCHAR(32), noise INT)",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO pruning VALUES (1, 'x', 10),(2, 'x', 20),(3, NULL, 30)",
+    );
+    let all = exec(
+        &mut s,
+        "SELECT d.label FROM (SELECT id,label,noise FROM pruning UNION ALL SELECT id,label,noise FROM pruning) d",
+    );
+    assert_eq!(all.rows.len(), 6);
+    assert_eq!(
+        all.rows.iter().filter(|row| row[0] == Cell::Null).count(),
+        2
+    );
+    assert_eq!(
+        all.rows
+            .iter()
+            .filter(|row| row[0] == Cell::Text("x".into()))
+            .count(),
+        4
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![1]));
+    let distinct = exec(
+        &mut s,
+        "SELECT d.label FROM (SELECT id,label,noise FROM pruning UNION SELECT id,label,noise FROM pruning) d",
+    );
+    assert_eq!(distinct.rows.len(), 3);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![0, 1, 2]));
+    let reordered = exec(
+        &mut s,
+        "SELECT d.c, d.a, d.c FROM (SELECT label AS a, noise AS b, id AS c FROM pruning) d",
+    );
+    assert_eq!(reordered.rows.len(), 3);
+    assert_eq!(
+        reordered.rows[0],
+        vec![Cell::Int(1), Cell::Text("x".into()), Cell::Int(1)]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert!(!trace.borrow().1.contains(&2)));
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn prune_and_filter_union_branches_before_aggregate_and_join() {
+    let (guard, budget) = S2aTestGuards::new("union-filter", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE prune_edges(id INT PRIMARY KEY, label VARCHAR(32), noise INT)",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO prune_edges VALUES (1, 'x', 10),(2, 'y', 20),(3, NULL, 30)",
+    );
+    seal_blocks(&engine, "default.prune_edges", 1);
+    let union = "(SELECT label,id,noise FROM prune_edges UNION ALL SELECT label,id,noise FROM prune_edges) d";
+    let read_columns = || {
+        crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+            let trace = slot.take().expect("cold columns must be read");
+            assert!(trace.column_bytes > 0);
+            trace
+                .columns
+                .into_iter()
+                .map(|(_, id)| id)
+                .filter(|&id| id >= 2)
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+    };
+    let all = exec(
+        &mut s,
+        &format!("SELECT COUNT(d.label) FROM {union} WHERE 1 < d.id"),
+    );
+    assert_eq!(all.rows, vec![vec![Cell::Int(2)]]);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (true, vec![1])));
+    assert_eq!(read_columns(), [2, 3].into());
+    let filtered = exec(
+        &mut s,
+        &format!("SELECT d.id FROM {union} WHERE d.label IS NULL"),
+    );
+    assert_eq!(filtered.rows, vec![vec![Cell::Int(3)]; 2]);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (true, vec![0])));
+    assert_eq!(read_columns(), [2, 3].into());
+    let filtered = exec(
+        &mut s,
+        &format!("SELECT d.label FROM {union} WHERE 1 < d.id AND d.label IS NOT NULL"),
+    );
+    assert_eq!(filtered.rows, vec![vec![Cell::Text("y".into())]; 2]);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (true, vec![1])));
+    assert_eq!(read_columns(), [2, 3].into());
+    let guarded = "(SELECT label,id,noise FROM prune_edges WHERE id>1 UNION ALL SELECT label,id,noise FROM prune_edges WHERE id>1) d";
+    let filtered = exec(
+        &mut s,
+        &format!(
+            "SELECT d.id FROM {guarded} WHERE (d.id=1 OR d.label IS NULL) AND d.id BETWEEN 1 AND 3"
+        ),
+    );
+    assert_eq!(filtered.rows, vec![vec![Cell::Int(3)]; 2]);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (true, vec![0])));
+    assert_eq!(read_columns(), [2, 3].into());
+    let joined = exec(
+        &mut s,
+        &format!("SELECT d.label FROM {union} JOIN prune_edges b ON b.id=d.id WHERE b.id=2"),
+    );
+    assert_eq!(joined.rows, vec![vec![Cell::Text("y".into())]; 2]);
+    assert_eq!(read_columns(), [2, 3].into());
+    let distinct = exec(
+        &mut s,
+        "SELECT d.label FROM (SELECT * FROM prune_edges UNION SELECT * FROM prune_edges) d",
+    );
+    assert_eq!(distinct.rows.len(), 3);
+    assert_eq!(read_columns(), [2, 3, 4].into());
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn window_source_uses_only_bound_slots() {
+    let (guard, budget) = S2aTestGuards::new("window-slots", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE by_text(id INT PRIMARY KEY, unused INT, label VARCHAR(32))",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO by_text VALUES(1,9,'aa'), (2,8,'b'), (3,7,'a')",
+    );
+    let q = "SELECT id, ROW_NUMBER() OVER(PARTITION BY LENGTH(label) ORDER BY ORD(label)) AS rn FROM by_text ORDER BY id";
+    crate::execute::window::TEST_WINDOW_SCALAR.set(0);
+    crate::execute::expression::reset_expr_eval_counters();
+    let reply = exec(&mut s, q);
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(1)]
+        ]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![0, 2]));
+    assert_eq!(crate::execute::window::TEST_WINDOW_SCALAR.get(), 0);
+    assert_eq!(crate::execute::expression::expr_eval_counters(), (6, 0));
+    exec(
+        &mut s,
+        "SELECT FIRST_VALUE(HEX(label)) OVER(ORDER BY id) FROM by_text",
+    );
+    assert_eq!(crate::execute::window::TEST_WINDOW_SCALAR.get(), 1);
+    let result = exec(
+        &mut s,
+        "SELECT id,ROW_NUMBER() OVER (ORDER BY LENGTH(label),id), \
+        FIRST_VALUE(label) OVER (ORDER BY ORD(label),id) FROM by_text ORDER BY 1",
+    );
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(3), Cell::Text("aa".into())],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Text("aa".into())],
+            vec![Cell::Int(3), Cell::Int(2), Cell::Text("aa".into())],
+        ]
+    );
+    exec(&mut s, "CREATE TABLE text_first(s TEXT, unused INT)");
+    exec(&mut s, "INSERT INTO text_first VALUES ('aa', 3), ('bb', 2)");
+    let result = exec(&mut s, "SELECT COUNT(*) OVER () FROM text_first");
+    assert_eq!(result.rows, vec![vec![Cell::Int(2)]; 2]);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn apply_keeps_generated_series_inputs_and_discards_unrelated_columns() {
+    let (guard, budget) = S2aTestGuards::new("apply-slots", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE apply_left(id INT PRIMARY KEY, unused VARCHAR(32), low_n INT, high_n INT)",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO apply_left VALUES (1,'x',1,2),(2,'y',3,2)",
+    );
+    pipeline::TEST_SERIES_ROWS.set(0);
+    crate::series::TEST_INTEGER_EVALS.set(0);
+    let q = "SELECT a.id,g.result FROM apply_left a CROSS APPLY generate_series(a.low_n,a.high_n) g ORDER BY a.id,g.result";
+    assert_eq!(
+        exec(&mut s, q).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(3)]
+        ]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![0, 2, 3]));
+    assert_eq!(pipeline::TEST_SERIES_ROWS.get(), 2);
+    assert_eq!(crate::series::TEST_INTEGER_EVALS.get(), 0);
+    pipeline::TEST_SERIES_ROWS.set(0);
+    let computed = q.replace("a.low_n,", "a.low_n+0,");
+    assert_eq!(exec(&mut s, &computed).rows.len(), 4);
+    assert_eq!(crate::series::TEST_INTEGER_EVALS.get(), 4);
+    assert_eq!(pipeline::TEST_SERIES_ROWS.get(), 0);
+    exec(&mut s, "INSERT INTO apply_left VALUES (3, 'z', 3, NULL)");
+    for query in [q, &computed] {
+        for (sql, msg) in [
+            (query.to_owned(), "end can't be NULL"),
+            (
+                query.replace("a.high_n)", "a.high_n,0)"),
+                "step cannot be zero",
+            ),
+        ] {
+            let err = s.execute(&sql, &[], false).unwrap_err();
+            assert_eq!((err.code, err.state), (20101, "HY000"));
+            assert!(err.message.contains(msg), "{sql}: {err:?}");
+        }
+    }
+    exec(&mut s, "CREATE TABLE docs(id INT, unused INT, doc JSON)");
+    exec(&mut s, "INSERT INTO docs VALUES(9,100,'[1,2]')");
+    let reply = exec(
+        &mut s,
+        "SELECT d.id,u.col,u.value FROM docs d CROSS APPLY unnest(d.doc) u WHERE u.`index`=1",
+    );
+    assert_eq!(
+        reply.rows,
+        vec![vec![
+            Cell::Int(9),
+            Cell::Text("d.doc".into()),
+            Cell::Json("2".into())
+        ]]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![0, 2]));
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn pruning_retains_limit_membership_and_fallible_expressions() {
+    let (guard, budget) = S2aTestGuards::new("prune-barrier", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE guarded(id INT PRIMARY KEY, label VARCHAR(24), n BIGINT)",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO guarded VALUES (1,'x',10),(2,'x',20),(3,'y',-9223372036854775808)",
+    );
+    let limited = exec(
+        &mut s,
+        "SELECT d.label FROM (SELECT * FROM guarded LIMIT 1) d WHERE d.id > 1",
+    );
+    assert!(limited.rows.is_empty());
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert!(!trace.borrow().0));
+    for (op, count) in [("EXCEPT", 1), ("INTERSECT", 2)] {
+        let query = format!(
+            "SELECT d.label FROM (SELECT * FROM guarded {op} SELECT * FROM guarded WHERE id<>1) d"
+        );
+        let rows = exec(&mut s, &query).rows;
+        assert_eq!(rows.len(), count, "{query}");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row[0] == Cell::Text("x".into()))
+                .count(),
+            1
+        );
+        scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![0, 1, 2]));
+    }
+    let coerced = exec(
+        &mut s,
+        "SELECT d.label FROM (SELECT label,id FROM guarded UNION ALL SELECT label,n FROM guarded) d",
+    );
+    assert_eq!(coerced.rows.len(), 6);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(trace.borrow().1, vec![1, 2]));
+    let failure = |s: &mut crate::engine::Session, sql| s.execute(sql, &[], false).unwrap_err();
+    let base = failure(&mut s, "SELECT ABS(n) FROM guarded");
+    let through_derived = failure(
+        &mut s,
+        "SELECT d.label FROM (SELECT label, ABS(n) AS danger FROM guarded) d",
+    );
+    assert_eq!(
+        (base.code, base.state, &base.message),
+        (
+            through_derived.code,
+            through_derived.state,
+            &through_derived.message
+        )
+    );
+    let lazy = exec(
+        &mut s,
+        "SELECT FIRST_VALUE(ABS(n)) OVER(ORDER BY id) FROM guarded",
+    );
+    assert_eq!(lazy.rows, vec![vec![Cell::Int(10)]; 3]);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn text_kernels_preserve_raw_bytes_and_scalar_conversions() {
+    use crate::execute::expression::{expr_eval_counters, reset_expr_eval_counters};
+    let (guard, budget) = S2aTestGuards::new("typed-text", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE unary_args(id INT PRIMARY KEY,b BLOB,j JSON,s VARCHAR(20),n DECIMAL(12,2))",
+    );
+    exec(
+        &mut s,
+        r#"INSERT INTO unary_args VALUES(1,X'ffe282','{"t1":"a"}','ff',1.20),(2,NULL,NULL,NULL,NULL)"#,
+    );
+    let text = |v: &str| Cell::Text(v.to_owned());
+    reset_expr_eval_counters();
+    let result = exec(
+        &mut s,
+        "SELECT HEX(b),ORD(b),CHAR_LENGTH(b),LENGTHUTF8(b),LENGTH(b),CRC32(b),CRC32(j),\
+         ASCII(b),LOWER(b),SHA(b),MD5(b),HEX(UNHEX(s)) FROM unary_args ORDER BY id",
+    );
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![
+                text("FFE282"),
+                Cell::Int(255),
+                Cell::UInt(3),
+                Cell::UInt(3),
+                Cell::Int(3),
+                Cell::Int(774348445),
+                Cell::Int(3719146973),
+                Cell::Int(255),
+                text("���"),
+                text("8b1889efd04b21fbfcfb302f657990f70a9e6910"),
+                text("c28ebb9c116c26b66fc87e61f9a0a2cd"),
+                text("FF")
+            ],
+            vec![Cell::Null; 12]
+        ]
+    );
+    assert_eq!(expr_eval_counters(), (26, 0));
+
+    reset_expr_eval_counters();
+    let trimmed = exec(
+        &mut s,
+        "SELECT LTRIM(b),RTRIM(b),TRIM(b) FROM unary_args ORDER BY id",
+    );
+    assert_eq!(
+        trimmed.rows,
+        vec![
+            vec![Cell::Binary(vec![0xff, 0xe2, 0x82]); 3],
+            vec![Cell::Null; 3]
+        ]
+    );
+    assert_eq!(expr_eval_counters(), (6, 0));
+
+    reset_expr_eval_counters();
+    let scalar = exec(
+        &mut s,
+        "SELECT RTRIM(n),CHAR_LENGTH(n),REVERSE(n),HEX(id) FROM unary_args WHERE id=1",
+    );
+    assert_eq!(
+        scalar.rows,
+        vec![vec![text("1.20"), Cell::UInt(4), text("02.1"), text("1")]]
+    );
+    assert!(expr_eval_counters().1 > 0);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn scan_predicate_capacity_preserves_all_conditions_and_both_branches() {
+    let (guard, budget) = S2aTestGuards::new("scan-capacity", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE scan_cap(id INT PRIMARY KEY, n INT, extra INT)",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO scan_cap VALUES (1,1,9),(2,2,8),(3,NULL,7)",
+    );
+    // Sixteen tests and fifteen conjunctions leave room for one instruction.
+    let full = (0..16)
+        .map(|i| format!("n < {}", i + 4))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let direct = format!("SELECT id FROM scan_cap WHERE {full} AND id > 1");
+    assert_eq!(exec(&mut s, &direct).rows, vec![vec![Cell::Int(2)]]);
+    // The outer filter fits the first branch but not the second one. The
+    // second must keep both its initial filter and the outer condition.
+    let union = format!(
+        "SELECT d.id FROM (SELECT * FROM scan_cap UNION ALL SELECT * FROM scan_cap WHERE {full}) d WHERE d.id > 1 ORDER BY d.id"
+    );
+    assert_eq!(
+        exec(&mut s, &union).rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (true, vec![0, 1, 2])));
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn compact_join_children_keep_keys_duplicates_and_outer_rows() {
+    let (guard, budget) = S2aTestGuards::new("join-prune", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE lhs(extra INT, v INT, id INT PRIMARY KEY)",
+    );
+    exec(
+        &mut s,
+        "CREATE TABLE rhs(noise INT, k INT, tag VARCHAR(12))",
+    );
+    exec(&mut s, "INSERT INTO lhs VALUES (10,11,1),(20,22,2)");
+    exec(
+        &mut s,
+        "INSERT INTO rhs VALUES (100,1,'a'),(200,1,'b'),(300,3,'c')",
+    );
+    let text = |v: &str| Cell::Text(v.into());
+    for (kind, threshold) in [
+        ("INNER", None),
+        ("LEFT", None),
+        ("FULL", None),
+        ("INNER", Some(256)),
+    ] {
+        let q = format!(
+            "SELECT d.tag,d.v,d.tag FROM (SELECT l.extra, r.noise, l.v, r.tag FROM lhs l {kind} JOIN rhs r ON l.id=r.k) d ORDER BY d.v,d.tag"
+        );
+        spill::TEST_FORCE_JOIN_SPILL_BYTES.set(threshold);
+        scan::TEST_SCAN_COLUMNS.set(0);
+        let rows = exec(&mut s, &q).rows;
+        let mut want = vec![
+            vec![text("a"), Cell::Int(11), text("a")],
+            vec![text("b"), Cell::Int(11), text("b")],
+        ];
+        if kind != "INNER" {
+            want.push(vec![Cell::Null, Cell::Int(22), Cell::Null]);
+        }
+        if kind == "FULL" {
+            want.insert(0, vec![text("c"), Cell::Null, text("c")]);
+        }
+        assert_eq!(rows, want, "{q}");
+        assert_eq!(scan::TEST_SCAN_COLUMNS.get(), 4, "{q}");
+        assert_eq!(budget.used(), 0);
+    }
+    spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+    scan::TEST_SCAN_COLUMNS.set(0);
+    let rows = exec(
+        &mut s,
+        "SELECT d.v FROM (SELECT l.extra,r.noise,l.v FROM lhs l CROSS JOIN rhs r) d ORDER BY d.v",
+    )
+    .rows;
+    assert_eq!(
+        rows,
+        [vec![vec![Cell::Int(11)]; 3], vec![vec![Cell::Int(22)]; 3]].concat()
+    );
+    // CROSS JOIN needs one column to carry each side's row count.
+    assert_eq!(scan::TEST_SCAN_COLUMNS.get(), 2);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn bound_comparison_direction_nulls_and_quantifiers_agree() {
+    let (guard, budget) = S2aTestGuards::new("compare", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut s = engine.session();
+    exec(&mut s, "CREATE TABLE cmp_rows(id INT PRIMARY KEY,n BIGINT)");
+    exec(
+        &mut s,
+        "INSERT INTO cmp_rows VALUES(1,1),(2,2),(3,3),(4,NULL)",
+    );
+    exec(&mut s, "CREATE TABLE cmp_bounds(v BIGINT)");
+    exec(&mut s, "INSERT INTO cmp_bounds VALUES(2),(NULL)");
+    for cold in [false, true] {
+        if cold {
+            seal_blocks(&engine, "default.cmp_rows", 2);
+        }
+        for (op, reverse, ids) in [
+            ("=", "=", vec![2]),
+            ("<>", "<>", vec![1, 3]),
+            ("<", ">", vec![1]),
+            ("<=", ">=", vec![1, 2]),
+            (">", "<", vec![3]),
+            (">=", "<=", vec![2, 3]),
+        ] {
+            let expected: Vec<_> = ids.into_iter().map(|id| vec![Cell::Int(id)]).collect();
+            for q in [
+                format!("SELECT id FROM cmp_rows WHERE n {op} 2 ORDER BY id"),
+                format!(
+                    "SELECT d.id FROM (SELECT n,id FROM cmp_rows) d WHERE 2 {reverse} d.n ORDER BY d.id"
+                ),
+                format!(
+                    "SELECT id FROM cmp_rows WHERE n {op} ANY (SELECT v FROM cmp_bounds) ORDER BY id"
+                ),
+                format!(
+                    "SELECT id FROM cmp_rows WHERE n {op} ALL (SELECT v FROM cmp_bounds WHERE v IS NOT NULL) ORDER BY id"
+                ),
+                format!(
+                    "SELECT a.id FROM cmp_rows a WHERE EXISTS(SELECT 1 FROM cmp_bounds b WHERE a.n {op} b.v) ORDER BY a.id"
+                ),
+            ] {
+                assert_eq!(exec(&mut s, &q).rows, expected, "{q} cold={cold}");
+            }
+            let q = format!("SELECT id FROM cmp_rows WHERE n {op} ALL (SELECT v FROM cmp_bounds)");
+            assert!(exec(&mut s, &q).rows.is_empty(), "{q}");
+            assert_eq!(budget.used(), 0);
+        }
+    }
 }

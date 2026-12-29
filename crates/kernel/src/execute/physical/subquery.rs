@@ -7,8 +7,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::keys::ComparisonOp;
 use once_cell::sync::OnceCell as SharedCell;
-use sqlparser::ast::BinaryOperator;
 
 use super::{ChunkGather, ExecContext, PhysicalPlan, RuntimeFilterTable, ScanLookup};
 #[cfg(test)]
@@ -18,22 +18,15 @@ use crate::execute::subquery::{
 };
 use crate::execute::{
     expression::{BatchFilter, BoundExpr, KeyAtom, KeyRef, SubqueryResults, canonical_atom},
-    subquery::{
-        PrefixProbe, RangeKey, SubqueryBinding, SubqueryMode, candidate_row_limit,
-        charge_candidate_rows,
-    },
+    subquery::{SubqueryBinding, SubqueryMode, candidate_row_limit, charge_candidate_rows},
 };
 use crate::{
     batch::{DataChunk, SlotId, lease::Reservation},
-    types::{Cell, Error, Result, Row, Schema, bad, check_cancel},
+    types::{Cell, Error, Result, Row, bad, check_cancel},
 };
 
-pub(in crate::execute) struct SubqueryPlan {
-    pub(in crate::execute) plan: PhysicalPlan,
-    pub(in crate::execute) binding: SubqueryBinding,
-    pub(in crate::execute) shared: Option<Arc<SharedBuild>>,
-    pub(in crate::execute) dependent: Option<Box<DependentPlan>>,
-}
+pub(in crate::execute) type SubqueryPlan =
+    crate::execute::plan::Subquery<PhysicalPlan, Arc<SharedBuild>>;
 
 #[derive(Default)]
 pub(in crate::execute) struct SharedBuild([SharedCell<SubqueryIndex>; 2]);
@@ -222,9 +215,9 @@ impl<T> ComparisonValue<T> {
 fn compare_rows(
     left: &[ComparisonValue<&Cell>],
     right: &[ComparisonValue<Cell>],
-    op: &BinaryOperator,
+    op: &ComparisonOp,
 ) -> Result<Option<bool>> {
-    let equality = matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq);
+    let equality = matches!(op, ComparisonOp::Eq | ComparisonOp::NotEq);
     let mut unknown = false;
     for (a, b) in left.iter().zip(right) {
         let order = match (a.cell, &b.cell) {
@@ -246,16 +239,13 @@ fn compare_rows(
         // An unequal pair decides equality even after a NULL, and decides
         // ordering before any later columns are examined.
         if !order.is_eq() {
-            return Ok(Some(crate::expr::comparison_matches(order, op)?));
+            return Ok(Some(op.test(order)));
         }
     }
     if unknown {
         return Ok(None);
     }
-    Ok(Some(crate::expr::comparison_matches(
-        std::cmp::Ordering::Equal,
-        op,
-    )?))
+    Ok(Some(op.test(std::cmp::Ordering::Equal)))
 }
 
 impl Group {
@@ -338,20 +328,7 @@ impl Group {
 
 // The RHS is independent of the probing row. These slots select candidate
 // subsets; the bound SELECT still applies the complete SQL predicate.
-pub(in crate::execute) struct DependentPlan {
-    pub(in crate::execute) reuse_slot: Option<usize>,
-    // Index of the other consumer and index of the wider physical source.
-    pub(in crate::execute) candidate_peer: Option<(usize, usize)>,
-    pub(in crate::execute) charge_scans: bool,
-    pub(in crate::execute) reuse_partitions: bool,
-    pub(in crate::execute) check_scalar_before_case: bool,
-    pub(in crate::execute) limit_zero: bool,
-    pub(in crate::execute) right: PhysicalPlan,
-    pub(in crate::execute) schema: Schema,
-    pub(in crate::execute) equality: Vec<(usize, usize)>,
-    pub(in crate::execute) range: Option<RangeKey>,
-    pub(in crate::execute) prefix: Option<PrefixProbe>,
-}
+pub(in crate::execute) type DependentPlan = crate::execute::plan::Dependent<PhysicalPlan>;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct CandidateRow {
@@ -457,13 +434,12 @@ impl CandidateIndex {
             rows.partition_point(|row| row.order < value || (inclusive && row.order == value))
         };
         match range.op {
-            BinaryOperator::Eq => Ok([&rows[split(false)..split(true)], &[]]),
-            BinaryOperator::Lt => Ok([&rows[..split(false)], &[]]),
-            BinaryOperator::LtEq => Ok([&rows[..split(true)], &[]]),
-            BinaryOperator::Gt => Ok([&rows[split(true)..], &[]]),
-            BinaryOperator::GtEq => Ok([&rows[split(false)..], &[]]),
-            BinaryOperator::NotEq => Ok([&rows[..split(false)], &rows[split(true)..]]),
-            _ => Err(bad("invalid candidate range")),
+            ComparisonOp::Eq => Ok([&rows[split(false)..split(true)], &[]]),
+            ComparisonOp::Lt => Ok([&rows[..split(false)], &[]]),
+            ComparisonOp::LtEq => Ok([&rows[..split(true)], &[]]),
+            ComparisonOp::Gt => Ok([&rows[split(true)..], &[]]),
+            ComparisonOp::GtEq => Ok([&rows[split(false)..], &[]]),
+            ComparisonOp::NotEq => Ok([&rows[..split(false)], &rows[split(true)..]]),
         }
     }
 

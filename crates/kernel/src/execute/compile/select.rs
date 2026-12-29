@@ -3,11 +3,9 @@ use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, GroupByExpr, Ident, Query, Select, SelectItem, SetExpr, TableFactor,
-    Value, visit_expressions_mut,
+    BinaryOperator, Expr, GroupByExpr, Ident, Query, SelectItem, SetExpr, TableFactor, Value,
+    visit_expressions_mut,
 };
-
-use crate::execute::physical::SubqueryPlan;
 
 use super::{
     CompiledSelectPlan, SharedCompile, TableMask,
@@ -22,7 +20,8 @@ use super::{
         LeafNode, assemble_join_pipeline, assemble_outer_join_tree, build_leaf_node,
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
-    logical::{InternalRef, LogicalPlan, ROW_KEY_NAME, UPDATE_ROW_KEY_NAME},
+    logical::{BoundQuery, BoundSubquery, LogicalPlan},
+    slots::{InternalRef, ROW_KEY_NAME, UPDATE_ROW_KEY_NAME},
     source::{
         BoundClauses, JoinTree, ParsedSelect, ParsedSource, expand_select_wildcards,
         parse_select_inputs_with_candidates, select_item_name,
@@ -39,10 +38,7 @@ use crate::{
     context::EvalContext,
     execute::{
         expression::{BoundExpr, BoundPredicate},
-        physical::{
-            AggregateSpec, ApplyOp, FilterOp, HashAggregateOp, JoinType, PhysicalOp, PhysicalPlan,
-            WindowOp,
-        },
+        plan::{AggregateSpec, JoinType},
     },
     sort::SortDirection,
     storage::View,
@@ -407,7 +403,7 @@ fn bind_select_clauses(
     }
     let mut corr_joins = Vec::new();
     let batch_exists = matches!(&parsed.inputs[..], [source]
-        if !matches!(&source.derived_op, Some(PhysicalOp::CandidateInput)));
+        if !matches!(&source.derived_op, Some(LogicalPlan::CandidateInput)));
     if !parsed.inputs.is_empty() && parsed.apply.is_none() {
         for expr in &mut all_exprs[where_start..where_end] {
             if let Some((subquery, negated)) = try_extract_exists(expr) {
@@ -591,12 +587,14 @@ fn window_slot_index(expr: &Expr) -> Option<usize> {
     }
 }
 
+type WindowProjection = (LogicalPlan, Vec<Expr>, Vec<(SlotId, Kind)>);
+
 fn apply_window_op(
-    input_op: PhysicalOp,
+    mut input_op: LogicalPlan,
     input_schema: Schema,
     mut proj_exprs: Vec<Expr>,
-    context: EvalContext<'_>,
-) -> Result<(PhysicalOp, Vec<Expr>, Vec<Kind>)> {
+    cenv: &CompileEnv<'_>,
+) -> Result<WindowProjection> {
     if !proj_exprs
         .iter()
         .any(crate::execute::window::contains_in_current_query)
@@ -613,67 +611,90 @@ fn apply_window_op(
             ControlFlow::<()>::Continue(())
         });
     }
-    let base_len = input_schema.fields.len();
-    let win_query = Query {
-        with: None,
-        body: Box::new(SetExpr::Select(Box::new(Select {
-            select_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
-            distinct: None,
-            top: None,
-            top_before_distinct: false,
-            projection: proj_exprs
-                .into_iter()
-                .map(SelectItem::UnnamedExpr)
-                .collect(),
-            into: None,
-            from: Vec::new(),
-            lateral_views: Vec::new(),
-            prewhere: None,
-            selection: None,
-            group_by: GroupByExpr::Expressions(Vec::new(), Vec::new()),
-            cluster_by: Vec::new(),
-            distribute_by: Vec::new(),
-            sort_by: Vec::new(),
-            having: None,
-            named_window: Vec::new(),
-            qualify: None,
-            window_before_qualify: false,
-            value_table_mode: None,
-            connect_by: None,
-        }))),
-        order_by: None,
-        limit: None,
-        limit_by: Vec::new(),
-        offset: None,
-        fetch: None,
-        locks: Vec::new(),
-        for_clause: None,
-        settings: None,
-        format_clause: None,
+    let (mut plan, fields) =
+        crate::execute::window::plan(&mut proj_exprs, input_schema, cenv.context)?;
+    // Partition and order keys can be ordinary batch expressions. Keep
+    // fallible, volatile or non-native expressions at their evaluation site.
+    // In particular FIRST_VALUE must not evaluate discarded arguments.
+    use crate::execute::window::EvalSlot;
+    let base = plan.source.fields.len();
+    let input_slot = |expr: &Expr| {
+        let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        if id.quote_style != Some('[') {
+            return None;
+        }
+        let pos = crate::schema::field_index(&plan.source, &id.value).ok()?;
+        Some((
+            SlotId(u16::try_from(pos).ok()?),
+            plan.source.fields[pos].kind.clone(),
+        ))
     };
-    let (rewritten_query, windowed_schema, win_plan) =
-        crate::execute::window::plan(&win_query, Some(&input_schema), context)?;
-    let SetExpr::Select(rewritten_select) = rewritten_query.body.as_ref() else {
-        unreachable!();
-    };
-    let rewritten_exprs = rewritten_select
-        .projection
+    let mut extra = Vec::new();
+    for window in &mut plan.windows {
+        for key in window
+            .partition
+            .iter_mut()
+            .chain(window.order.iter_mut().map(|order| &mut order.slot))
+        {
+            let EvalSlot::Expr(expr) = key else { continue };
+            if let Some(bound) =
+                super::expr::compile_bound_expr_fast(expr, &|_| None, None, cenv, Some(&input_slot))
+                && bound.kind().is_integer()
+                && bound.references_any_slot()
+                && bound.is_infallible_for_pushdown()
+            {
+                *key = EvalSlot::Column(base + extra.len());
+                extra.push(bound);
+            }
+        }
+    }
+    if base + extra.len() + fields.len() > usize::from(u16::MAX) {
+        return Err(Error::resource("window column count exceeds slot capacity"));
+    }
+    if !extra.is_empty() {
+        let mut exprs: Vec<_> = plan
+            .source
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| BoundExpr::Slot {
+                slot: SlotId(i as u16),
+                kind: f.kind.clone(),
+            })
+            .collect();
+        let hidden = crate::execute::schema(extra.iter().map(|e| e.kind().clone()).collect());
+        for window in &mut plan.windows {
+            window.output += extra.len();
+        }
+        exprs.extend(extra);
+        plan.source.fields.extend(hidden.fields);
+        input_op = LogicalPlan::Project {
+            input: Box::new(input_op),
+            exprs,
+            output_schema: plan.source.clone(),
+            split_count: None,
+        };
+    }
+    let mut output_schema = plan.source.clone();
+    let slots = fields
         .iter()
-        .map(|item| match item {
-            SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => e.clone(),
-            _ => unreachable!(),
+        .enumerate()
+        .map(|(i, f)| {
+            (
+                SlotId((output_schema.fields.len() + i) as u16),
+                f.kind.clone(),
+            )
         })
         .collect();
-    let win_kinds = windowed_schema.fields[base_len..]
-        .iter()
-        .map(|f| f.kind.clone())
-        .collect();
-    let win_op = PhysicalOp::Window(Box::new(WindowOp {
+    output_schema.fields.extend(fields);
+    let window = LogicalPlan::Window {
         input: Box::new(input_op),
-        plan: win_plan,
-        output_schema: windowed_schema,
-    }));
-    Ok((win_op, rewritten_exprs, win_kinds))
+        plan: Box::new(plan),
+        output_schema,
+    };
+    Ok((window, proj_exprs, slots))
 }
 
 fn split_count_projection(
@@ -720,7 +741,7 @@ fn split_count_projection(
 
 #[allow(clippy::too_many_arguments)]
 fn build_output_pipeline(
-    input_op: PhysicalOp,
+    input_op: LogicalPlan,
     base_slots: &HashMap<usize, (SlotId, Kind)>,
     clauses: &BoundClauses,
     inputs: &[ParsedSource],
@@ -729,9 +750,9 @@ fn build_output_pipeline(
     has_group_by: bool,
     mut limit: Option<usize>,
     offset: usize,
-    subqueries: Vec<SubqueryPlan>,
+    subqueries: Vec<BoundSubquery>,
     cenv: &CompileEnv<'_>,
-) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
+) -> Result<Option<(BoundQuery, Schema, Vec<Column>)>> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
     let group_ast = &clauses.all_exprs[clauses.group_range.clone()];
     let order_ast = &clauses.all_exprs[clauses.order_range.clone()];
@@ -859,13 +880,13 @@ fn build_output_pipeline(
 
         let mut post_agg_kinds = group_kinds;
         post_agg_kinds.extend(aggregates.kinds);
-        let mut agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
+        let mut agg_op = LogicalPlan::Aggregate {
             input: Box::new(input_op),
             group_by: bound_groups,
             aggregates: aggregates.specs,
             output_schema: crate::execute::schema(post_agg_kinds.clone()),
             json_distinct: false,
-        });
+        };
         if let Some(having_rewritten) = rewritten_having {
             let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
                 let idx = agg_slot_index(idx_expr)?;
@@ -880,10 +901,10 @@ fn build_output_pipeline(
             else {
                 return Ok(None);
             };
-            agg_op = PhysicalOp::Filter(FilterOp {
+            agg_op = LogicalPlan::Filter {
                 input: Box::new(agg_op),
                 predicate: pred,
-            });
+            };
         }
 
         let all_rewritten: Vec<Expr> = rewritten_selects
@@ -894,18 +915,14 @@ fn build_output_pipeline(
         for (i, field) in win_input_schema.fields.iter_mut().enumerate() {
             field.name = format!("{AGG_SLOT_PREFIX}{i}");
         }
-        let win_base = post_agg_kinds.len();
-        let (post_win_op, win_rewritten, win_kinds) =
-            apply_window_op(agg_op, win_input_schema, all_rewritten, cenv.context)?;
+        let (post_win_op, win_rewritten, win_slots) =
+            apply_window_op(agg_op, win_input_schema, all_rewritten, cenv)?;
         let post_win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
             if let Some(idx) = agg_slot_index(idx_expr) {
                 return Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()));
             }
             let w_idx = window_slot_index(idx_expr)?;
-            Some((
-                SlotId((win_base + w_idx) as u16),
-                win_kinds.get(w_idx)?.clone(),
-            ))
+            win_slots.get(w_idx).cloned()
         };
 
         let mut proj_exprs = Vec::with_capacity(win_rewritten.len());
@@ -925,7 +942,7 @@ fn build_output_pipeline(
             proj_exprs.push(bound);
         }
         let proj_plan = LogicalPlan::Project {
-            input: Box::new(LogicalPlan::from_physical(post_win_op)),
+            input: Box::new(post_win_op),
             exprs: proj_exprs,
             output_schema: crate::execute::schema(proj_kinds.clone()),
             split_count: None,
@@ -971,14 +988,11 @@ fn build_output_pipeline(
             field.name = crate::bind::columns::input_slot_name(g);
             field.kind = kind.clone();
         }
-        let (post_win_op, win_rewritten, win_kinds) =
-            apply_window_op(input_op, win_input_schema, raw_proj_exprs, cenv.context)?;
+        let (post_win_op, win_rewritten, win_slots) =
+            apply_window_op(input_op, win_input_schema, raw_proj_exprs, cenv)?;
         let win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
             let w_idx = window_slot_index(idx_expr)?;
-            Some((
-                SlotId((base_width + w_idx) as u16),
-                win_kinds.get(w_idx)?.clone(),
-            ))
+            win_slots.get(w_idx).cloned()
         };
 
         let mut proj_exprs = Vec::with_capacity(win_rewritten.len());
@@ -1006,7 +1020,7 @@ fn build_output_pipeline(
         } else {
             None
         };
-        let mut proj_input = LogicalPlan::from_physical(post_win_op);
+        let mut proj_input = post_win_op;
         // An unordered LIMIT can restrict projection evaluation. Keep the
         // original order when projection contributes to row selection.
         if offset == 0
@@ -1072,7 +1086,7 @@ fn build_output_pipeline(
                 })
             })
             .collect();
-        logical = LogicalPlan::HashAggregate {
+        logical = LogicalPlan::Aggregate {
             input: Box::new(logical),
             group_by: dedup_groups,
             aggregates,
@@ -1148,7 +1162,7 @@ fn build_output_pipeline(
             offset,
         };
     }
-    let root_op = logical.lower();
+    let root_op = logical.optimize();
 
     let mut out_schema = crate::execute::schema(post_kinds[..select_ast.len()].to_vec());
     let mut columns = Vec::with_capacity(select_ast.len());
@@ -1159,7 +1173,7 @@ fn build_output_pipeline(
         .zip(select_ast)
     {
         field.name = name.clone();
-        if super::logical::detached_probe(s_expr).is_none()
+        if super::slots::detached_probe(s_expr).is_none()
             && crate::conditional::boolean_expr(s_expr)
         {
             field.kind = Kind::Bool;
@@ -1180,7 +1194,7 @@ fn build_output_pipeline(
             apply_json_widths,
         ));
     }
-    let plan = PhysicalPlan {
+    let plan = BoundQuery {
         root: root_op,
         output_width: select_ast.len(),
         subqueries,
@@ -1377,14 +1391,13 @@ pub(super) fn compile_plain(
         fulltext_sources: &fulltext_sources,
         binding_complete: !shared.bind_without_outer,
     };
-    build_select_plan(parsed, clauses, subqueries, query, view, shared, &cenv)
+    build_select_plan(parsed, clauses, subqueries, view, shared, &cenv)
 }
 
 fn build_select_plan(
     mut parsed: ParsedSelect<'_>,
     mut clauses: BoundClauses,
-    subqueries: Vec<SubqueryPlan>,
-    query: &Query,
+    subqueries: Vec<BoundSubquery>,
     view: &View<'_>,
     shared: &mut SharedCompile,
     cenv: &CompileEnv<'_>,
@@ -1406,12 +1419,6 @@ fn build_select_plan(
     {
         return Ok(None);
     }
-    if parsed.inputs.len() == 1 && crate::execute::window::needed(query) {
-        for slot in 0..parsed.inputs[0].schema.fields.len() {
-            top_slots.insert(slot);
-        }
-    }
-
     if clauses.all_exprs[clauses.where_range.clone()]
         .iter()
         .any(crate::execute::window::contains_in_current_query)
@@ -1421,16 +1428,16 @@ fn build_select_plan(
 
     if parsed.inputs.is_empty() {
         let base_slots = HashMap::new();
-        let mut root_op = PhysicalOp::OneRow;
+        let mut root_op = LogicalPlan::OneRow;
         let where_exprs = &clauses.all_exprs[clauses.where_range.clone()];
         if let Some(combined) = combine_conjuncts(where_exprs.to_vec()) {
             let Some(pred) = compile_bound_predicate(&combined, &|_| None, cenv)? else {
                 return Ok(None);
             };
-            root_op = PhysicalOp::Filter(FilterOp {
+            root_op = LogicalPlan::Filter {
                 input: Box::new(root_op),
                 predicate: pred,
-            });
+            };
         }
         let Some((plan, schema, columns)) = build_output_pipeline(
             root_op,
@@ -1451,11 +1458,20 @@ fn build_select_plan(
         return Ok(Some((plan, schema, columns, 1, clauses.projections)));
     }
 
-    let (current_op, current_globals, est_max_rows) = if let Some((table, left_schema, column)) =
+    let (current_op, current_globals, est_max_rows) = if let Some((source, mut left_schema)) =
         parsed.apply.take()
     {
-        let globals = (0..clauses.global_info.len()).collect::<Vec<_>>();
-        let needed = globals.iter().copied().collect();
+        let mut needed = top_slots.clone();
+        for expr in source
+            .args
+            .iter()
+            .chain(&clauses.all_exprs[clauses.where_range.clone()])
+        {
+            if super::expr::expr_has_raw_subquery(expr) || !collect_slots(expr, &mut needed) {
+                needed.extend(clauses.ranges[0].clone());
+                break;
+            }
+        }
         let est_rows = parsed.inputs[0].est_rows;
         let Some(leaf) = build_leaf_node(
             &mut parsed,
@@ -1471,17 +1487,25 @@ fn build_select_plan(
         else {
             return Ok(None);
         };
+        // The field names retain the original bound global positions even
+        // after unused columns have been removed from the left batch.
+        let mut globals = leaf.globals;
+        left_schema.fields = globals
+            .iter()
+            .map(|&g| left_schema.fields[g].clone())
+            .collect();
+        let source = super::source::bind_apply_source(source, &parsed.inputs[1].schema, &globals);
+        globals.extend(clauses.ranges[1].clone());
         let mut output_schema = left_schema.clone();
         output_schema
             .fields
             .extend(parsed.inputs[1].schema.fields.iter().cloned());
-        let mut op = PhysicalOp::Apply(Box::new(ApplyOp {
+        let mut op = LogicalPlan::Apply {
             input: Box::new(leaf.op),
-            table,
-            left_schema,
+            source,
+            left_schema: Box::new(left_schema),
             output_schema,
-            column,
-        }));
+        };
         if let Some(expr) =
             combine_conjuncts(clauses.all_exprs[clauses.where_range.clone()].to_vec())
         {
@@ -1495,10 +1519,10 @@ fn build_select_plan(
                 Err(error) if error.state == "0A000" => return Ok(None),
                 Err(error) => return Err(error),
             };
-            op = PhysicalOp::Filter(FilterOp {
+            op = LogicalPlan::Filter {
                 input: Box::new(op),
                 predicate,
-            });
+            };
         }
         (op, globals, est_rows)
     } else if parsed.has_outer_join {

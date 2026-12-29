@@ -463,7 +463,7 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
     let constant = |kind, value| BoundExpr::Const(TypedScalar::new(kind, value).unwrap());
     let compare = |left, op, right| BoundPredicate::Compare {
         left: Box::new(left),
-        op,
+        op: crate::expr::comparison_op(&op).unwrap(),
         right: Box::new(right),
     };
     let and = |left, right| BoundPredicate::And(Box::new(left), Box::new(right));
@@ -893,6 +893,14 @@ fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
         .execute("SELECT HEX(s) FROM t WHERE id = 1", &[], false)
         .unwrap();
     assert_eq!(other.rows, vec![vec![Cell::Text("416243".into())]]);
+    let (native, fallback) = super::expression::expr_eval_counters();
+    assert_eq!(fallback, 0);
+    assert!(native > 0);
+    super::expression::reset_expr_eval_counters();
+    let ctrl = session
+        .execute("SELECT REPEAT(s, 2) FROM t WHERE id = 1", &[], false)
+        .unwrap();
+    assert_eq!(ctrl.rows, vec![vec![Cell::Text("AbCAbC".into())]]);
     let (_, ctrl_fallback) = super::expression::expr_eval_counters();
     assert!(
         ctrl_fallback > 0,

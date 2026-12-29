@@ -1,11 +1,12 @@
 //! Query result metadata, EXPLAIN display and shared scan helpers.
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
+use crate::keys::ComparisonOp;
 use crate::schema::table_name;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{cmp::Ordering, ops::ControlFlow};
+use std::ops::ControlFlow;
 
 pub(crate) fn has_json_expression(ast: &impl Visit) -> bool {
     struct Find;
@@ -310,20 +311,17 @@ enum IntegerPredicateNode {
     Compare {
         column: usize,
         literal: i64,
-        op: IntegerComparison,
-        reversed: bool,
+        op: ComparisonOp,
     },
     CompareFixed {
         column: usize,
         literal: crate::decimal::FixedDecimal,
-        op: IntegerComparison,
-        reversed: bool,
+        op: ComparisonOp,
     },
     CompareDate {
         column: usize,
         literal: i32,
-        op: IntegerComparison,
-        reversed: bool,
+        op: ComparisonOp,
     },
     IsNull {
         column: usize,
@@ -333,35 +331,13 @@ enum IntegerPredicateNode {
     Or,
 }
 
-#[derive(Clone, Copy)]
-enum IntegerComparison {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
-
-impl IntegerComparison {
-    fn test(self, order: Ordering) -> bool {
-        match self {
-            Self::Eq => order.is_eq(),
-            Self::Ne => !order.is_eq(),
-            Self::Lt => order.is_lt(),
-            Self::Le => !order.is_gt(),
-            Self::Gt => order.is_gt(),
-            Self::Ge => !order.is_lt(),
-        }
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Shared integer scan predicate compiled for vectorized cold/hot block filtering.
+#[derive(Clone)]
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,
@@ -467,17 +443,14 @@ pub(crate) fn column_prune_expr(
                 };
                 let kind = &schema.fields.get(index)?.kind;
                 let value = literal(value, kind, context)?;
-                let op = match (op, reverse) {
-                    (BinaryOperator::Eq, _) => PruneOp::Eq(value),
-                    (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => PruneOp::Lt(value),
-                    (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => {
-                        PruneOp::Le(value)
-                    }
-                    (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => PruneOp::Gt(value),
-                    (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => {
-                        PruneOp::Ge(value)
-                    }
-                    _ => return None,
+                let op = crate::expr::comparison_op(op)?;
+                let op = match if reverse { op.reversed() } else { op } {
+                    ComparisonOp::Eq => PruneOp::Eq(value),
+                    ComparisonOp::Lt => PruneOp::Lt(value),
+                    ComparisonOp::LtEq => PruneOp::Le(value),
+                    ComparisonOp::Gt => PruneOp::Gt(value),
+                    ComparisonOp::GtEq => PruneOp::Ge(value),
+                    ComparisonOp::NotEq => return None,
                 };
                 out.push((index, op));
                 Some(())
@@ -514,20 +487,121 @@ pub(crate) fn column_prune_expr(
     out
 }
 
+/// Postfix tests over bound output slots, before resolving a branch's columns.
+pub(crate) enum ScanTest {
+    Null {
+        slot: usize,
+        negated: bool,
+    },
+    Integer {
+        slot: usize,
+        op: ComparisonOp,
+        literal: i64,
+    },
+    And,
+    Or,
+}
+
 impl ParallelPredicate {
-    /// Nullness depends only on validity, including for variable-width columns.
-    pub(crate) fn null_test(width: usize, column: usize, negated: bool) -> Option<Self> {
-        let mut columns = vec![false; width];
-        *columns.get_mut(column)? = true;
-        let mut nodes = [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES];
-        nodes[0] = IntegerPredicateNode::IsNull { column, negated };
-        Some(Self {
-            nodes,
-            len: 1,
-            columns,
+    fn empty(width: usize) -> Self {
+        Self {
+            nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
+            len: 0,
+            columns: vec![false; width],
             #[cfg(test)]
             prune: Vec::new(),
-        })
+        }
+    }
+
+    fn push(&mut self, node: IntegerPredicateNode) -> Option<()> {
+        *self.nodes.get_mut(self.len)? = node;
+        self.len += 1;
+        Some(())
+    }
+
+    /// Combine independently valid programs only if the entire conjunction
+    /// fits. The caller keeps the residual filter when this returns false.
+    fn conjoin(&mut self, other: Self) -> bool {
+        if self.columns.len() != other.columns.len() || self.len + other.len + 1 > self.nodes.len()
+        {
+            return false;
+        }
+        let end = self.len + other.len;
+        self.nodes[self.len..end].copy_from_slice(&other.nodes[..other.len]);
+        self.nodes[end] = IntegerPredicateNode::And;
+        self.len = end + 1;
+        for (used, additional) in self.columns.iter_mut().zip(other.columns) {
+            *used |= additional;
+        }
+        #[cfg(test)]
+        self.prune.extend(other.prune);
+        true
+    }
+
+    pub(crate) fn add_conjunct(
+        target: &mut Option<Self>,
+        expr: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+    ) -> bool {
+        let Some(filter) = Self::new(expr, schema, context) else {
+            return false;
+        };
+        if let Some(base) = target {
+            return base.conjoin(filter);
+        }
+        *target = Some(filter);
+        true
+    }
+
+    /// Resolve a complete predicate through one branch's column map.
+    pub(crate) fn with_tests(
+        width: usize,
+        base: Option<&Self>,
+        tests: &[ScanTest],
+        column: impl Fn(usize) -> Option<usize>,
+    ) -> Option<Self> {
+        let mut result = Self::empty(width);
+        let mut depth = 0;
+        for test in tests {
+            let mut resolve = |slot| {
+                let index = column(slot)?;
+                *result.columns.get_mut(index)? = true;
+                depth += 1;
+                Some(index)
+            };
+            let node = match *test {
+                ScanTest::Null { slot, negated } => IntegerPredicateNode::IsNull {
+                    column: resolve(slot)?,
+                    negated,
+                },
+                ScanTest::Integer { slot, op, literal } => IntegerPredicateNode::Compare {
+                    column: resolve(slot)?,
+                    op,
+                    literal,
+                },
+                ScanTest::And | ScanTest::Or => {
+                    if depth < 2 {
+                        return None;
+                    }
+                    depth -= 1;
+                    if matches!(test, ScanTest::And) {
+                        IntegerPredicateNode::And
+                    } else {
+                        IntegerPredicateNode::Or
+                    }
+                }
+            };
+            result.push(node)?;
+        }
+        if depth != 1 {
+            return None;
+        }
+        if let Some(base) = base {
+            let mut combined = base.clone();
+            return combined.conjoin(result).then_some(combined);
+        }
+        Some(result)
     }
 
     pub(crate) fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
@@ -548,13 +622,11 @@ impl ParallelPredicate {
         {
             return None;
         }
-        let mut result = Self {
-            nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
-            len: 0,
-            columns: vec![false; schema.fields.len()],
-            #[cfg(test)]
-            prune: column_prune_expr(expr, schema, context),
-        };
+        let mut result = Self::empty(schema.fields.len());
+        #[cfg(test)]
+        {
+            result.prune = column_prune_expr(expr, schema, context);
+        }
         fn column(expr: &Expr, schema: &Schema) -> Option<usize> {
             let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
                 return None;
@@ -564,8 +636,7 @@ impl ParallelPredicate {
         fn comparison(
             column_expr: &Expr,
             literal_expr: &Expr,
-            op: IntegerComparison,
-            reversed: bool,
+            op: ComparisonOp,
             schema: &Schema,
             context: EvalContext<'_>,
             result: &mut ParallelPredicate,
@@ -594,7 +665,6 @@ impl ParallelPredicate {
                     column,
                     literal: number.parse().ok()?,
                     op,
-                    reversed,
                 }
             } else if matches!(kind, Kind::Decimal(1..=38, _)) {
                 let literal_kind = validate_expr_in(literal_expr, Some(schema), context).ok()?;
@@ -611,7 +681,6 @@ impl ParallelPredicate {
                     column,
                     literal,
                     op,
-                    reversed,
                 }
             } else if matches!(kind, Kind::Date) {
                 let Cell::Date(literal) = literal else {
@@ -622,7 +691,6 @@ impl ParallelPredicate {
                     column,
                     literal,
                     op,
-                    reversed,
                 }
             } else {
                 return None;
@@ -657,23 +725,12 @@ impl ParallelPredicate {
                     }
                 }
                 Expr::BinaryOp { left, op, right } => {
-                    let op = match op {
-                        BinaryOperator::Eq => IntegerComparison::Eq,
-                        BinaryOperator::NotEq => IntegerComparison::Ne,
-                        BinaryOperator::Lt => IntegerComparison::Lt,
-                        BinaryOperator::LtEq => IntegerComparison::Le,
-                        BinaryOperator::Gt => IntegerComparison::Gt,
-                        BinaryOperator::GtEq => IntegerComparison::Ge,
-                        _ => return None,
-                    };
-                    let (column, literal, reversed) = column(left, schema)
-                        .map(|index| (index, right.as_ref(), false))
-                        .or_else(|| {
-                            column(right, schema).map(|index| (index, left.as_ref(), true))
-                        })?;
-                    let column_expr = if reversed { right } else { left };
-                    let _ = column;
-                    comparison(column_expr, literal, op, reversed, schema, context, result)?
+                    let op = crate::expr::comparison_op(op)?;
+                    if column(left, schema).is_some() {
+                        comparison(left, right, op, schema, context, result)?
+                    } else {
+                        comparison(right, left, op.reversed(), schema, context, result)?
+                    }
                 }
                 Expr::Between {
                     expr: value,
@@ -681,28 +738,12 @@ impl ParallelPredicate {
                     high,
                     negated: false,
                 } => {
-                    let lower = comparison(
-                        value,
-                        low,
-                        IntegerComparison::Ge,
-                        false,
-                        schema,
-                        context,
-                        result,
-                    )?;
-                    *result.nodes.get_mut(result.len)? = lower;
-                    result.len += 1;
-                    let upper = comparison(
-                        value,
-                        high,
-                        IntegerComparison::Le,
-                        false,
-                        schema,
-                        context,
-                        result,
-                    )?;
-                    *result.nodes.get_mut(result.len)? = upper;
-                    result.len += 1;
+                    let lower =
+                        comparison(value, low, ComparisonOp::GtEq, schema, context, result)?;
+                    result.push(lower)?;
+                    let upper =
+                        comparison(value, high, ComparisonOp::LtEq, schema, context, result)?;
+                    result.push(upper)?;
                     IntegerPredicateNode::And
                 }
                 Expr::IsNull(value) | Expr::IsNotNull(value) => {
@@ -720,9 +761,7 @@ impl ParallelPredicate {
                 }
                 _ => return None,
             };
-            *result.nodes.get_mut(result.len)? = node;
-            result.len += 1;
-            Some(())
+            result.push(node)
         }
         emit(expr, schema, context, &mut result)?;
         Some(result)
@@ -759,7 +798,6 @@ impl ParallelPredicate {
                     column,
                     literal,
                     op,
-                    reversed,
                 } => {
                     let column_value = value(column)?;
                     let order = match column_value {
@@ -768,13 +806,12 @@ impl ParallelPredicate {
                         BatchValue::UInt(v) => Some(i128::from(v).cmp(&i128::from(literal))),
                         _ => return Err(Self::invalid_input()),
                     };
-                    order.map(|order| op.test(if reversed { order.reverse() } else { order }))
+                    order.map(|order| op.test(order))
                 }
                 IntegerPredicateNode::CompareFixed {
                     column,
                     literal,
                     op,
-                    reversed,
                 } => {
                     let column_value = value(column)?;
                     if column_value.is_null() {
@@ -791,14 +828,13 @@ impl ParallelPredicate {
                             )?,
                             None => return Err(Self::invalid_input()),
                         };
-                        Some(op.test(if reversed { order.reverse() } else { order }))
+                        Some(op.test(order))
                     }
                 }
                 IntegerPredicateNode::CompareDate {
                     column,
                     literal,
                     op,
-                    reversed,
                 } => {
                     let order = match value(column)? {
                         BatchValue::Null => None,
@@ -817,7 +853,7 @@ impl ParallelPredicate {
                         }
                         _ => return Err(Self::invalid_input()),
                     };
-                    order.map(|order| op.test(if reversed { order.reverse() } else { order }))
+                    order.map(|order| op.test(order))
                 }
                 IntegerPredicateNode::IsNull { column, negated } => {
                     Some(value(column)?.is_null() != negated)
@@ -953,8 +989,7 @@ mod parallel_predicate_tests {
         predicate.nodes[0] = IntegerPredicateNode::CompareDate {
             column: 0,
             literal: crate::batch::canonical_date_days("2020-01-01").unwrap(),
-            op: IntegerComparison::Lt,
-            reversed: false,
+            op: ComparisonOp::Lt,
         };
         assert!(
             predicate
@@ -987,14 +1022,12 @@ mod parallel_predicate_tests {
         predicate.nodes[0] = IntegerPredicateNode::Compare {
             column: 0,
             literal: 0,
-            op: IntegerComparison::Gt,
-            reversed: false,
+            op: ComparisonOp::Gt,
         };
         predicate.nodes[1] = IntegerPredicateNode::Compare {
             column: 1,
             literal: 0,
-            op: IntegerComparison::Eq,
-            reversed: false,
+            op: ComparisonOp::Eq,
         };
         predicate.nodes[2] = IntegerPredicateNode::Or;
         assert!(

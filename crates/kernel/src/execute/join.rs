@@ -31,6 +31,55 @@ enum KeyDomain {
     Bytes,
 }
 
+pub(super) fn supports_key_pair(left: &Kind, right: &Kind) -> bool {
+    key_domain(left, right).is_ok()
+}
+
+fn key_domain(left: &Kind, right: &Kind) -> Result<KeyDomain> {
+    let domain = if left.is_integer() && right.is_integer() {
+        match ComparisonKey::bind(left, right)
+            .ok_or_else(|| Error::unsupported("unsupported join comparison"))?
+        {
+            ComparisonKey::Signed => KeyDomain::Signed,
+            ComparisonKey::Unsigned => KeyDomain::Unsigned,
+            ComparisonKey::ExactNumeric => KeyDomain::MixedInt,
+        }
+    } else if (left.is_integer() || matches!(left, Kind::Decimal(..)))
+        && (right.is_integer() || matches!(right, Kind::Decimal(..)))
+    {
+        let _ = ComparisonKey::bind(left, right)
+            .ok_or_else(|| Error::unsupported("unsupported join comparison"))?;
+        KeyDomain::Decimal
+    } else if (matches!(left, Kind::Float32 | Kind::Float)
+        || left.is_integer()
+        || matches!(left, Kind::Decimal(..)))
+        && (matches!(right, Kind::Float32 | Kind::Float)
+            || right.is_integer()
+            || matches!(right, Kind::Decimal(..)))
+        && (matches!(left, Kind::Float32 | Kind::Float)
+            || matches!(right, Kind::Float32 | Kind::Float))
+    {
+        KeyDomain::Float
+    } else if matches!((left, right), (Kind::Bool, Kind::Bool)) {
+        KeyDomain::Bool
+    } else if left.is_text() && right.is_text() {
+        KeyDomain::Text
+    } else if matches!((left, right), (Kind::Date, Kind::Date)) {
+        KeyDomain::Date
+    } else if matches!((left, right), (Kind::DateTime(_), Kind::DateTime(_))) {
+        KeyDomain::DateTime
+    } else if matches!((left, right), (Kind::Timestamp(_), Kind::Timestamp(_))) {
+        KeyDomain::Timestamp
+    } else if matches!((left, right), (Kind::Time(_), Kind::Time(_))) {
+        KeyDomain::Time
+    } else if left.is_binary() && right.is_binary() {
+        KeyDomain::Bytes
+    } else {
+        return Err(Error::unsupported("unsupported join key types"));
+    };
+    Ok(domain)
+}
+
 struct KeyPart {
     build: SlotId,
     probe: SlotId,
@@ -91,47 +140,7 @@ impl KeyLayout {
         }
         let mut keys = Vec::with_capacity(parts.len());
         for (build, left, probe, right) in parts {
-            let domain = if left.is_integer() && right.is_integer() {
-                match ComparisonKey::bind(left, right)
-                    .ok_or_else(|| Error::unsupported("unsupported join comparison"))?
-                {
-                    ComparisonKey::Signed => KeyDomain::Signed,
-                    ComparisonKey::Unsigned => KeyDomain::Unsigned,
-                    ComparisonKey::ExactNumeric => KeyDomain::MixedInt,
-                }
-            } else if (left.is_integer() || matches!(left, Kind::Decimal(..)))
-                && (right.is_integer() || matches!(right, Kind::Decimal(..)))
-            {
-                let _ = ComparisonKey::bind(left, right)
-                    .ok_or_else(|| Error::unsupported("unsupported join comparison"))?;
-                KeyDomain::Decimal
-            } else if (matches!(left, Kind::Float32 | Kind::Float)
-                || left.is_integer()
-                || matches!(left, Kind::Decimal(..)))
-                && (matches!(right, Kind::Float32 | Kind::Float)
-                    || right.is_integer()
-                    || matches!(right, Kind::Decimal(..)))
-                && (matches!(left, Kind::Float32 | Kind::Float)
-                    || matches!(right, Kind::Float32 | Kind::Float))
-            {
-                KeyDomain::Float
-            } else if matches!((left, right), (Kind::Bool, Kind::Bool)) {
-                KeyDomain::Bool
-            } else if left.is_text() && right.is_text() {
-                KeyDomain::Text
-            } else if matches!((left, right), (Kind::Date, Kind::Date)) {
-                KeyDomain::Date
-            } else if matches!((left, right), (Kind::DateTime(_), Kind::DateTime(_))) {
-                KeyDomain::DateTime
-            } else if matches!((left, right), (Kind::Timestamp(_), Kind::Timestamp(_))) {
-                KeyDomain::Timestamp
-            } else if matches!((left, right), (Kind::Time(_), Kind::Time(_))) {
-                KeyDomain::Time
-            } else if left.is_binary() && right.is_binary() {
-                KeyDomain::Bytes
-            } else {
-                return Err(Error::unsupported("unsupported join key types"));
-            };
+            let domain = key_domain(left, right)?;
             keys.push(KeyPart {
                 build: *build,
                 probe: *probe,
@@ -712,8 +721,7 @@ impl<'a> CompactHashTable<'a> {
         {
             #[cfg(test)]
             let hook = crate::c08_multilane_audit_tests::JOIN_FAULT.get();
-            // A completed scan may already have released the producer permit.
-            // Pause restores the caller's original ownership in either case.
+            // Pause returns the outer permit before the build producer acquires one.
             struct Range<'r> {
                 heads: &'r mut [u32],
                 stop: std::sync::Arc<AtomicBool>,

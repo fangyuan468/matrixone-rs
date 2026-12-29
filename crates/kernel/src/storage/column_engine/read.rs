@@ -2599,7 +2599,10 @@ pub(crate) fn parallel_count_cold(
     count_columns: &[Option<usize>],
 ) -> Result<Option<Vec<i64>>> {
     let budget = crate::batch::lease::Budget::new(crate::types::MAX_SCAN);
+    // The fixture supplies an explicit number of tasks even when the
+    // process-wide CPU cap is one. CPU admission remains process-wide.
     parallel_count_cold_with_budget(
+        &crate::cpu_pool::CpuPool::new(workers),
         view,
         tenant,
         table,
@@ -2614,6 +2617,7 @@ pub(crate) fn parallel_count_cold(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parallel_count_cold_with_budget(
+    pool: &crate::cpu_pool::CpuPool,
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
@@ -2626,6 +2630,7 @@ pub(crate) fn parallel_count_cold_with_budget(
 ) -> Result<Option<Vec<i64>>> {
     retry_with_fewer_workers(workers, |workers, retry| {
         parallel_count_cold_attempt(
+            pool,
             view,
             tenant,
             table,
@@ -2642,6 +2647,7 @@ pub(crate) fn parallel_count_cold_with_budget(
 
 #[allow(clippy::too_many_arguments)]
 fn parallel_count_cold_attempt(
+    pool: &crate::cpu_pool::CpuPool,
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
@@ -2660,6 +2666,11 @@ fn parallel_count_cold_attempt(
     if catalog.block_count < 8 {
         return Ok(None);
     }
+    // Direct COUNT suspends its producer. Reserve all workers once across
+    // the ordered waves or let the ordinary scan use the full query budget.
+    let Some(team) = pool.try_workers(workers)? else {
+        return Ok(None);
+    };
     let mut pages = catalog.block_pages();
     let mut total = vec![0i64; count_columns.len()];
     let mut projection = vec![false; schema.fields.len()];
@@ -2736,13 +2747,13 @@ fn parallel_count_cold_attempt(
         );
         #[cfg(test)]
         let worker_stats = OrderedMutex::new(LockLevel::ScanResults, Vec::new());
-        std::thread::scope(|scope| {
-            let spawned_workers = workers.min(blocks.len());
+        team.scope(|scope| {
+            let wave_tasks = workers.min(blocks.len());
             #[cfg(test)]
-            PARALLEL_COUNT_SPAWNED_THREADS.with(|slot| {
-                slot.set(slot.get().max(spawned_workers));
+            PARALLEL_COUNT_WAVE_TASKS.with(|slot| {
+                slot.set(slot.get().max(wave_tasks));
             });
-            for _ in 0..spawned_workers {
+            for _ in 0..wave_tasks {
                 let blocks = &blocks;
                 let parallel_budget = parallel_budget.clone();
                 let next = &next;
@@ -2761,7 +2772,7 @@ fn parallel_count_cold_attempt(
                 let active_workers = &active_workers;
                 #[cfg(test)]
                 let max_active_workers = &max_active_workers;
-                scope.spawn(move || {
+                scope.spawn(move |_| {
                     loop {
                         if stop.load(Ordering::Acquire) {
                             break;
@@ -3637,7 +3648,7 @@ thread_local! {
     static PARALLEL_AGGREGATE_TOTAL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static PARALLEL_COUNT_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static PARALLEL_COUNT_SPAWNED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_WAVE_TASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_TEST_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static PARALLEL_COUNT_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

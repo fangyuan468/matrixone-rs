@@ -9,13 +9,16 @@ fn exec(session: &mut crate::engine::Session, sql: &str) -> crate::types::Reply 
 }
 
 fn assert_prepared_parity(session: &mut crate::engine::Session, sql: &str) {
+    super::lower::TEST_LOWERED.set(0);
     crate::exec_guard::clear_physical_select_count();
     let described = session
         .execute(sql, &[], true)
         .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
     assert!(described.rows.is_empty(), "{sql}");
     assert_eq!(crate::exec_guard::physical_select_count(), 0, "{sql}");
+    assert_eq!(super::lower::TEST_LOWERED.get(), 0, "{sql}");
     let actual = exec(session, sql);
+    assert!(super::lower::TEST_LOWERED.get() > 0, "{sql}");
     assert_eq!(
         serde_json::to_value(actual.columns).unwrap(),
         serde_json::to_value(described.columns).unwrap(),

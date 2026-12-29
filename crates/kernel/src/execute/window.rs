@@ -7,7 +7,11 @@ use crate::{
 use sqlparser::ast::*;
 use std::ops::ControlFlow;
 
-#[derive(Clone)]
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_WINDOW_SCALAR: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
 pub(super) enum EvalSlot {
     Column(usize),
     Expr(Box<Expr>),
@@ -42,6 +46,8 @@ impl EvalSlot {
         match self {
             Self::Column(index) => Ok(&row[*index]),
             Self::Expr(expr) => {
+                #[cfg(test)]
+                TEST_WINDOW_SCALAR.set(TEST_WINDOW_SCALAR.get() + 1);
                 *scratch = crate::expr::eval(expr, Some(source), row, context.for_bound_slots())?;
                 Ok(scratch)
             }
@@ -57,6 +63,8 @@ impl EvalSlot {
         match self {
             Self::Column(index) => Ok(row[*index].clone()),
             Self::Expr(expr) => {
+                #[cfg(test)]
+                TEST_WINDOW_SCALAR.set(TEST_WINDOW_SCALAR.get() + 1);
                 crate::expr::eval(expr, Some(source), row, context.for_bound_slots())
             }
         }
@@ -68,7 +76,6 @@ pub(super) struct WindowOrder {
     pub(super) direction: SortDirection,
 }
 
-#[derive(Clone)]
 pub(super) enum WindowKind {
     RowNumber,
     CountStar,
@@ -141,57 +148,16 @@ pub(in crate::execute) fn window_slot_name(idx: usize) -> String {
     format!("{WINDOW_SLOT_PREFIX}{idx}")
 }
 
-pub(crate) fn needed(query: &Query) -> bool {
-    struct Find(usize);
-    impl Visitor for Find {
-        type Break = ();
-        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
-            self.0 += 1;
-            ControlFlow::Continue(())
-        }
-        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
-            self.0 -= 1;
-            ControlFlow::Continue(())
-        }
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if self.0 == 1 && matches!(expr, Expr::Function(function) if function.over.is_some()) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    query.visit(&mut Find(0)).is_break()
-}
-
-fn schema(fields: Vec<Field>) -> Schema {
-    Schema {
-        fields,
-        id: None,
-        database_id: None,
-        primary_id: None,
-        primary: vec![],
-        indexes: vec![],
-        foreign_keys: vec![],
-        sequence: None,
-        created_time: None,
-        comment: String::new(),
-        view: false,
-    }
-}
-
 struct Binder<'a, 'c> {
     source: &'a Schema,
     context: EvalContext<'c>,
     fields: Vec<Field>,
     windows: Vec<Window>,
     depth: usize,
-    changed: bool,
 }
 
 impl Binder<'_, '_> {
     fn bind(&mut self, expr: &mut Expr) -> Result<()> {
-        self.changed = false;
         if let ControlFlow::Break(error) = expr.visit(self) {
             return Err(error);
         }
@@ -325,7 +291,7 @@ impl Binder<'_, '_> {
                 };
                 (kind, out_kind, true)
             }
-            _ => unreachable!(),
+            _ => return Err(Error::unsupported("unsupported window function")),
         };
         for expression in &spec.partition_by {
             let kind = crate::bind::validate_expr_in(expression, Some(self.source), self.context)?;
@@ -403,7 +369,6 @@ impl VisitorMut for Binder<'_, '_> {
                 self.fields.push(field);
                 self.windows.push(window);
                 *expr = Expr::Identifier(crate::bind::columns::bound_ident(name));
-                self.changed = true;
                 ControlFlow::Continue(())
             }
             Err(error) => ControlFlow::Break(error),
@@ -411,67 +376,22 @@ impl VisitorMut for Binder<'_, '_> {
     }
 }
 
-pub(crate) fn plan(
-    query: &Query,
-    source: Option<&Schema>,
+/// The SELECT binder already expanded wildcards and appended ORDER BY keys.
+/// Rewrite just this scope's expressions, preserving their original headings.
+pub(super) fn plan(
+    projections: &mut [Expr],
+    source: Schema,
     context: EvalContext<'_>,
-) -> Result<(Query, Schema, WindowPlan)> {
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return Err(Error::unsupported("only SELECT is implemented"));
-    };
-    if let Some(selection) = &select.selection {
-        if contains_in_current_query(selection) {
-            return Err(Error::unsupported("ROW_NUMBER in WHERE is not implemented"));
-        }
-        crate::bind::validate_predicate_in(selection, source, context)?;
-    }
-    let source = source.cloned().unwrap_or_else(|| schema(Vec::new()));
-    let mut rewritten = query.clone();
-    let SetExpr::Select(select) = rewritten.body.as_mut() else {
-        unreachable!()
-    };
-    select.selection = None;
+) -> Result<(WindowPlan, Vec<Field>)> {
     let mut binder = Binder {
         source: &source,
         context: context.for_bound_slots(),
         fields: Vec::new(),
         windows: Vec::new(),
         depth: 0,
-        changed: false,
     };
-    let mut projection = Vec::new();
-    for item in std::mem::take(&mut select.projection) {
-        match item {
-            SelectItem::Wildcard(options) if options == WildcardAdditionalOptions::default() => {
-                projection.extend(source.fields.iter().map(|field| SelectItem::ExprWithAlias {
-                    expr: Expr::Identifier(crate::bind::columns::bound_ident(&field.name)),
-                    alias: Ident::new(&field.name),
-                }));
-            }
-            SelectItem::UnnamedExpr(mut expr) => {
-                let heading = crate::labels::expression(crate::bind::unparenthesized(&expr));
-                binder.bind(&mut expr)?;
-                if binder.changed {
-                    projection.push(SelectItem::ExprWithAlias {
-                        expr,
-                        alias: Ident::with_quote('`', heading),
-                    });
-                } else {
-                    projection.push(SelectItem::UnnamedExpr(expr));
-                }
-            }
-            SelectItem::ExprWithAlias { mut expr, alias } => {
-                binder.bind(&mut expr)?;
-                projection.push(SelectItem::ExprWithAlias { expr, alias });
-            }
-            other => projection.push(other),
-        }
-    }
-    select.projection = projection;
-    if let Some(order) = &mut rewritten.order_by {
-        for item in &mut order.exprs {
-            binder.bind(&mut item.expr)?;
-        }
+    for expr in projections {
+        binder.bind(expr)?;
     }
     if binder.windows.is_empty() {
         return Err(Error::unsupported(
@@ -479,11 +399,7 @@ pub(crate) fn plan(
         ));
     }
     let Binder {
-        fields: window_fields,
-        windows,
-        ..
+        fields, windows, ..
     } = binder;
-    let mut fields = source.fields.clone();
-    fields.extend(window_fields);
-    Ok((rewritten, schema(fields), WindowPlan { source, windows }))
+    Ok((WindowPlan { source, windows }, fields))
 }

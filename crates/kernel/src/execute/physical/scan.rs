@@ -14,14 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{SyncSender, TryRecvError, sync_channel};
 
-pub(in crate::execute) enum ScanLookup {
-    PrimaryPrefix(Vec<Cell>),
-    SecondaryIndex {
-        index: Box<crate::types::Index>,
-        values: Vec<Cell>,
-        sorted_int_pk: bool,
-    },
-}
+use crate::execute::plan::ScanLookup;
 
 pub(in crate::execute) struct ScanOp {
     pub(in crate::execute) scan_id: usize,
@@ -58,6 +51,7 @@ impl MorselScanCtx<'_> {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static TEST_SCAN_COLUMNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_SCAN_OUTPUT: RefCell<(bool,Vec<usize>)> = const { RefCell::new((false,Vec::new())) };
 }
 
@@ -316,6 +310,7 @@ impl ScanOp {
     ) -> Result<()> {
         #[cfg(test)]
         TEST_SCAN_OUTPUT.with(|trace| {
+            TEST_SCAN_COLUMNS.set(TEST_SCAN_COLUMNS.get() + self.output_sources.len());
             trace.replace((
                 self.predicate.is_some(),
                 self.output_sources.iter().map(|s| s.1).collect(),

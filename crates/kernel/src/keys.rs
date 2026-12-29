@@ -14,6 +14,42 @@ pub(crate) fn tenant_key(tenant: u64, name: &str) -> String {
     format!("{}{name}", prefix(tenant))
 }
 
+/// Comparison of two non-NULL operands in a bound domain. Coercion and
+/// three-valued logic are handled by the caller before testing the order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComparisonOp {
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+}
+
+impl ComparisonOp {
+    pub(crate) fn reversed(self) -> Self {
+        match self {
+            Self::Eq | Self::NotEq => self,
+            Self::Lt => Self::Gt,
+            Self::LtEq => Self::GtEq,
+            Self::Gt => Self::Lt,
+            Self::GtEq => Self::LtEq,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn test(self, order: std::cmp::Ordering) -> bool {
+        match self {
+            Self::Eq => order.is_eq(),
+            Self::NotEq => order.is_ne(),
+            Self::Lt => order.is_lt(),
+            Self::LtEq => order.is_le(),
+            Self::Gt => order.is_gt(),
+            Self::GtEq => order.is_ge(),
+        }
+    }
+}
+
 // A typed equality key avoids string conversion collisions and groups both zeros.
 // Input expression kinds are fixed by binding; mixed numeric coercion is not added here.
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]

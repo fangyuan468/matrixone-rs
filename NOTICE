@@ -24,7 +24,8 @@ pkg/sql/plan/function/func_unary.go::QuoteString and func_binary.go::Insert at
 the MatrixOne reference commit above. Copyright 2022 Matrix Origin,
 Apache-2.0; attribution is retained beside the adapted functions.
 
-The same file adapts ASCII, ORD, CHAR and UNHEX semantics from
+The same file and crates/kernel/src/string_functions/unary.rs adapt ASCII,
+ORD, CHAR and UNHEX semantics from
 func_unary.go::StringSingle/IntSingle/UintSingle/OrdString/unhexToBytes and
 func_builtin.go::builtInChar at that reference commit. Copyright 2021 - 2022
 Matrix Origin, Apache-2.0; Rust stdlib handles byte comparison and decoding.
@@ -34,8 +35,9 @@ MakeSet/ExportSet and their type checks from func_binary.go at that reference
 commit, Copyright 2021 - 2022 Matrix Origin, Apache-2.0. FIELD uses the existing
 unicode-case-mapping dependency's Unicode 15 simple folding.
 
-MD5, SHA/SHA1 and SHA2 in the same file follow func_unary.go::Md5/SHA1Func
-and func_binary.go::SHA2Func/isSha2Family at the reference commit above,
+MD5, SHA/SHA1 and SHA2 in the string functions module follow
+func_unary.go::Md5/SHA1Func and func_binary.go::SHA2Func/isSha2Family
+at the reference commit above,
 Copyright 2021 - 2022 Matrix Origin, Apache-2.0. Digest implementations come
 from RustCrypto; these SQL functions do not change authentication handling.
 
@@ -62,9 +64,10 @@ pkcs7Padding/pkcs7Unpadding/AESEncrypt/AESDecrypt at that reference commit,
 Copyright 2021 - 2022 Matrix Origin, Apache-2.0. RustCrypto implements AES
 ECB/CBC; session mode selection does not change authentication or credentials.
 
-CRC32 in crates/kernel/src/string_functions.rs follows func_unary.go::newCrc32ExecContext/builtInCrc32
-at that reference commit, using crc32fast for the IEEE checksum. The bounded
-ByteJSON encoder in crates/kernel/src/json.rs follows pkg/container/bytejson;
+CRC32 in crates/kernel/src/string_functions/unary.rs follows
+func_unary.go::newCrc32ExecContext/builtInCrc32 at that reference commit,
+using crc32fast for the IEEE checksum. The bounded ByteJSON encoder in
+crates/kernel/src/json.rs follows pkg/container/bytejson.
 Copyright 2021 - 2022 Matrix Origin, Apache-2.0. It does not change persisted JSON.
 
 crates/kernel/src/string_codecs.rs adapts tuple encoding from MatrixOne

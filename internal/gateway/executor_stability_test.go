@@ -199,7 +199,7 @@ func TestNamedSnapshotAcrossMySQLEntries(t *testing.T) {
 
 // The transport can deliver differently typed values. Compare decoded values
 // while requiring the complete wire field metadata to agree byte for byte.
-func checkStabilityEntries(t *testing.T, c *client.Conn, query, arg string, expected [][]any, code uint16) {
+func checkStabilityEntries(t *testing.T, c *client.Conn, query string, arg any, expected [][]any, code uint16) {
 	t.Helper()
 	joinExec(t, c, "PREPARE stability FROM '"+strings.ReplaceAll(query, "'", "''")+"'")
 	defer joinExec(t, c, "DEALLOCATE PREPARE stability")
@@ -212,7 +212,10 @@ func checkStabilityEntries(t *testing.T, c *client.Conn, query, arg string, expe
 	if err != nil {
 		t.Fatal(err)
 	}
-	literal := "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+	literal := fmt.Sprint(arg)
+	if text, ok := arg.(string); ok {
+		literal = "'" + strings.ReplaceAll(text, "'", "''") + "'"
+	}
 	joinExec(t, c, "SET @stability_arg="+literal)
 	for _, mode := range []string{"text", "SQL execute", "binary execute"} {
 		var r *mysql.Result
@@ -545,4 +548,88 @@ func TestScanProjectionAcrossMySQLEntries(t *testing.T) {
 	}, 0)
 	checkStabilityEntries(t, c, "SELECT tag,id,tag AS again FROM projected WHERE s IS NULL AND id>=? ORDER BY id", "1", [][]any{{"B", "2", "B"}}, 0)
 	checkStabilityEntries(t, c, "/* prepared */ SELECT id,MD5(s) AS d FROM projected WHERE tag IS NULL AND id>=?", "4", nil, 0)
+}
+
+func TestBoundExecutionAcrossMySQLEntries(t *testing.T) {
+	addr := longDataServer(t)
+	c := joinClient(t, addr, "fixture", "fixture-only", "default")
+	other := joinClient(t, addr, "fixture", "fixture-only", "default")
+	joinExec(t, c, "CREATE TABLE inputs(id INT PRIMARY KEY, unused INT, s VARCHAR(20), b BLOB, n DECIMAL(12,2), lim INT, step_n INT)")
+	joinExec(t, c, "INSERT INTO inputs VALUES(1,9,'Aa',X'ffe282',1.20,2,1),(2,8,'b',X'616263',2.10,1,1),(3,7,NULL,NULL,NULL,1,0)")
+	const branch = "SELECT s,id,unused FROM inputs"
+	const derived = "(" + branch + " UNION ALL " + branch + ") d"
+	checkStabilityEntries(t, c, "SELECT d.s,d.id,d.s AS again FROM "+derived+" WHERE d.id>=? ORDER BY d.id", "2",
+		[][]any{{"b", "2", "b"}, {"b", "2", "b"}, {nil, "3", nil}, {nil, "3", nil}}, 0)
+	checkStabilityEntries(t, c, "SELECT d.id FROM "+derived+" WHERE (d.id = 1 OR d.s IS NULL) AND d.id BETWEEN ? AND 3 ORDER BY d.id", int64(2),
+		[][]any{{"3"}, {"3"}}, 0)
+	// A 32-node scan can hold 16 comparisons and 15 conjunctions. At 17
+	// comparisons the bound parameter crosses the limit at execution. At 18
+	// the constants alone cross it during preparation.
+	for _, count := range []int{16, 17, 18} {
+		query := "SELECT id FROM inputs WHERE " + strings.Repeat("unused < 10 AND ", count-1) + "id > ? ORDER BY id"
+		checkStabilityEntries(t, c, query, int64(1), [][]any{{"2"}, {"3"}}, 0)
+	}
+	checkStabilityEntries(t, c, "SELECT COUNT(d.s) AS n FROM "+derived+" WHERE d.id>?", "1", [][]any{{"2"}}, 0)
+	checkStabilityEntries(t, c, "SELECT d.s FROM ("+branch+" UNION "+branch+") d WHERE d.id>=? ORDER BY d.id", "2", [][]any{{"b"}, {nil}}, 0)
+	checkStabilityEntries(t, c, "SELECT i.id,d.s,d.s AS again FROM inputs i LEFT JOIN "+derived+" ON i.id=d.id AND d.id<>1 WHERE i.id<=? ORDER BY i.id", "2",
+		[][]any{{"1", nil, nil}, {"2", "b", "b"}, {"2", "b", "b"}}, 0)
+	checkStabilityEntries(t, c, "SELECT id,ROW_NUMBER() OVER (PARTITION BY LENGTH(s) ORDER BY ORD(s)) AS rn,FIRST_VALUE(s) OVER(ORDER BY id) AS first_s FROM inputs WHERE id>=? ORDER BY id", "1",
+		[][]any{{"1", "1", "Aa"}, {"2", "1", "Aa"}, {"3", "1", "Aa"}}, 0)
+	checkStabilityEntries(t, c, "SELECT i.id,g.result FROM inputs i CROSS APPLY generate_series(1,i.lim) g WHERE i.id<=? ORDER BY i.id,g.result", "2",
+		[][]any{{"1", "1"}, {"1", "2"}, {"2", "1"}}, 0)
+	checkStabilityEntries(t, c, "SELECT i.id,g.result FROM inputs i CROSS APPLY generate_series(1,i.lim,i.step_n) g WHERE i.id>=?", "3", nil, 20101)
+	checkStabilityEntries(t, c, "SELECT id,HEX(b) AS h,CRC32(b) AS c,CHAR_LENGTH(b) AS l,ORD(b) AS o,MD5(b) AS m,RTRIM(n) AS r,REVERSE(n) AS v FROM inputs WHERE id>=? ORDER BY id", "1",
+		[][]any{{"1", "FFE282", "774348445", "3", "255", "c28ebb9c116c26b66fc87e61f9a0a2cd", "1.20", "02.1"},
+			{"2", "616263", "891568578", "3", "97", "900150983cd24fb0d6963f7d28e17f72", "2.10", "01.2"},
+			{"3", nil, nil, nil, nil, nil, nil, nil}}, 0)
+	joinExec(t, c, "CREATE VIEW named_inputs AS SELECT s,id,unused FROM inputs")
+	checkStabilityEntries(t, c, "SELECT d.id,(SELECT MAX(i.unused) FROM inputs i WHERE i.id=d.id) AS k FROM named_inputs d WHERE d.id>=? ORDER BY d.id", "2",
+		[][]any{{"2", "8"}, {"3", "7"}}, 0)
+
+	joinExec(t, c, "CREATE TABLE outputs(id INT PRIMARY KEY,h VARCHAR(40),c INT UNSIGNED)")
+	joinExec(t, c, "INSERT INTO outputs VALUES(2,'blocked',0)")
+	const read = "SELECT id,h,c FROM outputs WHERE id>=? ORDER BY id"
+	initial := [][]any{{"2", "blocked", "0"}}
+	for _, mode := range []writeExistsMode{existsOrdinary, existsSQL, existsBinary} {
+		t.Run(string(mode), func(t *testing.T) {
+			upper := 2
+			write, err := prepareExistsWrite(t, c, mode, "INSERT INTO outputs SELECT id, HEX(s), CRC32(b) FROM (SELECT * FROM inputs) d WHERE id<=?", &upper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := write()
+			if r != nil {
+				r.Close()
+			}
+			requireExistsWriteError(t, err, 1062, "HY000")
+			checkStabilityEntries(t, c, read, "1", initial, 0)
+		})
+		t.Run(string(mode)+"-rollback", func(t *testing.T) {
+			id := 2
+			write, err := prepareExistsWrite(t, c, mode, "UPDATE outputs SET h=HEX(h), c=CRC32(h) WHERE id=?", &id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joinExec(t, c, "BEGIN")
+			requireExistsWrite(t, write, 1)
+			checkStabilityEntries(t, c, read, "1", [][]any{{"2", "626C6F636B6564", "3663063936"}}, 0)
+			checkStabilityEntries(t, other, read, "1", initial, 0)
+			joinExec(t, c, "ROLLBACK")
+			checkStabilityEntries(t, c, read, "1", initial, 0)
+		})
+	}
+}
+
+func TestBoundComparisonAndBinaryTrimAcrossMySQLEntries(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	joinExec(t, c, "CREATE TABLE cmp(id INT PRIMARY KEY, n INT, b BLOB)")
+	joinExec(t, c, "INSERT INTO cmp VALUES(1,1,X'20ffe28220'),(2,3,X'2061626320'),(3,NULL,NULL)")
+	checkStabilityEntries(t, c, "SELECT o.id, o.n=ANY(SELECT n FROM cmp) AS found, o.n<ALL(SELECT n FROM cmp WHERE id>=2) AS smaller, o.n<>ALL(SELECT n FROM cmp WHERE id>=2) AS absent, EXISTS(SELECT 1 FROM cmp i WHERE o.n<i.n) AS larger_exists FROM cmp o WHERE o.id>=? ORDER BY o.id", int64(1),
+		[][]any{{"1", "1", nil, nil, "1"}, {"2", "1", "0", "0", "0"}, {"3", nil, nil, nil, "0"}}, 0)
+
+	// A byte sequence need not be valid UTF-8. The gateway can still return
+	// its original bytes even when it cannot encode a typed VARCHAR frame.
+	const raw = "\xff\xe2\x82"
+	checkStabilityEntries(t, c, "SELECT id,LTRIM(b) AS l,RTRIM(b) AS r,TRIM(b) AS t FROM cmp WHERE id>=? ORDER BY id", int64(1),
+		[][]any{{"1", raw + " ", " " + raw, raw}, {"2", "abc ", " abc", "abc"}, {"3", nil, nil, nil}}, 0)
 }

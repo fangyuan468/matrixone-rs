@@ -386,8 +386,8 @@ func TestStringExpansionTextPreparedAndFailures(t *testing.T) {
 		"SET @expansion=RPAD('a',2)",
 		"SET @expansion=SPACE(-2.5)",
 		"SELECT 1 LIMIT REPEAT()",
-		"CREATE VIEW expansion_view AS SELECT RPAD(s,4,'x') FROM expansion_values",
-		"CREATE VIEW expansion_view AS SELECT s+'!' AS s FROM expansion_values",
+		"CREATE VIEW expansion_view AS SELECT RPAD(s,4) FROM expansion_values",
+		"CREATE VIEW expansion_view AS SELECT missing_col+'!' AS s FROM expansion_values",
 	} {
 		if _, err := conn.ExecContext(ctx, query); err == nil {
 			t.Fatalf("accepted unsupported expression: %s", query)
@@ -395,6 +395,38 @@ func TestStringExpansionTextPreparedAndFailures(t *testing.T) {
 	}
 	if err := conn.QueryRowContext(ctx, "SELECT 1").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("server failed after rejected expressions: %d %v", count, err)
+	}
+	// Persistent views use the SELECT binder. Check both original
+	// definitions individually, including the NULL from the second row.
+	for _, tc := range []struct{ query, want string }{
+		{"CREATE VIEW expansion_view AS SELECT RPAD(s,4,'x') FROM expansion_values", "你好xx"},
+		{"CREATE VIEW expansion_view AS SELECT s+'!' AS s FROM expansion_values", "你好!"},
+	} {
+		run(tc.query)
+		rows, err := conn.QueryContext(ctx, "SELECT * FROM expansion_view")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen, nulls := 0, 0
+		for rows.Next() {
+			var result sql.NullString
+			if err := rows.Scan(&result); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case !result.Valid:
+				nulls++
+			case result.String == tc.want:
+				seen++
+			default:
+				t.Fatalf("%s: unexpected result %q", tc.query, result.String)
+			}
+		}
+		if err := rows.Err(); err != nil || seen != 1 || nulls != 1 {
+			t.Fatalf("%s: expected one %q and one NULL, got %d and %d (%v)", tc.query, tc.want, seen, nulls, err)
+		}
+		rows.Close()
+		run("DROP VIEW expansion_view")
 	}
 }
 

@@ -14,7 +14,9 @@
 
 ### 最近已验收范围
 
-- [扫描和执行器资源](compatibility.md#execution-buffers)已在基线 `64b1bbe9` 上通过定向独立验收。覆盖直接列空值条件、投影切片、文本摘要、外排预算与游标读取。工作线程仍按任务创建，多窗口仍需容纳完整输入，桥接仍暂存完整结果。主仓同级 `matrixone-rs-evidence/kernel-debt/` 保留复验与性能对照。E-14.13 继续暂停。
+- [逻辑计划、表达式与线程池](compatibility.md#execution-core)以 `f742f478` 为基线。普通查询直接生成绑定后的逻辑计划。安全的派生表与 UNION ALL 支持列裁剪和扫描条件下推，工作线程可跨算子复用。复杂表达式、关联子查询和窗口仍保留部分语法树，连接探测、聚合和 ORDER BY 主体仍由生产者执行。E-14.13 继续暂停。
+
+- [扫描和执行器资源](compatibility.md#execution-buffers)已在基线 `64b1bbe9` 上通过定向独立验收。覆盖直接列空值条件、投影切片、文本摘要、外排预算与游标读取。该版本按任务创建工作线程。多窗口仍需容纳完整输入，桥接仍暂存完整结果。主仓同级 `matrixone-rs-evidence/kernel-debt/` 保留复验与性能对照。E-14.13 继续暂停。
 
 - [执行器、存储与视图专项](compatibility.md#executor-stability)修复同键多轮外排顺序、预算漏计、并发许可唤醒和单表视图预处理。清理旧开发库读者，保护当前快照和恢复路径。基于 `397fd2eb` 分批定向验证，原例差异逐项保留，未改变 E-14.13 停止状态及正式替代判定。
 
@@ -45,7 +47,7 @@
 
 **A-4 已合入。** A-04 查询执行路径审计通过，已清理旧快照目录和 PITR 策略的兼容读取。B-05 已交合成并发基线，B-06 已完成等待归因和持久 ID 号段验证。
 
-**C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。冷块扫描和 ORDER BY 输入扫描可命中 worker。C-08.2e 已将大表内存 Hash Join 的建表链反转接入共享调度器。插入、探测、过滤器、输出、spill、ORDER BY 主体和关联子查询主体仍由 producer 执行。[同输入对照](adr/0204-multicore-morsel-scheduler.md) 已验证 1/2/4 路，未测到提速，8 路受容器 CPU 数限制待验。
+**C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。冷块扫描和 ORDER BY 的输入扫描可复用工作线程。C-08.2e 已将大表内存 Hash Join 的建表链反转接入共享调度器。插入、探测、过滤器、输出、spill、ORDER BY 主体和关联子查询主体仍由 producer 执行。[C-08.2e 当时的对照](adr/0204-multicore-morsel-scheduler.md)在 1/2/4 路未测到提速，8 路受容器 CPU 数限制待验。后续的计划生成与工作线程复用见 [ADR 0222](adr/0222-bound-query-and-workers.md)。
 
 **C-09.0、C-09.1a、C-09.1b-1、C-09.1b-2 和 C-09.2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，C-09.2 复用同一生命周期接入已用 JSON Prepare 注册的 typed prepared SELECT，覆盖多帧 fetch、Reply 状态恢复、取消、NULL、错误 envelope、格式隔离和无副作用 guard。C-09.1b-2 的最终性能 benchmark 只运行一次，最终报告以源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 为起点，所有性能数字统一来自同一 JSON，后续 Go 窄测没有覆盖该 JSON。7 个场景逐字段 hash 一致。p95/p99 只有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。告警实际出现在 benchmark stdout 第 5 行，数据不能外推到后台列维护持续运行环境。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 保持不变。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。C-09.3c 接入 plain 和 prepared 的 1–4096 维 VECF32/VECF64。每批单列 payload 上限 4 MiB，定长和变长列均适用。动态维度、vector_normalized、vector_metric、BLOB、CHAR、FLOAT(M,D)、DOUBLE(M,D)、其他未列出的 Cell 类型及 ERROR typed frame 仍未接入。C-09.2 与 C-09.3 没有性能收益结论。
 
@@ -124,7 +126,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 
 | 顺序 | 实施方向 | 验收证据 |
 |---|---|---|
-| 08 多核执行基础（已完成） | 统一 worker 上限，沿现有列批路径调度数据块，检查 Budget、spill、ObjectCache 和取消清理 | 已验证冷块扫描与 ORDER BY 输入扫描的 lane 命中、并发取消、资源归还和 cancel-and-drain。算子主体并行化不属于本项完成证据 |
+| 08 多核执行基础（已完成） | 统一 worker 上限，沿现有列批路径调度数据块，检查 Budget、spill、ObjectCache 和取消清理 | 已验证冷块扫描与 ORDER BY 输入扫描的 lane 命中、并发取消、资源归还和 cancel-and-drain。当前由常驻线程池执行并行任务。算子主体并行化不属于本项完成证据 |
 | 09 二进制批量通道（C-09.4b 已完成） | C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 显式 plain SELECT typed 链路、C-09.2 typed prepared SELECT 和同输入性能门禁 | 已验证 plain 与 prepared 的多帧 fetch、大结果完整内容、NULL、Reply 状态、fetch 中取消、连接关闭、错误 code/SQLSTATE、无副作用 guard、失败 pending 清理、格式隔离和 session 重用。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 没有变化。VECF32/VECF64 覆盖 0 行、全 NULL、参数化、高维及跨批精度一致性。动态维度、vector_normalized、vector_metric、BLOB、CHAR、FLOAT(M,D)、DOUBLE(M,D)、其他未列 Cell 类型和 ERROR typed frame 仍未接入。编码与解码均检查每批单列 4 MiB 上限。C-09.2 与 C-09.3 没有性能收益结论 |
 | 10 成本优化（ORDER BY 并行计划评估完成） | 盘点已有统计、裁剪、推下、Join 选择和运行时过滤。先修基数估算误差最大的路径，再评估索引和 Top-N 成本 | 同一数据比较估计与实际行数、访问量、内存和耗时。禁止按基准表名、列名或题号特判 |
 

@@ -2,16 +2,14 @@
 use super::{
     SharedCompile, TableMask,
     expr::split_conjuncts,
-    logical::{PARAMETER_ALIAS, ROW_KEY_NAME, UPDATE_ROW_KEY_NAME},
+    logical::{BoundDerived, BoundQuery, LogicalPlan, SpoolRef},
+    slots::{PARAMETER_ALIAS, ROW_KEY_NAME, UPDATE_ROW_KEY_NAME},
 };
 use crate::{
     context::EvalContext,
     execute::{
         expression::BoundExpr,
-        physical::{
-            DerivedOp, JoinOutputSlot, JoinType, PhysicalOp, PhysicalPlan, RuntimeTarget,
-            SpoolNode, TableFunctionOp,
-        },
+        plan::{JoinOutputSlot, JoinType, RuntimeTarget},
     },
     storage::View,
     types::{Error, Kind, Result, Schema},
@@ -36,7 +34,7 @@ pub(super) struct CorrelatedEdge {
 
 pub(super) struct CorrelatedJoinSpec {
     pub(super) join_type: JoinType,
-    pub(super) build_op: PhysicalOp,
+    pub(super) build_op: LogicalPlan,
     pub(super) inner_globals: Vec<usize>,
     pub(super) inner_info: Vec<(usize, usize, Kind)>,
     pub(super) corr_edges: Vec<CorrelatedEdge>,
@@ -155,7 +153,7 @@ pub(super) struct ParsedSource {
     pub(super) column_labels: Option<Vec<String>>,
     pub(super) base_table: Option<String>,
     pub(super) is_virtual_system: bool,
-    pub(super) derived_op: Option<PhysicalOp>,
+    pub(super) derived_op: Option<LogicalPlan>,
     pub(super) est_rows: u64,
     pub(super) join_type: JoinType,
     pub(super) include_row_key: bool,
@@ -214,7 +212,7 @@ pub(super) struct ParsedSelect<'a> {
     pub(super) merged_using_exprs: std::collections::HashMap<String, Expr>,
     pub(super) full_coalesce_cols: std::collections::HashMap<(usize, usize), (String, Expr)>,
     pub(super) inputs: Vec<ParsedSource>,
-    pub(super) apply: Option<(sqlparser::ast::TableWithJoins, Schema, String)>,
+    pub(super) apply: Option<(crate::series::BoundSource, Schema)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,7 +239,7 @@ fn compile_source_factor(
             column_labels: None,
             base_table: None,
             is_virtual_system: false,
-            derived_op: Some(PhysicalOp::CandidateInput),
+            derived_op: Some(LogicalPlan::CandidateInput),
             est_rows: 1,
             join_type,
             include_row_key: false,
@@ -304,9 +302,9 @@ fn compile_source_factor(
                 };
                 let plan = *bound
                     .plan
-                    .downcast::<PhysicalPlan>()
-                    .map_err(|_| Error::unsupported("invalid bound view physical plan"))?;
-                derived_op = Some(PhysicalOp::Derived(Box::new(DerivedOp {
+                    .downcast::<BoundQuery>()
+                    .map_err(|_| Error::unsupported("invalid bound view plan"))?;
+                derived_op = Some(LogicalPlan::Derived(Box::new(BoundDerived {
                     #[cfg(test)]
                     trace: None,
                     plan,
@@ -431,8 +429,12 @@ fn compile_source_factor(
                         .find(|(query, ..)| shared.query_meta.same_plan(query, subquery))
                 })
                 .flatten();
-            let (op, mut schema, est_rows) = if let Some((_, spool, schema, rows)) = cached {
-                (PhysicalOp::Spool(spool.clone()), schema.clone(), *rows)
+            let (op, mut schema, est_rows) = if let Some((_, spool, _, rows)) = cached {
+                (
+                    LogicalPlan::Spool(spool.clone()),
+                    spool.schema.clone(),
+                    *rows,
+                )
             } else {
                 let previous = std::mem::replace(&mut shared.in_derived, true);
                 let compiled = shared.compile_query(subquery, view, inner_context, cancel, None);
@@ -441,14 +443,15 @@ fn compile_source_factor(
                     return Ok(None);
                 };
                 let op = if share {
-                    let spool = Arc::new(SpoolNode::new(plan, schema.clone()));
-                    shared.spools.push((
-                        subquery.as_ref().clone(),
-                        spool.clone(),
-                        schema.clone(),
-                        rows,
-                    ));
-                    PhysicalOp::Spool(spool)
+                    let spool = Arc::new(SpoolRef {
+                        id: shared.spools.len(),
+                        schema: schema.clone(),
+                        safe_candidate: plan.is_safe_candidate(),
+                    });
+                    shared
+                        .spools
+                        .push((subquery.as_ref().clone(), spool.clone(), plan, rows));
+                    LogicalPlan::Spool(spool)
                 } else {
                     let identity_schema = if tracing {
                         let keys = crate::sql::sources(subquery)?.len();
@@ -460,7 +463,7 @@ fn compile_source_factor(
                     } else {
                         None
                     };
-                    PhysicalOp::Derived(Box::new(DerivedOp {
+                    LogicalPlan::Derived(Box::new(BoundDerived {
                         #[cfg(test)]
                         trace: Some((subquery.to_string(), context.join_reorder_forbidden)),
                         plan,
@@ -506,14 +509,10 @@ fn compile_source_factor(
             json_path: None,
             ..
         } if with_hints.is_empty() && partitions.is_empty() => {
-            let twj = sqlparser::ast::TableWithJoins {
-                relation: factor.clone(),
-                joins: Vec::new(),
-            };
-            let Some(series_src) = crate::series::source(&twj)? else {
+            let Some(series_src) = crate::series::bind_source(factor)? else {
                 return Ok(None);
             };
-            let (_, schema) = series_src.plan(context, true)?;
+            let (_, schema) = series_src.borrowed().plan(context, true)?;
             let est_rows = 64;
             let alias_name = series_src.alias.to_string();
             if used_aliases
@@ -541,10 +540,15 @@ fn compile_source_factor(
                 column_labels: None,
                 base_table: None,
                 is_virtual_system: false,
-                derived_op: Some(PhysicalOp::TableFunction(Box::new(TableFunctionOp {
-                    table: twj,
+                derived_op: Some(LogicalPlan::TableFunction {
+                    source: Box::new(series_src),
+                    label: if shared.explain {
+                        factor.to_string()
+                    } else {
+                        String::new()
+                    },
                     schema,
-                }))),
+                }),
                 est_rows,
                 join_type,
                 include_row_key: false,
@@ -999,45 +1003,20 @@ pub(super) fn parse_select_inputs_with_candidates<'a>(
         else {
             return Ok(None);
         };
-        let mut table = sqlparser::ast::TableWithJoins {
-            relation: right.clone(),
-            joins: Vec::new(),
+        let Some(mut source) = crate::series::bind_source(right)? else {
+            return Ok(None);
         };
-        let original = crate::series::source(&table)?.expect("validated APPLY source");
-        let alias = original.alias.clone();
-        let column = original.column().to_owned();
-        let TableFactor::Table {
-            args: Some(args), ..
-        } = &mut table.relation
-        else {
-            unreachable!("validated APPLY arguments");
-        };
-        let mut exprs = args
-            .args
-            .iter()
-            .map(|arg| {
-                let sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(
-                    expr,
-                )) = arg
-                else {
-                    unreachable!("validated APPLY expression");
-                };
-                expr.clone()
-            })
-            .collect::<Vec<_>>();
+        let alias = source.alias.clone();
+        // Retain UNNEST's original column label when replacing argument names.
         let bind_inputs = [(left.binding_factor.clone(), left.schema.clone())];
-        crate::bind::columns::bind_inner_slots(&bind_inputs, &mut exprs)?;
-        for (arg, expr) in args.args.iter_mut().zip(exprs) {
-            *arg =
-                sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(expr));
-        }
+        crate::bind::columns::bind_inner_slots(&bind_inputs, &mut source.args)?;
         let mut left_schema = left.schema.clone();
         for (index, field) in left_schema.fields.iter_mut().enumerate() {
             field.name = crate::bind::columns::input_slot_name(index);
         }
-        let mut source = crate::series::source(&table)?.expect("bound APPLY source");
-        source.set_column(&column);
-        let (_, schema) = source.plan_at(context, true, Some(&left_schema), &[])?;
+        let (_, schema) = source
+            .borrowed()
+            .plan_at(context, true, Some(&left_schema), &[])?;
         inputs.push(left);
         inputs.push(ParsedSource {
             scope_depth: 0,
@@ -1052,7 +1031,7 @@ pub(super) fn parse_select_inputs_with_candidates<'a>(
             join_type: JoinType::Inner,
             include_row_key: false,
         });
-        apply = Some((table, left_schema, column));
+        apply = Some((source, left_schema));
     }
     for item in select.from.iter().filter(|_| apply.is_none()) {
         let Some(tree) = parse_table_with_joins(
@@ -1165,7 +1144,7 @@ pub(super) fn select_item_name(item: &SelectItem, index: usize) -> String {
 }
 
 pub(super) fn trace_output_runtime_target(
-    op: &PhysicalOp,
+    op: &LogicalPlan,
     out_slot: usize,
     view: &View<'_>,
 ) -> Option<RuntimeTarget> {
@@ -1174,13 +1153,13 @@ pub(super) fn trace_output_runtime_target(
 }
 
 pub(super) fn trace_output_scan(
-    op: &PhysicalOp,
+    op: &LogicalPlan,
     out_slot: usize,
     view: &View<'_>,
 ) -> Option<RuntimeTarget> {
     match op {
-        PhysicalOp::ColumnScan(scan) => {
-            let &(_, col) = scan.output_sources.get(out_slot)?;
+        LogicalPlan::Scan(scan) => {
+            let &col = scan.columns.get(out_slot)?;
             let (_, schema) = view.column_table(&scan.table).ok()??;
             let kind = schema.fields.get(col)?.kind.clone();
             Some(RuntimeTarget {
@@ -1189,23 +1168,25 @@ pub(super) fn trace_output_scan(
                 kind,
             })
         }
-        PhysicalOp::Derived(op) => {
+        LogicalPlan::Derived(op) => {
             if op.view_scope.is_some() {
                 None
             } else {
                 trace_output_scan(&op.plan.root, out_slot, view)
             }
         }
-        PhysicalOp::Filter(f) => trace_output_scan(&f.input, out_slot, view),
-        PhysicalOp::Project(p) => match p.exprs.get(out_slot)? {
-            BoundExpr::Slot { slot, .. } => trace_output_scan(&p.input, slot.0 as usize, view),
+        LogicalPlan::Filter { input, .. } => trace_output_scan(input, out_slot, view),
+        LogicalPlan::Project { input, exprs, .. } => match exprs.get(out_slot)? {
+            BoundExpr::Slot { slot, .. } => trace_output_scan(input, slot.0 as usize, view),
             _ => None,
         },
-        PhysicalOp::HashAggregate(a) => match a.group_by.get(out_slot)? {
-            BoundExpr::Slot { slot, .. } => trace_output_scan(&a.input, slot.0 as usize, view),
+        LogicalPlan::Aggregate {
+            input, group_by, ..
+        } => match group_by.get(out_slot)? {
+            BoundExpr::Slot { slot, .. } => trace_output_scan(input, slot.0 as usize, view),
             _ => None,
         },
-        PhysicalOp::HashJoin(j) => match *j.output_sources.get(out_slot)? {
+        LogicalPlan::Join(j) => match *j.output_sources.get(out_slot)? {
             JoinOutputSlot::Probe(slot) => trace_output_scan(&j.probe, slot, view),
             JoinOutputSlot::Build(col) if j.join_type == JoinType::Inner => {
                 let b_slot = j.build_projected.get(col)?;
@@ -1213,23 +1194,15 @@ pub(super) fn trace_output_scan(
             }
             JoinOutputSlot::Build(_) => None,
         },
-        PhysicalOp::NestedLoopJoin(j) => match *j.output_sources.get(out_slot)? {
-            JoinOutputSlot::Probe(slot) => trace_output_scan(&j.probe, slot, view),
-            JoinOutputSlot::Build(col) if j.join_type == JoinType::Inner => {
-                let b_slot = j.build_projected.get(col)?;
-                trace_output_scan(&j.build, b_slot.0 as usize, view)
-            }
-            JoinOutputSlot::Build(_) => None,
-        },
-        PhysicalOp::OneRow
-        | PhysicalOp::CandidateInput
-        | PhysicalOp::Apply(_)
-        | PhysicalOp::TableFunction(_)
-        | PhysicalOp::Set(_)
-        | PhysicalOp::Limit(_)
-        | PhysicalOp::Spool(_)
-        | PhysicalOp::Window(_)
-        | PhysicalOp::Sort(_) => None,
+        LogicalPlan::OneRow
+        | LogicalPlan::CandidateInput
+        | LogicalPlan::Apply { .. }
+        | LogicalPlan::TableFunction { .. }
+        | LogicalPlan::Set(_)
+        | LogicalPlan::Limit { .. }
+        | LogicalPlan::Spool(_)
+        | LogicalPlan::Window { .. }
+        | LogicalPlan::Sort { .. } => None,
     }
 }
 
@@ -1314,4 +1287,38 @@ pub(super) fn expand_select_wildcards(
         }
     }
     Ok(expanded_items)
+}
+
+/// At this point the table function has already checked its arity and SQL
+/// types. Only direct integer columns and literal values bypass row binding.
+pub(super) fn bind_apply_source(
+    source: crate::series::BoundSource,
+    schema: &Schema,
+    globals: &[usize],
+) -> crate::execute::plan::ApplySource {
+    use crate::execute::plan::{ApplySource, SeriesArgument};
+    if source.is_integer_series(schema) {
+        let args = source
+            .args
+            .iter()
+            .map(|expr| {
+                if let Some(global) = super::expr::slot_index(expr) {
+                    let index = globals.iter().position(|g| *g == global)?;
+                    return Some(SeriesArgument::Column(crate::batch::SlotId(
+                        u16::try_from(index).ok()?,
+                    )));
+                }
+                let literal = super::expr::literal_scalar(expr, Some(&Kind::Int))?;
+                match literal.value() {
+                    crate::types::Cell::Int(n) => Some(SeriesArgument::Constant(Some(*n))),
+                    crate::types::Cell::Null => Some(SeriesArgument::Constant(None)),
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(args) = args {
+            return ApplySource::IntegerSeries(args);
+        }
+    }
+    ApplySource::Function(source)
 }

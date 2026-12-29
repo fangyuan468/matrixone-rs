@@ -2,7 +2,7 @@
 use std::collections::VecDeque;
 use std::sync::{
     Condvar, OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use crate::lock_order::{LockLevel, OrderedMutex};
@@ -35,6 +35,8 @@ struct Admission {
 
 pub(crate) struct CpuPool {
     limit: usize,
+    workers: once_cell::sync::OnceCell<rayon_core::ThreadPool>,
+    idle: AtomicUsize,
     admission: OrderedMutex<Admission>,
     available: Condvar,
     #[cfg(test)]
@@ -49,6 +51,8 @@ impl CpuPool {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             limit,
+            workers: once_cell::sync::OnceCell::new(),
+            idle: AtomicUsize::new(limit),
             admission: OrderedMutex::new(LockLevel::CpuAdmission, Admission::default()),
             available: Condvar::new(),
             #[cfg(test)]
@@ -179,7 +183,56 @@ impl CpuPool {
     }
 
     pub(crate) fn has_idle_worker(&self) -> bool {
-        self.limit >= 2
+        self.limit >= 2 && self.idle.load(Ordering::Relaxed) != 0
+    }
+
+    /// Claim the entire team before scheduling any blocking work. Never wait
+    /// for another query's team while holding CPU, snapshot or channel state.
+    pub(crate) fn try_workers(&self, count: usize) -> Result<Option<WorkerLease<'_>>> {
+        if count == 0 || count > self.limit {
+            return Ok(None);
+        }
+        let threads = self.workers.get_or_try_init(|| {
+            rayon_core::ThreadPoolBuilder::new()
+                .num_threads(self.limit)
+                .thread_name(|i| format!("mors-morsel-{i}"))
+                .build()
+                .map_err(storage)
+        })?;
+        if self
+            .idle
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |idle| {
+                idle.checked_sub(count)
+            })
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(WorkerLease {
+            threads,
+            count,
+            idle: &self.idle,
+        }))
+    }
+}
+
+/// A reservation covers the whole scope, including tasks waiting on I/O.
+/// It is independent of CPU permits, which are returned while blocked.
+pub(crate) struct WorkerLease<'pool> {
+    threads: &'pool rayon_core::ThreadPool,
+    count: usize,
+    idle: &'pool AtomicUsize,
+}
+
+impl WorkerLease<'_> {
+    pub(crate) fn scope<'scope, T>(&self, body: impl FnOnce(&rayon_core::Scope<'scope>) -> T) -> T {
+        self.threads.in_place_scope(body)
+    }
+}
+
+impl Drop for WorkerLease<'_> {
+    fn drop(&mut self) {
+        self.idle.fetch_add(self.count, Ordering::Release);
     }
 }
 

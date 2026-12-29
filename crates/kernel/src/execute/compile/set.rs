@@ -1,10 +1,11 @@
 use std::sync::atomic::AtomicBool;
 
-use sqlparser::ast::{Expr, Query, SetExpr, SetOperator, SetQuantifier, Value};
+use sqlparser::ast::{Expr, Query, SetExpr, SetOperator as AstSetOperator, SetQuantifier, Value};
 
 use super::{
     CompiledSelectPlan, SharedCompile,
     expr::{CompileEnv, compile_bound_expr_with_custom},
+    logical::{BoundQuery, LogicalPlan},
 };
 use crate::{
     batch::SlotId,
@@ -12,7 +13,7 @@ use crate::{
     context::EvalContext,
     execute::{
         expression::BoundExpr,
-        physical::{PhysicalOp, PhysicalPlan, SetBranch, SetOp},
+        plan::{Set, SetBranch, SetOperator},
         set::{SetCast, union_kind},
     },
     sort::SortDirection,
@@ -71,6 +72,11 @@ pub(super) fn compile(
             ));
         }
     };
+    let operator = match op {
+        AstSetOperator::Union => SetOperator::Union,
+        AstSetOperator::Except => SetOperator::Except,
+        AstSetOperator::Intersect => SetOperator::Intersect,
+    };
     let branch_context = EvalContext {
         join_reorder_forbidden: context.join_reorder_forbidden
             || query.limit.is_some()
@@ -107,7 +113,7 @@ pub(super) fn compile(
         let left_expr = left_exprs[index].as_ref();
         let right_expr = right_exprs[index].as_ref();
         let target = union_kind(&field.kind, left_expr, &right.kind, right_expr)?;
-        if !all || *op != SetOperator::Union {
+        if !all || operator != SetOperator::Union {
             crate::aggregate::core::group_key(&target)?;
         }
         left_casts[index].target = target.clone();
@@ -120,8 +126,8 @@ pub(super) fn compile(
         }
         field.nullable |= right.nullable;
     }
-    let set = SetOp {
-        operator: *op,
+    let set = Set {
+        operator,
         all,
         left: SetBranch {
             plan: left_plan,
@@ -134,7 +140,7 @@ pub(super) fn compile(
         schema: left_schema.clone(),
     };
     let root = apply_outer_clauses(
-        PhysicalOp::Set(Box::new(set)),
+        LogicalPlan::Set(Box::new(set)),
         query,
         &left_schema,
         context,
@@ -155,7 +161,7 @@ pub(super) fn compile(
         })
         .collect();
     Ok(Some((
-        PhysicalPlan {
+        BoundQuery {
             root,
             output_width: width,
             subqueries: Vec::new(),
@@ -169,12 +175,12 @@ pub(super) fn compile(
 }
 
 fn apply_outer_clauses(
-    root: PhysicalOp,
+    root: LogicalPlan,
     query: &Query,
     schema: &Schema,
     context: EvalContext<'_>,
     all: bool,
-) -> Result<PhysicalOp> {
+) -> Result<LogicalPlan> {
     let row_count = |expr: &Expr, label: &str| {
         let context = EvalContext {
             subqueries: None,
@@ -264,9 +270,9 @@ fn apply_outer_clauses(
             },
         ));
     }
-    let mut plan = super::logical::LogicalPlan::from_physical(root);
+    let mut plan = root;
     if !keys.is_empty() {
-        plan = super::logical::LogicalPlan::Sort {
+        plan = LogicalPlan::Sort {
             input: Box::new(plan),
             keys,
             limit: None,
@@ -275,11 +281,11 @@ fn apply_outer_clauses(
         };
     }
     if limit.is_some() || offset != 0 {
-        plan = super::logical::LogicalPlan::Limit {
+        plan = LogicalPlan::Limit {
             input: Box::new(plan),
             limit,
             offset,
         };
     }
-    Ok(plan.lower())
+    Ok(plan.optimize())
 }

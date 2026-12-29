@@ -100,6 +100,7 @@ fn calendar_kind(kind: &Kind) -> bool {
     matches!(kind, Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_))
 }
 
+#[derive(Clone)]
 pub(super) struct SetCast {
     pub(super) source: Kind,
     pub(super) target: Kind,

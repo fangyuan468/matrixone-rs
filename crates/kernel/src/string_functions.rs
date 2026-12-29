@@ -1,6 +1,8 @@
 //! Bounded string operations shared by scalar expressions and predicates.
+mod unary;
 use crate::types::*;
 use sqlparser::ast::{Expr, TrimWhereField, Value};
+pub(crate) use unary::{TextOutput, TextUnary};
 
 pub(crate) fn is_string_function(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -97,27 +99,6 @@ pub(crate) fn bounded_scalar(name: &str) -> bool {
 
 pub(crate) fn is_expansion(name: &str) -> bool {
     matches!(name, "lpad" | "rpad" | "repeat" | "space")
-}
-
-pub(crate) fn crc32(value: Cell, cancel: &std::sync::atomic::AtomicBool) -> Result<Cell> {
-    check_cancel(cancel)?;
-    let bytes = match value {
-        Cell::Null => return Ok(Cell::Null),
-        Cell::Text(text) => text.into_bytes(),
-        Cell::Binary(bytes) => bytes,
-        Cell::Json(text) => crate::json::checksum_bytes(&text, cancel)?,
-        _ => return Err(Error::unsupported("CRC32 input type is not implemented")),
-    };
-    if bytes.len() > MAX_RESULT {
-        return Err(Error::resource("CRC32 input exceeds 4 MiB"));
-    }
-    let mut hasher = crc32fast::Hasher::new();
-    for chunk in bytes.chunks(65536) {
-        check_cancel(cancel)?;
-        hasher.update(chunk);
-    }
-    check_cancel(cancel)?;
-    Ok(Cell::Int(i64::from(hasher.finalize())))
 }
 
 pub(crate) fn binary_literal(value: &str) -> Result<Vec<u8>> {
@@ -275,6 +256,9 @@ where
     let (Some(value), Some(cut)) = (value, cut) else {
         return Ok(Cell::Null);
     };
+    if direction.is_none() && cut == b" " {
+        return Ok(byte_cell(unary::trim_spaces(&value, true, true)?.to_vec()));
+    }
     let mut part = value.as_slice();
     if !cut.is_empty() {
         if direction != Some(TrimWhereField::Trailing) {
@@ -765,7 +749,7 @@ pub(crate) fn append(result: &mut String, value: &str) -> Result<()> {
 // Fixed MO func_unary.go::Md5/SHA1Func and func_binary.go::SHA2Func use
 // standard digests over the converted bytes and lowercase hex, returning
 // VARCHAR. RustCrypto supplies the algorithms; no authentication state is used.
-pub(crate) fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
+fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
     use sha1::Digest;
     // Bound one non-interruptible hash to the existing expression byte budget.
     if value.len() > MAX_RESULT {
@@ -787,20 +771,20 @@ pub(crate) fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
 }
 
 fn hex_bytes(value: &[u8], lowercase: bool) -> Result<Cell> {
-    use std::fmt::Write;
     let length = value
         .len()
         .checked_mul(2)
         .filter(|length| *length <= MAX_RESULT)
         .ok_or_else(|| Error::resource("HEX result exceeds 4 MiB"))?;
     let mut result = String::with_capacity(length);
+    let digits = if lowercase {
+        b"0123456789abcdef"
+    } else {
+        b"0123456789ABCDEF"
+    };
     for byte in value {
-        if lowercase {
-            write!(&mut result, "{byte:02x}")
-        } else {
-            write!(&mut result, "{byte:02X}")
-        }
-        .expect("writing to String cannot fail");
+        result.push(digits[usize::from(byte >> 4)] as char);
+        result.push(digits[usize::from(byte & 15)] as char);
     }
     Ok(Cell::Text(result))
 }
@@ -813,7 +797,8 @@ fn ord(value: &[u8]) -> i64 {
         return 0;
     }
     // DecodeRune consumes one byte for an invalid leading UTF-8 sequence.
-    let size = value
+    // Decode at most one rune, even for a multi-megabyte ASCII input.
+    let size = value[..value.len().min(4)]
         .utf8_chunks()
         .next()
         .and_then(|chunk| chunk.valid().chars().next())
@@ -1703,8 +1688,6 @@ where
             std::cmp::Ordering::Equal => 0,
             std::cmp::Ordering::Greater => 1,
         }),
-        "ascii" => Cell::Int(i64::from(args[0].first().copied().unwrap_or(0))),
-        "ord" => Cell::Int(ord(args[0])),
         "locate" | "position" => Cell::Int(locate(args[1], args[0], counted.then_some(count))?),
         "find_in_set" | "findinset" => Cell::UInt(
             args[1]
@@ -1712,7 +1695,6 @@ where
                 .position(|part| part == args[0])
                 .map_or(0, |i| i as u64 + 1),
         ),
-        "empty" => Cell::Int(i64::from(args[0].is_empty())),
         "startswith" => Cell::Int(i64::from(args[0].starts_with(args[1]))),
         "endswith" => Cell::Int(i64::from(args[0].ends_with(args[1]))),
         _ => unreachable!(),
@@ -1882,6 +1864,7 @@ pub(crate) fn evaluate<'a, F>(
     values: &[&'a Expr],
     kinds: &[Kind],
     zone: &crate::time_zone::TimeZone,
+    cancel: &std::sync::atomic::AtomicBool,
     eval: F,
 ) -> Result<Cell>
 where
@@ -1899,11 +1882,22 @@ where
     if name == "field" {
         return evaluate_field(values, kinds, eval);
     }
-    if name == "soundex" {
-        return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
-            Some(value) => soundex(&value),
-            None => Ok(Cell::Null),
+    if values.len() == 1
+        && let Some(func) = TextUnary::bind(name)
+        && func != TextUnary::Hex
+    {
+        // Preserve scalar conversions for numbers, dates, byte literals and
+        // temporal expressions. Direct column kernels already have typed bytes.
+        let value = if func == TextUnary::Crc32 {
+            eval(values[0])?
+        } else {
+            let input = expansion_value(values[0], &eval)?;
+            match input {
+                Cell::Text(_) | Cell::Binary(_) | Cell::Null => input,
+                other => expansion_text(other, &kinds[0], zone)?.map_or(Cell::Null, Cell::Text),
+            }
         };
+        return func.eval_cell(&value, cancel);
     }
     if matches!(name, "encode" | "decode") {
         let value = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
@@ -1913,13 +1907,9 @@ where
             _ => Ok(Cell::Null),
         };
     }
-    if matches!(name, "md5" | "sha" | "sha1" | "sha2") {
+    if name == "sha2" {
         let value = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
-        let bits = if name == "sha2" {
-            slice_index(numeric_value(values[1], &eval)?)?
-        } else {
-            Some(0)
-        };
+        let bits = slice_index(numeric_value(values[1], &eval)?)?;
         return match (value, bits) {
             (Some(value), Some(bits)) => digest(name, &value, bits),
             _ => Ok(Cell::Null),
@@ -1959,18 +1949,6 @@ where
             byte_cell(result)
         });
     }
-    if name == "unhex" {
-        return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
-            Some(value) => unhex(&value),
-            None => Ok(Cell::Null),
-        };
-    }
-    if name == "quote" {
-        return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
-            Some(value) => quote(&value),
-            None => Ok(Cell::Null),
-        };
-    }
     if name == "insert" {
         let source = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
         let position = slice_index(numeric_value(values[1], &eval)?)?;
@@ -1997,8 +1975,6 @@ where
     if matches!(
         name,
         "replace"
-            | "ascii"
-            | "ord"
             | "strcmp"
             | "instr"
             | "locate"
@@ -2006,7 +1982,6 @@ where
             | "substring_index"
             | "find_in_set"
             | "findinset"
-            | "empty"
             | "startswith"
             | "endswith"
     ) {
@@ -2021,8 +1996,7 @@ where
         let label = if name == "oct" { "OCT" } else { "HEX" };
         if name == "hex" {
             match &value {
-                Cell::Text(value) => return hex_bytes(value.as_bytes(), false),
-                Cell::Binary(value) => return hex_bytes(value, false),
+                Cell::Text(_) | Cell::Binary(_) => return TextUnary::Hex.eval_cell(&value, cancel),
                 Cell::Vector(_) | Cell::Vector64(_) => {
                     let bytes = crate::vector::to_bytes(value).expect("vector cell");
                     return hex_bytes(&bytes, true);
@@ -2167,24 +2141,6 @@ where
         };
         return Ok(part.map_or(Cell::Null, |part| byte_cell(part.to_vec())));
     }
-    if matches!(
-        name,
-        "length" | "octet_length" | "char_length" | "lengthutf8"
-    ) {
-        let Some(value) = bytes(eval(values[0])?)? else {
-            return Ok(Cell::Null);
-        };
-        return Ok(if matches!(name, "length" | "octet_length") {
-            Cell::Int(value.len() as i64)
-        } else {
-            Cell::UInt(
-                value
-                    .utf8_chunks()
-                    .map(|c| c.valid().chars().count() + c.invalid().len())
-                    .sum::<usize>() as u64,
-            )
-        });
-    }
     if matches!(name, "substring" | "substr" | "mid" | "left" | "right") {
         let value = text(eval(values[0])?)?;
         let index = slice_index(eval(values[1])?)?;
@@ -2221,53 +2177,6 @@ where
                 Cell::Text(result)
             },
         );
-    }
-    if matches!(
-        name,
-        "ltrim"
-            | "rtrim"
-            | "reverse"
-            | "upper"
-            | "to_upper"
-            | "ucase"
-            | "lower"
-            | "to_lower"
-            | "lcase"
-    ) {
-        if matches!(name, "ltrim" | "rtrim") {
-            let Some(value) = bytes(eval(values[0])?)? else {
-                return Ok(Cell::Null);
-            };
-            let mut part = value.as_slice();
-            if name == "ltrim" {
-                while let Some(rest) = part.strip_prefix(b" ") {
-                    part = rest;
-                }
-            } else {
-                while let Some(rest) = part.strip_suffix(b" ") {
-                    part = rest;
-                }
-            }
-            return Ok(byte_cell(part.to_vec()));
-        }
-        let Some(value) = text(eval(values[0])?)? else {
-            return Ok(Cell::Null);
-        };
-        let mut result = String::new();
-        match name {
-            "ltrim" => append(&mut result, value.trim_start_matches(' '))?,
-            "rtrim" => append(&mut result, value.trim_end_matches(' '))?,
-            "reverse" => {
-                for c in value.chars().rev() {
-                    append(&mut result, c.encode_utf8(&mut [0; 4]))?;
-                }
-            }
-            _ => {
-                let upper = matches!(name, "upper" | "to_upper" | "ucase");
-                result = map_case(&value, upper)?;
-            }
-        }
-        return Ok(Cell::Text(result));
     }
     let (separator, inputs) = if name == "concat_ws" {
         let Some(separator) = bytes(eval(values[0])?)? else {
@@ -2346,7 +2255,7 @@ fn oct_text(value: &str) -> Result<u64> {
     })
 }
 
-pub(crate) fn map_case(value: &str, upper: bool) -> Result<String> {
+fn map_case(value: &str, upper: bool) -> Result<String> {
     let mut result = String::new();
     for c in value.chars() {
         let mapped = if upper {
@@ -2398,18 +2307,24 @@ mod crc32_tests {
     fn crc32_limits_and_cancellation() {
         let cancel = AtomicBool::new(false);
         assert_eq!(
-            crc32(Cell::Binary(vec![0; MAX_RESULT]), &cancel).unwrap(),
+            TextUnary::Crc32
+                .eval_cell(&Cell::Binary(vec![0; MAX_RESULT]), &cancel)
+                .unwrap(),
             Cell::Int(289882218)
         );
         assert!(
-            crc32(Cell::Binary(vec![0; MAX_RESULT + 1]), &cancel)
+            TextUnary::Crc32
+                .eval_cell(&Cell::Binary(vec![0; MAX_RESULT + 1]), &cancel)
                 .unwrap_err()
                 .message
                 .contains("4 MiB")
         );
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
-            crc32(Cell::Text("abc".into()), &cancel).unwrap_err().code,
+            TextUnary::Crc32
+                .eval_cell(&Cell::Text("abc".into()), &cancel)
+                .unwrap_err()
+                .code,
             1317
         );
     }

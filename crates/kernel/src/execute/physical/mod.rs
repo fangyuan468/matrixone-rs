@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use crate::batch::lease::{Budget, Reservation};
 use crate::batch::{DataBatch, DataChunk, SlotId};
 use crate::context::EvalContext;
-use crate::execute::expression::{BoundExpr, EvalEnv};
+use crate::execute::expression::EvalEnv;
 use crate::execute::scheduler::Coordinator;
 #[cfg(test)]
 use crate::execute::spill;
@@ -29,8 +29,9 @@ mod window;
 
 use pipeline::execute_one_row;
 
-pub(super) use aggregate::{AggregateSpec, HashAggregateOp};
-pub(super) use hash_join::{HashJoinOp, JoinOutputSlot, JoinType, filter_join_chunk};
+use super::plan::{JoinOutputSlot, JoinType, ScanLookup};
+pub(super) use aggregate::HashAggregateOp;
+pub(super) use hash_join::{HashJoinOp, filter_join_chunk};
 pub(super) use nested_loop::NestedLoopJoinOp;
 pub(super) use pipeline::{
     ApplyOp, DerivedOp, FilterOp, LimitOp, ProjectOp, SpoolNode, TableFunctionOp,
@@ -39,8 +40,8 @@ pub(super) use pipeline::{
 pub(crate) use pipeline::{
     TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_SPOOL_MATERIALIZATIONS,
 };
-pub(super) use runtime_filter::{KeyRangeBloom, RuntimeFilterTable, RuntimeTarget};
-pub(super) use scan::{ScanLookup, ScanOp};
+pub(super) use runtime_filter::{KeyRangeBloom, RuntimeFilterTable};
+pub(super) use scan::ScanOp;
 pub(super) use set::{SetBranch, SetOp};
 pub(super) use sort::SortOp;
 pub(super) use subquery::{
@@ -205,34 +206,6 @@ pub(crate) struct PhysicalPlan {
 }
 
 impl PhysicalPlan {
-    pub(super) fn discard_existence_projection(&mut self) {
-        let mut root = &mut self.root;
-        while let PhysicalOp::Limit(limit) = root {
-            root = &mut limit.input;
-        }
-        if let PhysicalOp::Project(project) = root {
-            *root = std::mem::replace(&mut *project.input, PhysicalOp::OneRow);
-        }
-        if let PhysicalOp::Sort(sort) = root
-            && let PhysicalOp::Project(project) = sort.input.as_mut()
-        {
-            // Preserve order keys, including output aliases and ordinals.
-            for (index, expr) in project.exprs.iter_mut().enumerate() {
-                if !sort.keys.iter().any(|(key, _)| {
-                    matches!(key, BoundExpr::Slot { slot, .. } if usize::from(slot.0) == index)
-                }) {
-                    if project.split_count.as_ref().is_some_and(|(projection, _, _)| *projection == index) {
-                        project.split_count = None;
-                    }
-                    *expr = BoundExpr::Const(
-                        crate::batch::TypedScalar::new(expr.kind().clone(), Cell::Null)
-                            .expect("typed null"),
-                    );
-                }
-            }
-        }
-    }
-
     fn execute_bound(
         &self,
         parent: &ExecContext<'_, '_, '_>,
@@ -464,9 +437,7 @@ impl PhysicalOp {
                 out.push(format!("{indent}CrossApply"));
                 op.input.explain_lines(depth + 1, out);
             }
-            Self::TableFunction(op) => {
-                out.push(format!("{indent}TableFunction({})", op.table.relation))
-            }
+            Self::TableFunction(op) => out.push(format!("{indent}TableFunction({})", op.label)),
             Self::Derived(op) => {
                 if op.view_scope.is_some() {
                     out.push(format!("{indent}View"));

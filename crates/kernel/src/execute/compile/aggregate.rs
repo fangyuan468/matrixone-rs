@@ -12,7 +12,7 @@ use super::{
 use crate::{
     aggregate::core,
     batch::{SlotId, TypedScalar},
-    execute::{expression::BoundExpr, physical::AggregateSpec},
+    execute::{expression::BoundExpr, plan::AggregateSpec},
     types::{Error, Kind, Result},
 };
 
@@ -286,10 +286,10 @@ pub(super) fn parse_aggregate(
     }
 }
 
-pub(super) use super::logical::AGG_SLOT_PREFIX;
+pub(super) use super::slots::AGG_SLOT_PREFIX;
 
 pub(super) fn agg_slot_index(expr: &Expr) -> Option<usize> {
-    super::logical::InternalRef::agg_slot(expr)
+    super::slots::InternalRef::agg_slot(expr)
 }
 
 pub(super) struct PostAggregate<'a> {
@@ -328,7 +328,7 @@ impl PostAggregate<'_> {
                 }
                 match self.plan.replacement(expr) {
                     Ok(Some(slot)) => {
-                        *expr = super::logical::InternalRef::AggSlot(slot).to_expr();
+                        *expr = super::slots::InternalRef::AggSlot(slot).to_expr();
                     }
                     Ok(None) => {}
                     Err(error) => return ControlFlow::Break(error),

@@ -539,7 +539,7 @@ impl Route {
             view,
             context,
             cancel,
-            super::compile::CompileMode::Describe,
+            super::compile::CompileMode::Explain,
         ) {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
@@ -547,7 +547,9 @@ impl Route {
             Err(error) => return Err(error),
         };
         let mut lines = Vec::new();
-        plan.root.explain_lines(0, &mut lines);
+        if !prepare {
+            plan.lower()?.root.explain_lines(0, &mut lines);
+        }
         Ok(Some(Reply {
             columns: vec![crate::types::Column::new(
                 "TP QUERY PLAN".into(),
@@ -638,6 +640,7 @@ impl Route {
         {
             return Ok(reply);
         }
+        let plan = plan.lower()?;
         let enclosing_budget = ACTIVE_PLAN_BUDGET.with(|slot| slot.borrow().clone());
         let (budget, _admission) = if let Some(parent) = &enclosing_budget {
             (Budget::with_parent(QUERY_BUDGET_BYTES, parent), None)

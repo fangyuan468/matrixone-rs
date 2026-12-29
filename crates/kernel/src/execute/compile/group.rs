@@ -16,7 +16,7 @@ use crate::{
     types::Result,
 };
 
-use super::logical::GROUP_PROJECTION_PREFIX as PROJECTION_PREFIX;
+use super::slots::GROUP_PROJECTION_PREFIX as PROJECTION_PREFIX;
 
 pub(super) fn projection_ref(index: usize) -> Expr {
     reference(PROJECTION_PREFIX, index)

@@ -1,28 +1,17 @@
 //! Execution and duplicate accounting for binary SQL set operations.
 use super::{ChunkGather, ExecContext, PhysicalPlan, is_limit_stopped};
+use crate::execute::plan::SetOperator;
 use crate::{
     batch::{DataChunk, SlotId, lease::Budget},
-    execute::set::SetCast,
     keys::{EqualityKey, equality_key},
     types::{Cell, Error, Result, Schema, check_cancel},
 };
-use sqlparser::ast::SetOperator;
 use std::collections::BTreeMap;
 
-pub(in crate::execute) struct SetBranch {
-    pub(in crate::execute) plan: PhysicalPlan,
-    pub(in crate::execute) casts: Vec<SetCast>,
-}
-
+pub(in crate::execute) type SetBranch = crate::execute::plan::SetBranch<PhysicalPlan>;
 type RowFilter<'a> = dyn FnMut(&[Cell]) -> Result<bool> + 'a;
 
 impl SetBranch {
-    pub(in crate::execute) fn is_passthrough(&self) -> bool {
-        self.casts
-            .iter()
-            .all(|cast| cast.source == cast.target && cast.exact_literal.is_none())
-    }
-
     fn consume(
         &self,
         exec: &ExecContext<'_, '_, '_>,
@@ -168,13 +157,7 @@ impl KeyCounts {
     }
 }
 
-pub(in crate::execute) struct SetOp {
-    pub(in crate::execute) operator: SetOperator,
-    pub(in crate::execute) all: bool,
-    pub(in crate::execute) left: SetBranch,
-    pub(in crate::execute) right: SetBranch,
-    pub(in crate::execute) schema: Schema,
-}
+pub(in crate::execute) type SetOp = crate::execute::plan::Set<PhysicalPlan>;
 
 impl SetOp {
     pub(super) fn execute(

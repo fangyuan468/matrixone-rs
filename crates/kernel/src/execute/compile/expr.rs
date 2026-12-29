@@ -7,7 +7,7 @@ use sqlparser::ast::{
 };
 
 use super::{
-    logical::{InternalRef, detached_probe},
+    slots::{InternalRef, detached_probe},
     syntax::{contains_aggregate, is_aggregate_name, is_distinct_function, simple_function_args},
 };
 use crate::{
@@ -18,6 +18,8 @@ use crate::{
         ScalarFallbackExpr, calendar_text_comparison, canonical_atom,
     },
     execute::subquery::{SubqueryBinding, SubqueryMode, same_hash_domain},
+    keys::ComparisonOp,
+    string_functions::TextUnary,
     types::{Cell, Error, Kind, Result, Schema},
 };
 
@@ -1053,7 +1055,7 @@ fn compile_subquery_probe(
     let mut hashed = matches!(
         binding.mode,
         SubqueryMode::Compare {
-            op: BinaryOperator::Eq,
+            op: ComparisonOp::Eq,
             all: false,
             ..
         }
@@ -1179,6 +1181,25 @@ pub(super) fn compile_bound_expr_fast(
     if let Some(scalar) = fold_constant_expr(expr, expected_kind, cenv.context) {
         return Some(BoundExpr::Const(scalar));
     }
+    // TRIM has its own parser node. Its unary form accepts the same
+    // byte-preserving inputs as the ordinary one-argument text functions.
+    let text_unary = |name: &str, func: TextUnary, e: &Expr| {
+        let target = probe_bound_expr(e, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+        if !(target.kind().is_text()
+            || target.kind().is_binary()
+            || (func == TextUnary::Crc32 && *target.kind() == Kind::Json))
+        {
+            return None;
+        }
+        let kind =
+            crate::string_functions::validate(name, &[e], std::slice::from_ref(target.kind()))
+                .ok()?;
+        Some(BoundExpr::ScalarFunc {
+            func: NativeScalarFunc::Text(func),
+            args: vec![target],
+            kind,
+        })
+    };
     match crate::bind::unparenthesized(expr) {
         Expr::Extract {
             field: DateTimeField::Year,
@@ -1324,60 +1345,13 @@ pub(super) fn compile_bound_expr_fast(
                     args: bound_args,
                     kind: first_kind,
                 })
-            } else if matches!(
-                name.as_str(),
-                "lower"
-                    | "lcase"
-                    | "upper"
-                    | "ucase"
-                    | "length"
-                    | "octet_length"
-                    | "char_length"
-                    | "character_length"
-                    | "ltrim"
-                    | "rtrim"
-                    | "trim"
-                    | "reverse"
-                    | "empty"
-                    | "ascii"
-                    | "md5"
-                    | "sha"
-                    | "sha1"
-            ) && args.len() == 1
+            } else if args.len() == 1
+                && let Some(func) = TextUnary::bind(&name)
             {
                 let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
                     return None;
                 };
-                let target = probe_bound_expr(e, slot_lookup, Some(&Kind::Text), cenv, custom)?;
-                if !target.kind().is_text() {
-                    return None;
-                }
-                let kind = crate::string_functions::validate(
-                    name.as_str(),
-                    &[e],
-                    &[target.kind().clone()],
-                )
-                .ok()?;
-                let func = match name.as_str() {
-                    "lower" | "lcase" => NativeScalarFunc::Lower,
-                    "upper" | "ucase" => NativeScalarFunc::Upper,
-                    "length" | "octet_length" => NativeScalarFunc::OctetLength,
-                    "char_length" | "character_length" => NativeScalarFunc::CharLength,
-                    "ltrim" => NativeScalarFunc::Ltrim,
-                    "rtrim" => NativeScalarFunc::Rtrim,
-                    "trim" => NativeScalarFunc::Trim,
-                    "reverse" => NativeScalarFunc::Reverse,
-                    "empty" => NativeScalarFunc::Empty,
-                    "ascii" => NativeScalarFunc::Ascii,
-                    "md5" => NativeScalarFunc::Digest("md5"),
-                    "sha" | "sha1" => NativeScalarFunc::Digest("sha1"),
-                    _ => return None,
-                };
-                Some(BoundExpr::ScalarFunc {
-                    func,
-                    args: vec![target],
-                    kind,
-                })
+                text_unary(&name, func, e)
             } else if name == "concat" && args.len() >= 2 {
                 let mut expr_args = Vec::with_capacity(args.len());
                 let mut bound_args = Vec::with_capacity(args.len());
@@ -1456,23 +1430,7 @@ pub(super) fn compile_bound_expr_fast(
             trim_where: None,
             trim_what: None,
             trim_characters: None,
-        } => {
-            let target = probe_bound_expr(inner, slot_lookup, Some(&Kind::Text), cenv, custom)?;
-            if !target.kind().is_text() {
-                return None;
-            }
-            let kind = crate::string_functions::validate(
-                "trim",
-                &[inner.as_ref()],
-                &[target.kind().clone()],
-            )
-            .ok()?;
-            Some(BoundExpr::ScalarFunc {
-                func: NativeScalarFunc::Trim,
-                args: vec![target],
-                kind,
-            })
-        }
+        } => text_unary("trim", TextUnary::Trim, inner),
         Expr::Floor { expr: inner, field } | Expr::Ceil { expr: inner, field } => {
             crate::scalar_math::rounding_ast(field).ok()?;
             if crate::conditional::boolean_expr(inner) {
@@ -1651,7 +1609,7 @@ pub(super) fn compile_bound_expr_fast(
                     }
                     BoundPredicate::Compare {
                         left: Box::new(op_left),
-                        op: BinaryOperator::Eq,
+                        op: ComparisonOp::Eq,
                         right: Box::new(val_right),
                     }
                 } else {
@@ -1929,17 +1887,8 @@ pub(super) fn compile_bound_predicate_fast(
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundPredicate> {
     match crate::bind::unparenthesized(expr) {
-        Expr::BinaryOp { left, op, right }
-            if matches!(
-                op,
-                BinaryOperator::Eq
-                    | BinaryOperator::NotEq
-                    | BinaryOperator::Lt
-                    | BinaryOperator::LtEq
-                    | BinaryOperator::Gt
-                    | BinaryOperator::GtEq
-            ) =>
-        {
+        Expr::BinaryOp { left, op, right } => {
+            let op = crate::expr::comparison_op(op)?;
             let l_probe = probe_bound_expr(left, slot_lookup, None, cenv, custom);
             let r_probe = probe_bound_expr(right, slot_lookup, None, cenv, custom);
             let (l, r) = match (l_probe, r_probe) {
@@ -1964,7 +1913,7 @@ pub(super) fn compile_bound_predicate_fast(
             }
             Some(BoundPredicate::Compare {
                 left: Box::new(l),
-                op: op.clone(),
+                op,
                 right: Box::new(r),
             })
         }

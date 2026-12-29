@@ -201,8 +201,7 @@ fn sort_key_runs(
     };
     let chunks = pool.limit().min(rows.len() / 2048);
     let width = rows.len().div_ceil(chunks);
-    // A completed scan can have released the producer permit. Pause handles
-    // both cases without holding one permit while waiting for another.
+    // Release the outer permit while the sort acquires one for its producer.
     coord.pause(|| {
         pool.run_bounded(
             cancel,
@@ -848,16 +847,16 @@ mod tests {
             assert_eq!(pool.active_for_test(), 0);
             cancel.store(false, std::sync::atomic::Ordering::Release);
         }
-        // A parallel scan may have already released its producer permit.
+        // A successful parallel scan must return the producer's permit.
         pool.run_ready(
             &cancel,
             false,
             |()| Ok(()),
             |coord, _| {
-                coord.with_worker(|(), _| Ok(()), |_, _| Ok(()))?;
-                assert_eq!(pool.active_for_test(), 0);
+                coord.with_worker_limit(pool.limit(), |(), _| Ok(()), |_, _| Ok(()))?;
+                assert_eq!(pool.active_for_test(), 1);
                 assert_eq!(check_sorted(4096, &cancel, coord, false)?, 1);
-                assert_eq!(pool.active_for_test(), 0);
+                assert_eq!(pool.active_for_test(), 1);
                 Ok(())
             },
         )

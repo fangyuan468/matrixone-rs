@@ -4,8 +4,8 @@ use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, JoinConstraint,
-    JoinOperator, Query, SelectItem, SetExpr, SetOperator, TableFactor, UnaryOperator, Value,
-    VisitMut, VisitorMut,
+    JoinOperator, Query, SelectItem, SetExpr, TableFactor, UnaryOperator, Value, VisitMut,
+    VisitorMut,
 };
 
 use super::{
@@ -17,7 +17,8 @@ use super::{
         slot_lookup_map, split_conjuncts, supported_column_kind, supported_key_kind,
     },
     join::{assemble_join_pipeline, build_leaf_node, classify_inner_predicates, plan_join_order},
-    logical::{InternalRef, PARAMETER_ALIAS, detached_probe},
+    logical::{BoundDependent, BoundQuery, BoundSubquery, LogicalPlan},
+    slots::{InternalRef, PARAMETER_ALIAS, detached_probe},
     source::{
         BoundClauses, CorrelatedEdge, CorrelatedJoinSpec, JoinTree, ParsedSource,
         expand_select_wildcards, parse_select_inputs,
@@ -30,15 +31,13 @@ use crate::{
     context::{EvalContext, GroupBindings, GroupExpressions, SubquerySchema},
     execute::{
         expression::{BoundExpr, BoundPredicate, FallbackSource},
-        join::KeyLayout,
-        physical::{
-            AggregateSpec, DependentPlan, HashAggregateOp, JoinType, PhysicalOp, PhysicalPlan,
-            ProjectOp, SubqueryPlan,
-        },
+        join::supports_key_pair,
+        plan::{AggregateSpec, JoinType},
         subquery::{
             PartitionSlice, PrefixProbe, RangeKey, SubqueryBinding, SubqueryMode, same_hash_domain,
         },
     },
+    keys::ComparisonOp,
     storage::{SystemTable, View},
     types::{Kind, Result},
 };
@@ -48,7 +47,7 @@ pub(super) struct SubqueryScope<'a> {
     pub(super) view: &'a View<'a>,
     pub(super) context: EvalContext<'a>,
     pub(super) cancel: &'a AtomicBool,
-    pub(super) plans: Vec<SubqueryPlan>,
+    pub(super) plans: Vec<BoundSubquery>,
     pub(super) dependent_builds: Vec<(Query, Vec<Expr>, usize)>,
 }
 
@@ -200,7 +199,7 @@ fn detach_subquery(
             (
                 subquery.as_ref(),
                 SubqueryMode::Compare {
-                    op: BinaryOperator::Eq,
+                    op: ComparisonOp::Eq,
                     all: false,
                     negated: *negated,
                 },
@@ -223,17 +222,18 @@ fn detach_subquery(
                     "quantified comparison requires a subquery",
                 ));
             };
-            crate::expr::comparison_matches(std::cmp::Ordering::Equal, compare_op)?;
+            let op = crate::expr::comparison_op(compare_op).ok_or_else(|| {
+                crate::types::Error::unsupported(
+                    "quantified comparison operator is not implemented",
+                )
+            })?;
+            let negated = all && op == ComparisonOp::NotEq;
             (
                 query.as_ref(),
                 SubqueryMode::Compare {
-                    op: if all && *compare_op == BinaryOperator::NotEq {
-                        BinaryOperator::Eq
-                    } else {
-                        compare_op.clone()
-                    },
-                    all: all && *compare_op != BinaryOperator::NotEq,
-                    negated: all && *compare_op == BinaryOperator::NotEq,
+                    op: if negated { ComparisonOp::Eq } else { op },
+                    all: all && !negated,
+                    negated,
                 },
                 crate::bind::row_values(crate::bind::unparenthesized(left)).to_vec(),
             )
@@ -296,7 +296,7 @@ fn detach_subquery(
             // The ordinary binder has validated the projection. Existence only
             // consumes rows, and can discard an ordinary final projection.
             if keys.is_empty() || dependent.is_some() {
-                plan.discard_existence_projection();
+                plan.discard_existence_projection()?;
             }
             values.clear();
             literal_nulls.clear();
@@ -336,21 +336,20 @@ fn detach_subquery(
     {
         let database = scope.context.database;
         let builds = &mut scope.shared.subquery_builds;
-        if let Some(entry) = builds.iter().find(|entry| {
+        if let Some(index) = builds.iter().position(|entry| {
             entry.database == database
                 && scope.shared.query_meta.same_plan(&entry.query, query)
                 && entry.binding.same_build(&binding)
         }) {
-            Some(entry.build.clone())
+            Some(index)
         } else {
-            let build = std::sync::Arc::new(Default::default());
+            let index = builds.len();
             builds.push(SharedSubqueryBuild {
                 database: database.to_string(),
                 query: query.clone(),
                 binding: binding.clone(),
-                build: std::sync::Arc::clone(&build),
             });
-            Some(build)
+            Some(index)
         }
     } else {
         None
@@ -383,7 +382,7 @@ fn detach_subquery(
             }
         }
     }
-    scope.plans.push(SubqueryPlan {
+    scope.plans.push(BoundSubquery {
         plan,
         binding,
         shared,
@@ -410,13 +409,13 @@ pub(super) fn share_exists_candidates(predicates: &[Expr], scope: &mut SubqueryS
     }
     // Only a projection of unfiltered base columns has the same input
     // regardless of the alias used in the two query blocks.
-    fn source(op: &PhysicalOp, slot: usize) -> Option<(&str, usize)> {
+    fn source(op: &LogicalPlan, slot: usize) -> Option<(&str, usize)> {
         match op {
-            PhysicalOp::Project(p) => match p.exprs.get(slot)? {
-                BoundExpr::Slot { slot, .. } => source(&p.input, slot.0 as usize),
+            LogicalPlan::Project { input, exprs, .. } => match exprs.get(slot)? {
+                BoundExpr::Slot { slot, .. } => source(input, slot.0 as usize),
                 _ => None,
             },
-            PhysicalOp::ColumnScan(scan)
+            LogicalPlan::Scan(scan)
                 if scan.predicate.is_none()
                     && scan.prune.is_empty()
                     && scan.lookup.is_none()
@@ -424,7 +423,7 @@ pub(super) fn share_exists_candidates(predicates: &[Expr], scope: &mut SubqueryS
                     && scan.fulltext_filter.is_none()
                     && !scan.include_row_key =>
             {
-                Some((&scan.table, scan.output_sources.get(slot)?.1))
+                Some((&scan.table, *scan.columns.get(slot)?))
             }
             _ => None,
         }
@@ -501,7 +500,7 @@ fn compile_row_integer_extrema(
     query: &Query,
     input: &ParsedSource,
     scope: &mut SubqueryScope<'_>,
-) -> Result<Option<(SubqueryPlan, Vec<usize>)>> {
+) -> Result<Option<(BoundSubquery, Vec<usize>)>> {
     if query.with.is_some() || query.order_by.is_some() || !crate::sql::is_multi(query) {
         return Ok(None);
     }
@@ -557,8 +556,8 @@ fn compile_row_integer_extrema(
         return Ok(None);
     };
     Ok(Some((
-        SubqueryPlan {
-            plan: PhysicalPlan {
+        BoundSubquery {
+            plan: BoundQuery {
                 root: grouped.build_op,
                 output_width: keys.len() + 1,
                 subqueries: std::mem::take(&mut scope.plans),
@@ -597,12 +596,12 @@ fn input_factor(alias: &str) -> TableFactor {
 }
 
 type BoundSubqueryQuery = (
-    PhysicalPlan,
+    BoundQuery,
     Vec<crate::types::Field>,
     Vec<Kind>,
     Vec<usize>,
     Option<PartitionSlice>,
-    Option<Box<DependentPlan>>,
+    Option<Box<BoundDependent>>,
     Vec<bool>,
 );
 
@@ -739,7 +738,7 @@ pub(in crate::execute) fn describe_subquery_for_row(
         dependent_builds: Vec::new(),
     };
     let mode = SubqueryMode::Compare {
-        op: BinaryOperator::Eq,
+        op: ComparisonOp::Eq,
         all: false,
         negated: false,
     };
@@ -761,19 +760,19 @@ pub(in crate::execute) fn describe_subquery_for_row(
     ))
 }
 
-pub(in crate::execute) fn bind_subquery_for_row(
+pub(super) fn bind_row(
     mut expression: Expr,
     outer: Option<&crate::types::Schema>,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
-) -> Result<Option<(SubqueryPlan, Vec<super::super::RowSlot>)>> {
+    shared: &mut SharedCompile,
+) -> Result<Option<(BoundSubquery, Vec<super::super::RowSlot>)>> {
     let Some((inputs, row_slots)) = row_sources(outer, context) else {
         return Ok(None);
     };
-    let mut shared = SharedCompile::default();
     let mut scope = SubqueryScope {
-        shared: &mut shared,
+        shared,
         view,
         context,
         cancel,
@@ -994,7 +993,7 @@ fn simple_correlation(
     }))
 }
 
-type DependentCorrelation = (CompiledSelectPlan, Vec<Kind>, Vec<usize>, DependentPlan);
+type DependentCorrelation = (CompiledSelectPlan, Vec<Kind>, Vec<usize>, BoundDependent);
 
 fn source_column(inputs: &[ParsedSource], (source, pos, _): &(usize, usize, Kind)) -> Expr {
     Expr::CompoundIdentifier(vec![
@@ -1061,37 +1060,12 @@ fn signed_expression_bounds(
 }
 
 fn safe_candidate_source(source: &ParsedSource) -> bool {
-    fn safe_plan(plan: &super::super::physical::PhysicalPlan) -> bool {
-        fn safe_input(op: &PhysicalOp) -> bool {
-            match op {
-                // Fused scan predicates only compare bound scalar columns
-                // with constants validated when the scan program is built.
-                PhysicalOp::ColumnScan(_) => true,
-                PhysicalOp::Derived(derived) => safe_plan(&derived.plan),
-                PhysicalOp::Spool(spool) => safe_plan(&spool.plan),
-                PhysicalOp::Set(set) if set.operator == SetOperator::Union && set.all => {
-                    [&set.left, &set.right]
-                        .into_iter()
-                        .all(|branch| branch.is_passthrough() && safe_plan(&branch.plan))
-                }
-                PhysicalOp::Project(project) => {
-                    project
-                        .exprs
-                        .iter()
-                        .all(|expr| matches!(expr, BoundExpr::Slot { .. } | BoundExpr::Const(_)))
-                        && safe_input(&project.input)
-                }
-                _ => false,
-            }
-        }
-        plan.subqueries.is_empty() && safe_input(&plan.root)
-    }
     if source.is_virtual_system {
         return false;
     }
     match &source.derived_op {
-        Some(PhysicalOp::Derived(derived)) => safe_plan(&derived.plan),
-        Some(PhysicalOp::Spool(spool)) => safe_plan(&spool.plan),
+        Some(LogicalPlan::Derived(derived)) => derived.plan.is_safe_candidate(),
+        Some(LogicalPlan::Spool(spool)) => spool.safe_candidate,
         _ => source.base_table.is_some(),
     }
 }
@@ -1203,7 +1177,7 @@ fn bind_candidate_join_conditions(
         })
 }
 
-use super::logical::CANDIDATE_ALIAS;
+use super::slots::CANDIDATE_ALIAS;
 
 fn resolve_candidate_order(query: &mut Query) -> Result<()> {
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -1536,7 +1510,7 @@ fn rewrite_set_branch(
             field
                 .name
                 .to_ascii_lowercase()
-                .starts_with(super::logical::CANDIDATE_OUT_PREFIX)
+                .starts_with(super::slots::CANDIDATE_OUT_PREFIX)
         })
     {
         return Ok(None);
@@ -1701,19 +1675,19 @@ fn parameterized_query(
     let Some(compiled) = compiled? else {
         return Ok(None);
     };
-    let limit_zero = matches!(&compiled.0.root, PhysicalOp::Limit(limit) if limit.limit == Some(0));
+    let limit_zero = matches!(&compiled.0.root, LogicalPlan::Limit { limit: Some(0), .. });
     Ok(Some((
         compiled,
         keys,
         slots.iter().copied().collect(),
-        DependentPlan {
+        BoundDependent {
             reuse_slot: None,
             candidate_peer: None,
             reuse_partitions,
             check_scalar_before_case: false,
             limit_zero,
-            right: super::super::physical::PhysicalPlan {
-                root: PhysicalOp::OneRow,
+            right: BoundQuery {
+                root: LogicalPlan::OneRow,
                 output_width: 1,
                 subqueries: Vec::new(),
                 division_by_zero_is_error: false,
@@ -1912,15 +1886,8 @@ fn dependent_correlation(
             safe_to_filter_candidates = false;
             continue;
         };
-        let comparison = matches!(
-            op,
-            BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-        );
+        let bound_op = crate::expr::comparison_op(op);
+        let comparison = bound_op.is_some();
         let domains = either_kind(left).zip(either_kind(right));
         let total_comparison = comparison
             && (domains.is_some_and(|(left, right)| same_hash_domain(left, right))
@@ -1935,19 +1902,9 @@ fn dependent_correlation(
             local_join_predicates.push(original.clone());
         }
         let (inner, outer, op) = match (slot_index(left), outer_slot_index(right)) {
-            (Some(inner), Some(outer)) => (inner, outer, op.clone()),
+            (Some(inner), Some(outer)) => (inner, outer, bound_op),
             _ => match (slot_index(right), outer_slot_index(left)) {
-                (Some(inner), Some(outer)) => (
-                    inner,
-                    outer,
-                    match op {
-                        BinaryOperator::Lt => BinaryOperator::Gt,
-                        BinaryOperator::LtEq => BinaryOperator::GtEq,
-                        BinaryOperator::Gt => BinaryOperator::Lt,
-                        BinaryOperator::GtEq => BinaryOperator::LtEq,
-                        op => op.clone(),
-                    },
-                ),
+                (Some(inner), Some(outer)) => (inner, outer, bound_op.map(ComparisonOp::reversed)),
                 _ => {
                     if predicate_count == 1
                         && *op == BinaryOperator::Eq
@@ -1967,16 +1924,7 @@ fn dependent_correlation(
                                     Some((original.as_ref().clone(), key))
                                 });
                     }
-                    if matches!(
-                        op,
-                        BinaryOperator::Eq
-                            | BinaryOperator::NotEq
-                            | BinaryOperator::Lt
-                            | BinaryOperator::LtEq
-                            | BinaryOperator::Gt
-                            | BinaryOperator::GtEq
-                            | BinaryOperator::Or
-                    ) {
+                    if comparison || *op == BinaryOperator::Or {
                         let mut inner_slots = BTreeSet::new();
                         let mut outer_slots = BTreeSet::new();
                         collect_slots_with(&predicate, &mut inner_slots, Some(&mut outer_slots));
@@ -1986,27 +1934,19 @@ fn dependent_correlation(
                 }
             },
         };
-        let ordered = matches!(
-            op,
-            BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-                | BinaryOperator::NotEq
-        );
+        let Some(op) = op else { continue };
+        let ordered = op != ComparisonOp::Eq;
         let ikind = &inner_info[inner].2;
         let okind = &outer_info[outer].2;
         // Where a range cannot be indexed safely (for instance with text),
         // keep comparison semantics in the candidate SELECT.
         has_ordered_comparison |= ordered && same_hash_domain(ikind, okind);
-        if op == BinaryOperator::Eq && supported_key_kind(ikind) && same_hash_domain(ikind, okind) {
+        if op == ComparisonOp::Eq && supported_key_kind(ikind) && same_hash_domain(ikind, okind) {
             equality.push((inner, outer));
-        } else if (ordered || op == BinaryOperator::Eq)
-            && range.as_ref().is_none_or(|range: &RangeKey| {
-                op == BinaryOperator::Eq && range.op != BinaryOperator::Eq
-                    || range.op == BinaryOperator::NotEq && op != BinaryOperator::NotEq
-            })
-            && let Some(scale) = RangeKey::scale_for(ikind, okind)
+        } else if range.as_ref().is_none_or(|range: &RangeKey| {
+            op == ComparisonOp::Eq && range.op != ComparisonOp::Eq
+                || range.op == ComparisonOp::NotEq && op != ComparisonOp::NotEq
+        }) && let Some(scale) = RangeKey::scale_for(ikind, okind)
         {
             range = Some(RangeKey {
                 inner,
@@ -2221,7 +2161,7 @@ fn dependent_correlation(
         column_labels: Some(column_labels),
         base_table: None,
         is_virtual_system: false,
-        derived_op: Some(PhysicalOp::CandidateInput),
+        derived_op: Some(LogicalPlan::CandidateInput),
         est_rows: 1024,
         join_type: JoinType::Inner,
         include_row_key: false,
@@ -2315,7 +2255,7 @@ fn dependent_correlation(
         plan,
         keys,
         outer_slots.iter().copied().collect(),
-        DependentPlan {
+        BoundDependent {
             charge_scans: false,
             reuse_slot: None,
             candidate_peer: None,
@@ -2429,44 +2369,43 @@ pub(super) fn remap_pred_subquery_indices(pred: &mut BoundPredicate, offset: usi
     }
 }
 
-pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, offset: usize) {
+pub(super) fn remap_op_subquery_indices(op: &mut LogicalPlan, offset: usize) {
     match op {
-        PhysicalOp::OneRow
-        | PhysicalOp::CandidateInput
-        | PhysicalOp::ColumnScan(_)
-        | PhysicalOp::Spool(_) => {}
-        PhysicalOp::Filter(f) => {
-            remap_op_subquery_indices(&mut f.input, offset);
-            remap_pred_subquery_indices(&mut f.predicate, offset);
+        LogicalPlan::OneRow
+        | LogicalPlan::CandidateInput
+        | LogicalPlan::Scan(_)
+        | LogicalPlan::Spool(_) => {}
+        LogicalPlan::Filter { input, predicate } => {
+            remap_op_subquery_indices(input, offset);
+            remap_pred_subquery_indices(predicate, offset);
         }
-        PhysicalOp::Project(p) => {
-            remap_op_subquery_indices(&mut p.input, offset);
-            for e in &mut p.exprs {
+        LogicalPlan::Project { input, exprs, .. } => {
+            remap_op_subquery_indices(input, offset);
+            for e in exprs {
                 remap_expr_subquery_indices(e, offset);
             }
         }
-        PhysicalOp::Apply(a) => remap_op_subquery_indices(&mut a.input, offset),
-        PhysicalOp::Limit(l) => remap_op_subquery_indices(&mut l.input, offset),
-        PhysicalOp::HashJoin(j) => {
+        LogicalPlan::Apply { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Window { input, .. } => remap_op_subquery_indices(input, offset),
+        LogicalPlan::Join(j) => {
             remap_op_subquery_indices(&mut j.build, offset);
             remap_op_subquery_indices(&mut j.probe, offset);
             if let Some(res) = &mut j.residual {
                 remap_pred_subquery_indices(res, offset);
             }
         }
-        PhysicalOp::NestedLoopJoin(j) => {
-            remap_op_subquery_indices(&mut j.build, offset);
-            remap_op_subquery_indices(&mut j.probe, offset);
-            if let Some(cond) = &mut j.condition {
-                remap_pred_subquery_indices(cond, offset);
-            }
-        }
-        PhysicalOp::HashAggregate(a) => {
-            remap_op_subquery_indices(&mut a.input, offset);
-            for g in &mut a.group_by {
+        LogicalPlan::Aggregate {
+            input,
+            group_by,
+            aggregates,
+            ..
+        } => {
+            remap_op_subquery_indices(input, offset);
+            for g in group_by {
                 remap_expr_subquery_indices(g, offset);
             }
-            for agg in &mut a.aggregates {
+            for agg in aggregates {
                 match agg {
                     AggregateSpec::CountAll => {}
                     AggregateSpec::Count(e)
@@ -2489,16 +2428,13 @@ pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, offset: usize) {
                 }
             }
         }
-        PhysicalOp::Sort(s) => {
-            remap_op_subquery_indices(&mut s.input, offset);
-            for (e, _) in &mut s.keys {
+        LogicalPlan::Sort { input, keys, .. } => {
+            remap_op_subquery_indices(input, offset);
+            for (e, _) in keys {
                 remap_expr_subquery_indices(e, offset);
             }
         }
-        PhysicalOp::Window(w) => {
-            remap_op_subquery_indices(&mut w.input, offset);
-        }
-        PhysicalOp::Derived(_) | PhysicalOp::Set(_) | PhysicalOp::TableFunction(_) => {}
+        LogicalPlan::Derived(_) | LogicalPlan::Set(_) | LogicalPlan::TableFunction { .. } => {}
     }
 }
 
@@ -3056,8 +2992,7 @@ pub(super) fn compile_correlated_subquery(
                 let okind = &outer_info[og].2;
                 if supported_key_kind(ikind)
                     && supported_key_kind(okind)
-                    && KeyLayout::bind(&[(SlotId(0), ikind.clone(), SlotId(0), okind.clone())])
-                        .is_ok()
+                    && supports_key_pair(ikind, okind)
                 {
                     inner_all_needed.insert(ig);
                     req_outer_globals.insert(og);
@@ -3245,13 +3180,13 @@ pub(super) fn compile_correlated_subquery(
             let agg_kinds = aggregate.kinds;
             let mut post_agg_kinds = group_kinds.clone();
             post_agg_kinds.extend(agg_kinds.iter().cloned());
-            let agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
+            let agg_op = LogicalPlan::Aggregate {
                 input: Box::new(inner_op),
                 group_by: bound_groups,
                 aggregates: aggregate.specs,
                 output_schema: crate::execute::schema(post_agg_kinds.clone()),
                 json_distinct: false,
-            });
+            };
             let (final_op, agg_kind) = if agg_slot_index(&rewritten_proj)
                 == Some(group_globals.len())
                 && agg_kinds.len() == 1
@@ -3284,12 +3219,12 @@ pub(super) fn compile_correlated_subquery(
                 proj_kinds.push(out_kind.clone());
                 proj_exprs.push(post_expr);
                 (
-                    PhysicalOp::Project(ProjectOp {
+                    LogicalPlan::Project {
                         input: Box::new(agg_op),
                         exprs: proj_exprs,
                         output_schema: crate::execute::schema(proj_kinds),
                         split_count: None,
-                    }),
+                    },
                     out_kind,
                 )
             };

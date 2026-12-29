@@ -1475,7 +1475,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         vec![vec![Cell::Null]]
     );
     PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
-    PARALLEL_COUNT_SPAWNED_THREADS.with(|slot| slot.set(0));
+    PARALLEL_COUNT_WAVE_TASKS.with(|slot| slot.set(0));
     PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
     PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
     reset_stats();
@@ -1488,13 +1488,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     let count_elapsed = started.elapsed();
     let count_threads = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
     let attempted_threads = PARALLEL_COUNT_THREADS.with(|slot| slot.get());
-    let max_spawned_threads = PARALLEL_COUNT_SPAWNED_THREADS.with(|slot| slot.get());
+    let max_wave_tasks = PARALLEL_COUNT_WAVE_TASKS.with(|slot| slot.get());
     let count_complete = PARALLEL_COUNT_COMPLETE.with(|slot| slot.get());
     let count_stats = snapshot_stats();
     let max_active_count_workers = PARALLEL_COUNT_MAX_ACTIVE.with(|slot| slot.get());
     assert!(attempted_threads <= effective_workers);
     assert!(count_threads <= effective_workers);
-    assert!(max_spawned_threads <= effective_workers);
+    assert!(max_wave_tasks <= effective_workers);
     assert!(max_active_count_workers <= effective_workers);
     PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(1)));
     let started = std::time::Instant::now();
@@ -1677,7 +1677,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         requested,
     );
     eprintln!(
-        "count requested_workers={requested} effective_workers={effective_workers} attempted_workers={attempted_threads} completed_workers={count_threads} max_spawned_threads={max_spawned_threads} max_active_workers={max_active_count_workers} elapsed={count_elapsed:?} workers1={one_worker_elapsed:?} scalar={scalar_count_elapsed:?}"
+        "count requested_workers={requested} effective_workers={effective_workers} attempted_workers={attempted_threads} completed_workers={count_threads} max_wave_tasks={max_wave_tasks} max_active_workers={max_active_count_workers} elapsed={count_elapsed:?} workers1={one_worker_elapsed:?} scalar={scalar_count_elapsed:?}"
     );
     PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
     PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));

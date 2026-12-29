@@ -1,6 +1,6 @@
 //! Shared subquery binding, key domains and per-query candidate limits.
+use crate::keys::ComparisonOp;
 use crate::types::{Cell, Error, Kind, Result, bad};
-use sqlparser::ast::BinaryOperator;
 #[cfg(test)]
 use std::cell::Cell as Counter;
 use std::sync::atomic::Ordering;
@@ -14,7 +14,7 @@ pub(super) enum SubqueryMode {
         negated: bool,
     },
     Compare {
-        op: BinaryOperator,
+        op: ComparisonOp,
         all: bool,
         negated: bool,
     },
@@ -74,7 +74,7 @@ pub(super) struct PrefixProbe {
 pub(super) struct RangeKey {
     pub(super) inner: usize,
     pub(super) outer: usize,
-    pub(super) op: BinaryOperator,
+    pub(super) op: ComparisonOp,
     pub(super) scale: usize,
 }
 

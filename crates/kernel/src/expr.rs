@@ -1,5 +1,6 @@
 use crate::bind::args;
 use crate::context::{EvalContext, resolve_scope};
+use crate::keys::ComparisonOp;
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -150,19 +151,15 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     }
 }
 
-pub(crate) fn comparison_matches(order: Ordering, operator: &BinaryOperator) -> Result<bool> {
-    Ok(match operator {
-        BinaryOperator::Eq => order.is_eq(),
-        BinaryOperator::NotEq => order.is_ne(),
-        BinaryOperator::Lt => order.is_lt(),
-        BinaryOperator::LtEq => order.is_le(),
-        BinaryOperator::Gt => order.is_gt(),
-        BinaryOperator::GtEq => order.is_ge(),
-        _ => {
-            return Err(Error::unsupported(
-                "quantified comparison operator is not implemented",
-            ));
-        }
+pub(crate) fn comparison_op(operator: &BinaryOperator) -> Option<ComparisonOp> {
+    Some(match operator {
+        BinaryOperator::Eq => ComparisonOp::Eq,
+        BinaryOperator::NotEq => ComparisonOp::NotEq,
+        BinaryOperator::Lt => ComparisonOp::Lt,
+        BinaryOperator::LtEq => ComparisonOp::LtEq,
+        BinaryOperator::Gt => ComparisonOp::Gt,
+        BinaryOperator::GtEq => ComparisonOp::GtEq,
+        _ => return None,
     })
 }
 
@@ -417,7 +414,7 @@ fn compare_expr(
 pub(crate) struct CompiledDateComparison {
     left: Expr,
     right: Expr,
-    op: BinaryOperator,
+    op: ComparisonOp,
     column: usize,
     column_on_left: bool,
     constant: std::cell::OnceCell<Cell>,
@@ -432,17 +429,7 @@ impl CompiledDateComparison {
         let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(expr) else {
             return None;
         };
-        if !matches!(
-            op,
-            BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-        ) {
-            return None;
-        }
+        let op = comparison_op(op)?;
         let date_column = |expr: &Expr| {
             let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
                 return None;
@@ -465,7 +452,7 @@ impl CompiledDateComparison {
         Some(Self {
             left: left.as_ref().clone(),
             right: right.as_ref().clone(),
-            op: op.clone(),
+            op,
             column,
             column_on_left,
             constant: std::cell::OnceCell::new(),
@@ -510,15 +497,7 @@ impl CompiledDateComparison {
         } else {
             ordering.reverse()
         };
-        Ok(Some(match self.op {
-            BinaryOperator::Eq => ordering.is_eq(),
-            BinaryOperator::NotEq => !ordering.is_eq(),
-            BinaryOperator::Lt => ordering.is_lt(),
-            BinaryOperator::LtEq => !ordering.is_gt(),
-            BinaryOperator::Gt => ordering.is_gt(),
-            BinaryOperator::GtEq => !ordering.is_lt(),
-            _ => unreachable!("compiled DATE comparison operator"),
-        }))
+        Ok(Some(self.op.test(ordering)))
     }
 
     pub(crate) fn eval(
@@ -527,17 +506,7 @@ impl CompiledDateComparison {
         row: &[Cell],
         context: EvalContext<'_>,
     ) -> Result<Cell> {
-        let result = |ordering: Ordering| {
-            Cell::Int(i64::from(match self.op {
-                BinaryOperator::Eq => ordering.is_eq(),
-                BinaryOperator::NotEq => !ordering.is_eq(),
-                BinaryOperator::Lt => ordering.is_lt(),
-                BinaryOperator::LtEq => !ordering.is_gt(),
-                BinaryOperator::Gt => ordering.is_gt(),
-                BinaryOperator::GtEq => !ordering.is_lt(),
-                _ => unreachable!("compiled DATE comparison operator"),
-            }))
-        };
+        let result = |ordering: Ordering| Cell::Int(i64::from(self.op.test(ordering)));
         if self.constant.get().is_none() {
             // Preserve the interpreter's first-row operand and error ordering.
             let a = comparison_value(&self.left, &self.right, schema, row, context)?;
@@ -588,7 +557,7 @@ enum CompiledFilterKind {
     Comparison {
         left: CompiledExpr,
         right: CompiledExpr,
-        op: BinaryOperator,
+        op: ComparisonOp,
     },
     Between {
         value: CompiledExpr,
@@ -642,7 +611,7 @@ impl CompiledFilter {
             };
         }
         if let Expr::BinaryOp { left, op, right } = expr
-            && Self::comparison_operator(op)
+            && let Some(op) = comparison_op(op)
             && let (Ok(left_kind), Ok(right_kind)) = (
                 crate::bind::validate_expr_in(left, schema, context),
                 crate::bind::validate_expr_in(right, schema, context),
@@ -654,11 +623,7 @@ impl CompiledFilter {
             )
         {
             return Self {
-                kind: CompiledFilterKind::Comparison {
-                    left,
-                    right,
-                    op: op.clone(),
-                },
+                kind: CompiledFilterKind::Comparison { left, right, op },
             };
         }
         if let Expr::Between {
@@ -789,18 +754,6 @@ impl CompiledFilter {
         }
     }
 
-    fn comparison_operator(operator: &BinaryOperator) -> bool {
-        matches!(
-            operator,
-            BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-        )
-    }
-
     fn raw_comparable(left: &Kind, right: &Kind) -> bool {
         let exact_numeric = |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
         (exact_numeric(left) && exact_numeric(right))
@@ -812,7 +765,7 @@ impl CompiledFilter {
     fn compare(
         left: &CompiledExpr,
         right: &CompiledExpr,
-        op: &BinaryOperator,
+        op: &ComparisonOp,
         row: &[Cell],
         context: EvalContext<'_>,
     ) -> Result<Cell> {
@@ -822,15 +775,7 @@ impl CompiledFilter {
             return Ok(Cell::Null);
         }
         let ordering = compare(left.as_ref(), right.as_ref())?;
-        Ok(Cell::Int(i64::from(match op {
-            BinaryOperator::Eq => ordering.is_eq(),
-            BinaryOperator::NotEq => !ordering.is_eq(),
-            BinaryOperator::Lt => ordering.is_lt(),
-            BinaryOperator::LtEq => !ordering.is_gt(),
-            BinaryOperator::Gt => ordering.is_gt(),
-            BinaryOperator::GtEq => !ordering.is_lt(),
-            _ => unreachable!("compiled filter comparison operator"),
-        })))
+        Ok(Cell::Int(i64::from(op.test(ordering))))
     }
 
     #[cfg(test)]
@@ -887,7 +832,7 @@ impl CompiledFilter {
     fn batch_comparison(
         left: &CompiledExpr,
         right: &CompiledExpr,
-        op: &BinaryOperator,
+        op: &ComparisonOp,
         row: crate::batch::BatchRow<'_>,
         context: EvalContext<'_>,
     ) -> Result<Option<bool>> {
@@ -896,15 +841,7 @@ impl CompiledFilter {
         let Some(ordering) = Self::batch_ordering(&left, &right)? else {
             return Ok(None);
         };
-        Ok(Some(match op {
-            BinaryOperator::Eq => ordering.is_eq(),
-            BinaryOperator::NotEq => !ordering.is_eq(),
-            BinaryOperator::Lt => ordering.is_lt(),
-            BinaryOperator::LtEq => !ordering.is_gt(),
-            BinaryOperator::Gt => ordering.is_gt(),
-            BinaryOperator::GtEq => !ordering.is_lt(),
-            _ => unreachable!("compiled filter comparison operator"),
-        }))
+        Ok(Some(op.test(ordering)))
     }
 
     #[cfg(test)]
@@ -984,15 +921,7 @@ impl CompiledFilter {
                 } else {
                     constant.cmp(&value)
                 };
-                match date.op {
-                    BinaryOperator::Eq => order.is_eq(),
-                    BinaryOperator::NotEq => !order.is_eq(),
-                    BinaryOperator::Lt => order.is_lt(),
-                    BinaryOperator::LtEq => !order.is_gt(),
-                    BinaryOperator::Gt => order.is_gt(),
-                    BinaryOperator::GtEq => !order.is_lt(),
-                    _ => unreachable!("compiled DATE comparison operator"),
-                }
+                date.op.test(order)
             });
         }
         if let CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) = &self.kind {
@@ -1045,9 +974,11 @@ impl CompiledFilter {
             };
             if let Some((column, value, reversed)) = operands
                 && let Some((values, valid)) = batch.signed_column_bits(column)
-                && let Some(selected) = Self::select_signed(values, valid, value, op, reversed)
             {
-                return Some(selected);
+                let op = if reversed { op.reversed() } else { *op };
+                return Some(Self::select_signed_where(values, valid, |v| {
+                    op.test(v.cmp(&value))
+                }));
             }
         }
         if let CompiledFilterKind::Between {
@@ -1150,17 +1081,6 @@ impl CompiledFilter {
                 _ => None,
             }
         }
-        fn test(order: Ordering, op: &BinaryOperator) -> Option<bool> {
-            Some(match op {
-                BinaryOperator::Eq => order.is_eq(),
-                BinaryOperator::NotEq => !order.is_eq(),
-                BinaryOperator::Lt => order.is_lt(),
-                BinaryOperator::LtEq => !order.is_gt(),
-                BinaryOperator::Gt => order.is_gt(),
-                BinaryOperator::GtEq => !order.is_lt(),
-                _ => return None,
-            })
-        }
         match &self.kind {
             CompiledFilterKind::Comparison { left, right, op } => {
                 let (column, value, reversed) = match (left, right) {
@@ -1168,12 +1088,9 @@ impl CompiledFilter {
                     (left, CompiledExpr::Column(column)) => (*column, constant(left)?, true),
                     _ => return None,
                 };
-                if !Self::comparison_operator(op) {
-                    return None;
-                }
                 batch.select_ordered_values(column, |item| {
                     let ord = order(item, value)?;
-                    test(if reversed { ord.reverse() } else { ord }, op)
+                    Some(op.test(if reversed { ord.reverse() } else { ord }))
                 })
             }
             CompiledFilterKind::Between {
@@ -1224,17 +1141,6 @@ impl CompiledFilter {
             };
             FixedDecimal::from_cell(value)
         }
-        fn test(order: Ordering, op: &BinaryOperator) -> Option<bool> {
-            Some(match op {
-                BinaryOperator::Eq => order.is_eq(),
-                BinaryOperator::NotEq => !order.is_eq(),
-                BinaryOperator::Lt => order.is_lt(),
-                BinaryOperator::LtEq => !order.is_gt(),
-                BinaryOperator::Gt => order.is_gt(),
-                BinaryOperator::GtEq => !order.is_lt(),
-                _ => return None,
-            })
-        }
         match &self.kind {
             CompiledFilterKind::Comparison { left, right, op } => {
                 let (column, value, reversed) = match (left, right) {
@@ -1242,12 +1148,9 @@ impl CompiledFilter {
                     (left, CompiledExpr::Column(column)) => (*column, constant(left)?, true),
                     _ => return None,
                 };
-                if !Self::comparison_operator(op) {
-                    return None;
-                }
                 batch.select_fixed_decimal(column, |item| {
                     let order = compare_fixed(item, value)?;
-                    test(if reversed { order.reverse() } else { order }, op)
+                    Some(op.test(if reversed { order.reverse() } else { order }))
                 })
             }
             CompiledFilterKind::Between {
@@ -1321,43 +1224,6 @@ impl CompiledFilter {
     }
 
     #[cfg(test)]
-    fn select_signed(
-        values: &[i64],
-        valid: Option<&[u64]>,
-        constant: i64,
-        op: &BinaryOperator,
-        reversed: bool,
-    ) -> Option<Vec<u32>> {
-        let mut selected = Vec::with_capacity(values.len());
-        macro_rules! collect {
-            ($operator:tt) => {{
-                if let Some(valid) = valid {
-                    for (index, value) in values.iter().enumerate() {
-                        if valid[index / 64] & (1 << (index % 64)) != 0 && *value $operator constant {
-                            selected.push(index as u32);
-                        }
-                    }
-                } else {
-                    for (index, value) in values.iter().enumerate() {
-                        if *value $operator constant {
-                            selected.push(index as u32);
-                        }
-                    }
-                }
-            }};
-        }
-        match (op, reversed) {
-            (BinaryOperator::Eq, _) => collect!(==),
-            (BinaryOperator::NotEq, _) => collect!(!=),
-            (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => collect!(<),
-            (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => collect!(<=),
-            (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => collect!(>),
-            (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => collect!(>=),
-            _ => return None,
-        }
-        Some(selected)
-    }
-
     #[cfg(test)]
     fn eval_where_batch(
         &self,
@@ -2148,10 +2014,6 @@ fn eval_string_function(
             .collect::<Result<Vec<_>>>()?;
         return crate::string_codecs::evaluate(name, &values, &kinds, context, recurse);
     }
-    if name == "crc32" {
-        crate::bind::validate_expr_in(expr, schema, context)?;
-        return crate::string_functions::crc32(recurse(values[0])?, context.cancel);
-    }
     if name == "binary" {
         crate::bind::validate_expr_in(expr, schema, context)?;
         let kind = crate::bind::validate_string_conversion(values[0], schema, context)?;
@@ -2192,7 +2054,14 @@ fn eval_string_function(
     if matches!(name, "aes_encrypt" | "aes_decrypt") {
         return crate::aes_functions::evaluate(name, &values, &kinds, context, recurse);
     }
-    crate::string_functions::evaluate(name, &values, &kinds, context.time_zone, recurse)
+    crate::string_functions::evaluate(
+        name,
+        &values,
+        &kinds,
+        context.time_zone,
+        context.cancel,
+        recurse,
+    )
 }
 
 fn eval_uncached(
@@ -3057,15 +2926,9 @@ fn eval_uncached(
                 );
             }
             let cmp = compare_expr(left, right, a, b, schema, context)?;
-            Ok(Cell::Int(i64::from(match op {
-                BinaryOperator::Eq => cmp.is_eq(),
-                BinaryOperator::NotEq => !cmp.is_eq(),
-                BinaryOperator::Lt => cmp.is_lt(),
-                BinaryOperator::LtEq => !cmp.is_gt(),
-                BinaryOperator::Gt => cmp.is_gt(),
-                BinaryOperator::GtEq => !cmp.is_lt(),
-                _ => return Err(Error::unsupported("operator is not implemented")),
-            })))
+            let op = comparison_op(op)
+                .ok_or_else(|| Error::unsupported("operator is not implemented"))?;
+            Ok(Cell::Int(i64::from(op.test(cmp))))
         }
         round @ (Expr::Ceil { expr: value, field } | Expr::Floor { expr: value, field }) => {
             crate::scalar_math::rounding_ast(field)?;
@@ -3124,6 +2987,7 @@ fn eval_uncached(
                 &values,
                 &kinds,
                 context.time_zone,
+                context.cancel,
                 recurse,
             )
         }
@@ -3852,17 +3716,18 @@ mod compact_filter_tests {
                                 (valid[i] && matches).then_some(i as u32)
                             })
                             .collect();
+                        let bound = comparison_op(op).unwrap();
+                        let bound = if reversed { bound.reversed() } else { bound };
                         assert_eq!(
-                            CompiledFilter::select_signed(&values, mask, constant, op, reversed),
-                            Some(expected)
+                            CompiledFilter::select_signed_where(&values, mask, |v| bound
+                                .test(v.cmp(&constant))),
+                            expected
                         );
                     }
                 }
             }
         }
-        assert!(
-            CompiledFilter::select_signed(&values, None, 0, &BinaryOperator::Plus, false).is_none()
-        );
+        assert!(comparison_op(&BinaryOperator::Plus).is_none());
     }
 
     #[test]
@@ -3934,12 +3799,12 @@ mod compact_filter_tests {
             lock_trace: None,
         };
         for op in [
-            BinaryOperator::Eq,
-            BinaryOperator::NotEq,
-            BinaryOperator::Lt,
-            BinaryOperator::LtEq,
-            BinaryOperator::Gt,
-            BinaryOperator::GtEq,
+            ComparisonOp::Eq,
+            ComparisonOp::NotEq,
+            ComparisonOp::Lt,
+            ComparisonOp::LtEq,
+            ComparisonOp::Gt,
+            ComparisonOp::GtEq,
         ] {
             for reversed in [false, true] {
                 let column = CompiledExpr::Column(0);
@@ -3953,11 +3818,7 @@ mod compact_filter_tests {
                     (column, constant)
                 };
                 let filter = CompiledFilter {
-                    kind: CompiledFilterKind::Comparison {
-                        left,
-                        right,
-                        op: op.clone(),
-                    },
+                    kind: CompiledFilterKind::Comparison { left, right, op },
                 };
                 let expected: Vec<u32> = (0..batch.rows())
                     .filter_map(|row| {
@@ -3988,11 +3849,11 @@ mod compact_filter_tests {
             kind: CompiledFilterKind::Or(vec![
                 CompiledFilter {
                     kind: CompiledFilterKind::And(vec![
-                        compare(BinaryOperator::GtEq, -3),
-                        compare(BinaryOperator::Lt, 0),
+                        compare(ComparisonOp::GtEq, -3),
+                        compare(ComparisonOp::Lt, 0),
                     ]),
                 },
-                compare(BinaryOperator::Eq, 7),
+                compare(ComparisonOp::Eq, 7),
             ]),
         };
         let expected: Vec<u32> = (0..batch.rows())
@@ -4008,7 +3869,7 @@ mod compact_filter_tests {
         assert_eq!(filter.select_signed_filter(&batch), Some(expected));
         let fallback = CompiledFilter {
             kind: CompiledFilterKind::And(vec![
-                compare(BinaryOperator::Eq, 0),
+                compare(ComparisonOp::Eq, 0),
                 CompiledFilter {
                     kind: CompiledFilterKind::Between {
                         value: CompiledExpr::Column(0),
@@ -4092,7 +3953,7 @@ mod compact_filter_tests {
                 kind: CompiledFilterKind::Comparison {
                     left: CompiledExpr::Column(0),
                     right: make("-12.3"),
-                    op: BinaryOperator::Eq,
+                    op: ComparisonOp::Eq,
                 },
             },
             CompiledFilter {
@@ -4116,14 +3977,14 @@ mod compact_filter_tests {
                         kind: CompiledFilterKind::Comparison {
                             left: make("0.00"),
                             right: CompiledExpr::Column(0),
-                            op: BinaryOperator::Gt,
+                            op: ComparisonOp::Gt,
                         },
                     },
                     CompiledFilter {
                         kind: CompiledFilterKind::Comparison {
                             left: CompiledExpr::Column(0),
                             right: make("7.10"),
-                            op: BinaryOperator::Eq,
+                            op: ComparisonOp::Eq,
                         },
                     },
                 ]),
@@ -4145,7 +4006,7 @@ mod compact_filter_tests {
             kind: CompiledFilterKind::Comparison {
                 left: CompiledExpr::Column(0),
                 right: make("0.00000000000000000000000000000000000001"),
-                op: BinaryOperator::Lt,
+                op: ComparisonOp::Lt,
             },
         };
         assert!(overflow.select_signed_filter(&decimals).is_none());
@@ -4195,12 +4056,12 @@ mod compact_filter_tests {
             }
             let mut filters = Vec::new();
             for op in [
-                BinaryOperator::Eq,
-                BinaryOperator::NotEq,
-                BinaryOperator::Lt,
-                BinaryOperator::LtEq,
-                BinaryOperator::Gt,
-                BinaryOperator::GtEq,
+                ComparisonOp::Eq,
+                ComparisonOp::NotEq,
+                ComparisonOp::Lt,
+                ComparisonOp::LtEq,
+                ComparisonOp::Gt,
+                ComparisonOp::GtEq,
             ] {
                 for reversed in [false, true] {
                     let column = CompiledExpr::Column(0);
@@ -4211,11 +4072,7 @@ mod compact_filter_tests {
                         (column, constant)
                     };
                     filters.push(CompiledFilter {
-                        kind: CompiledFilterKind::Comparison {
-                            left,
-                            right,
-                            op: op.clone(),
-                        },
+                        kind: CompiledFilterKind::Comparison { left, right, op },
                     });
                 }
             }
