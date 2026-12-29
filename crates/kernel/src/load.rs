@@ -676,7 +676,8 @@ fn s3_runtime() -> Result<&'static tokio::runtime::Runtime> {
         std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| {
-            tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
                 .map_err(|_| ())
@@ -689,6 +690,13 @@ fn bounded_s3_read(options: &S3Options, cancel: &AtomicBool) -> Result<Bytes> {
     check_cancel(cancel)?;
     let runtime = s3_runtime()?;
     runtime.block_on(async {
+        static S3_ADMISSION: std::sync::OnceLock<tokio::sync::Semaphore> =
+            std::sync::OnceLock::new();
+        let _permit = S3_ADMISSION
+            .get_or_init(|| tokio::sync::Semaphore::new(2))
+            .acquire()
+            .await
+            .map_err(|_| object_failure())?;
         let request = tokio::time::timeout(REQUEST_TIMEOUT, s3_request(options));
         tokio::pin!(request);
         let mut interval = tokio::time::interval(Duration::from_millis(10));

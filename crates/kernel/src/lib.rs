@@ -30,7 +30,7 @@ mod keys;
 mod labels;
 mod like;
 mod load;
-mod lock_order;
+pub mod lock_order;
 mod number_format;
 mod numeric_cast;
 mod object_ids;

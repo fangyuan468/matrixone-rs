@@ -65,6 +65,9 @@ impl Engine {
         .map_err(storage)?;
         let named_snapshots_checked =
             crate::storage::column_catalog::inspect_named_roots_full(&view).map_err(storage)?;
+        drop(view);
+        let tx = db.begin_write().map_err(storage)?;
+        crate::ivfflat::verify_version(&tx)?;
         Ok(VerifyReport {
             format_version: crate::storage::STORAGE_FORMAT_VERSION,
             tables_checked: stats.tables,

@@ -3,16 +3,19 @@ use mors_kernel::engine::{
     AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Reply, Session,
     TransactionIsolation, UserSessionIdentity,
 };
+use mors_kernel::lock_order::{LockLevel, OrderedMutex, OrderedRwLock};
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::sync::Mutex;
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
-        Arc, LazyLock, Mutex, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
 };
@@ -20,11 +23,35 @@ use std::{
 static DIRECT_COLUMN_STREAM_HITS: AtomicU64 = AtomicU64::new(0);
 static ROW_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
 static MIDSTREAM_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_TYPED_WORKERS: AtomicUsize = AtomicUsize::new(0);
+const MAX_TYPED_WORKERS: usize = 16;
+
+struct TypedWorkerPermit;
+impl TypedWorkerPermit {
+    fn acquire() -> Self {
+        loop {
+            let active = ACTIVE_TYPED_WORKERS.load(Ordering::Acquire);
+            if active < MAX_TYPED_WORKERS
+                && ACTIVE_TYPED_WORKERS
+                    .compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                return Self;
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+impl Drop for TypedWorkerPermit {
+    fn drop(&mut self) {
+        ACTIVE_TYPED_WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 struct Connection {
-    state: Mutex<Session>,
+    state: OrderedMutex<Session>,
     // One unsent result per connection. Lock session, then this.
-    pending: Mutex<Option<Pending>>,
+    pending: OrderedMutex<Option<Pending>>,
     engine: Arc<Engine>,
     cancel: Arc<AtomicBool>,
     closed: AtomicBool,
@@ -39,6 +66,9 @@ enum PendingPayload {
     PreEncodedBatches {
         batches: VecDeque<Vec<u8>>,
         bytes: typed_batch::PendingBytesGuard,
+    },
+    Streaming {
+        receiver: Receiver<typed_batch::StreamMessage>,
     },
 }
 
@@ -128,14 +158,14 @@ impl BufferRegistry {
 
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 // Lock ordering when taking more than one map: ENGINES -> SESSIONS.
-static ENGINES: LazyLock<Mutex<BTreeMap<u64, Arc<Engine>>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
-static SESSIONS: LazyLock<RwLock<BTreeMap<u64, Arc<Connection>>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-static BUFFERS: LazyLock<Mutex<BufferRegistry>> =
-    LazyLock::new(|| Mutex::new(BufferRegistry::default()));
-static LOADS: LazyLock<Mutex<BTreeMap<u64, LocalStream>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+static ENGINES: LazyLock<OrderedMutex<BTreeMap<u64, Arc<Engine>>>> =
+    LazyLock::new(|| OrderedMutex::new(LockLevel::BridgeEngines, BTreeMap::new()));
+static SESSIONS: LazyLock<OrderedRwLock<BTreeMap<u64, Arc<Connection>>>> =
+    LazyLock::new(|| OrderedRwLock::new(LockLevel::BridgeSessions, BTreeMap::new()));
+static BUFFERS: LazyLock<OrderedMutex<BufferRegistry>> =
+    LazyLock::new(|| OrderedMutex::new(LockLevel::BridgeBuffers, BufferRegistry::default()));
+static LOADS: LazyLock<OrderedMutex<BTreeMap<u64, LocalStream>>> =
+    LazyLock::new(|| OrderedMutex::new(LockLevel::BridgeLoads, BTreeMap::new()));
 
 struct LocalStream {
     sender: SyncSender<Option<Vec<u8>>>,
@@ -193,28 +223,33 @@ fn next_handle_id() -> Result<u64> {
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| internal("native handle space exhausted"))
 }
-fn engines() -> Result<std::sync::MutexGuard<'static, BTreeMap<u64, Arc<Engine>>>> {
+fn engines()
+-> Result<mors_kernel::lock_order::OrderedMutexGuard<'static, BTreeMap<u64, Arc<Engine>>>> {
     ENGINES
         .lock()
         .map_err(|_| internal("native engine registry is poisoned"))
 }
-fn sessions_read() -> Result<std::sync::RwLockReadGuard<'static, BTreeMap<u64, Arc<Connection>>>> {
+fn sessions_read()
+-> Result<mors_kernel::lock_order::OrderedRwLockReadGuard<'static, BTreeMap<u64, Arc<Connection>>>>
+{
     SESSIONS
         .read()
         .map_err(|_| internal("native session registry is poisoned"))
 }
-fn sessions_write() -> Result<std::sync::RwLockWriteGuard<'static, BTreeMap<u64, Arc<Connection>>>>
+fn sessions_write()
+-> Result<mors_kernel::lock_order::OrderedRwLockWriteGuard<'static, BTreeMap<u64, Arc<Connection>>>>
 {
     SESSIONS
         .write()
         .map_err(|_| internal("native session registry is poisoned"))
 }
-fn buffers() -> Result<std::sync::MutexGuard<'static, BufferRegistry>> {
+fn buffers() -> Result<mors_kernel::lock_order::OrderedMutexGuard<'static, BufferRegistry>> {
     BUFFERS
         .lock()
         .map_err(|_| internal("native buffer registry is poisoned"))
 }
-fn loads() -> Result<std::sync::MutexGuard<'static, BTreeMap<u64, LocalStream>>> {
+fn loads() -> Result<mors_kernel::lock_order::OrderedMutexGuard<'static, BTreeMap<u64, LocalStream>>>
+{
     LOADS
         .lock()
         .map_err(|_| internal("native stream registry is poisoned"))
@@ -383,8 +418,8 @@ fn open_session(
     }
     let connection = Arc::new(Connection {
         cancel: session.cancel.clone(),
-        state: Mutex::new(session),
-        pending: Mutex::new(None),
+        state: OrderedMutex::new(LockLevel::BridgeSessionState, session),
+        pending: OrderedMutex::new(LockLevel::BridgePending, None),
         engine,
         closed: AtomicBool::new(false),
     });
@@ -488,6 +523,112 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 if typed {
                     session.validate_typed_select(&sql, &params)?;
                 }
+                if typed && !prepare {
+                    let (sender, receiver) = mpsc::sync_channel(2);
+                    *connection
+                        .pending
+                        .lock()
+                        .map_err(|_| internal("session poisoned"))? = Some(Pending {
+                        payload: PendingPayload::Streaming { receiver },
+                        stage: 2,
+                        sequence: 1,
+                        status: TypedStatus::default(),
+                    });
+                    let worker_connection = Arc::clone(&connection);
+                    let worker_sql = sql;
+                    let worker_params = params;
+                    let error_sender = sender.clone();
+                    let worker_permit = TypedWorkerPermit::acquire();
+                    std::thread::Builder::new()
+                        .name("mors-typed-result".to_owned())
+                        .spawn(move || {
+                            let _worker_permit = worker_permit;
+                            let result = catch_unwind(AssertUnwindSafe(|| {
+                                let mut session = worker_connection
+                                    .state
+                                    .lock()
+                                    .map_err(|_| internal("session poisoned"))?;
+                                let mut sink = typed_batch::TypedBatchSink::new_streaming(sender);
+                                let receiver = Some(
+                                    &mut sink as &mut dyn mors_kernel::engine::ColumnResultSink,
+                                );
+                                let reply = if prepared_execution {
+                                    session.execute_prepared_with_sink(
+                                        &worker_sql,
+                                        &worker_params,
+                                        receiver,
+                                    )?
+                                } else {
+                                    session.execute_with_sink(
+                                        &worker_sql,
+                                        &worker_params,
+                                        false,
+                                        receiver,
+                                    )?
+                                };
+                                if !sink.is_active() {
+                                    return Err(Error::unsupported(
+                                        "typed_batch result cannot use streaming path",
+                                    ));
+                                }
+                                let status = typed_batch::StreamStatus {
+                                    affected: reply.affected,
+                                    insert_id: reply.insert_id,
+                                    in_transaction: reply.in_transaction,
+                                    autocommit: reply.autocommit,
+                                    wait_timeout: reply.wait_timeout,
+                                };
+                                sink.finish_streaming(status)
+                            }));
+                            match result {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => {
+                                    let _ =
+                                        error_sender.send(typed_batch::StreamMessage::Error(error));
+                                }
+                                Err(_) => {
+                                    let _ = error_sender.send(typed_batch::StreamMessage::Error(
+                                        internal("native panic in typed result worker"),
+                                    ));
+                                }
+                            }
+                        })
+                        .map_err(|_| internal("unable to start typed result worker"))?;
+                    drop(session);
+                    let first = {
+                        let mut pending = connection
+                            .pending
+                            .lock()
+                            .map_err(|_| internal("session poisoned"))?;
+                        let Some(Pending {
+                            payload: PendingPayload::Streaming { receiver },
+                            stage,
+                            sequence,
+                            status,
+                        }) = pending.take()
+                        else {
+                            return Err(internal("typed result stream disappeared"));
+                        };
+                        let message = receiver
+                            .recv()
+                            .map_err(|_| internal("typed result worker stopped"))?;
+                        match message {
+                            typed_batch::StreamMessage::Schema(schema) => {
+                                *pending = Some(Pending {
+                                    payload: PendingPayload::Streaming { receiver },
+                                    stage,
+                                    sequence,
+                                    status,
+                                });
+                                schema
+                            }
+                            typed_batch::StreamMessage::Error(error) => return Err(error),
+                            _ => return Err(internal("typed result stream protocol error")),
+                        }
+                    };
+                    DIRECT_COLUMN_STREAM_HITS.fetch_add(1, Ordering::Relaxed);
+                    return Ok(first);
+                }
                 let mut sink = if typed {
                     Some(typed_batch::TypedBatchSink::new_strict())
                 } else if adaptive {
@@ -549,10 +690,6 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
         }
         Request::Fetch { handle } => {
             let connection = connection(handle)?;
-            let session = connection
-                .state
-                .lock()
-                .map_err(|_| internal("session poisoned"))?;
             if connection.closed.load(Ordering::Acquire) {
                 return Err(invalid());
             }
@@ -565,6 +702,58 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .take()
                     .ok_or_else(|| internal("no result continuation"))?
             };
+            if let PendingPayload::Streaming { receiver } = stored.payload {
+                let message = receiver
+                    .recv()
+                    .map_err(|_| internal("typed result worker stopped"))?;
+                return match message {
+                    typed_batch::StreamMessage::Frame(frame) => {
+                        let sequence = stored.sequence + 1;
+                        connection
+                            .pending
+                            .lock()
+                            .map_err(|_| internal("session poisoned"))?
+                            .replace(Pending {
+                                payload: PendingPayload::Streaming { receiver },
+                                stage: 2,
+                                sequence,
+                                status: stored.status,
+                            });
+                        Ok(frame.bytes)
+                    }
+                    typed_batch::StreamMessage::End(stream_status) => {
+                        let status = TypedStatus {
+                            affected: stream_status.affected,
+                            insert_id: stream_status.insert_id,
+                            in_transaction: stream_status.in_transaction,
+                            autocommit: stream_status.autocommit,
+                            wait_timeout: stream_status.wait_timeout,
+                        };
+                        connection
+                            .pending
+                            .lock()
+                            .map_err(|_| internal("session poisoned"))?
+                            .replace(Pending {
+                                payload: PendingPayload::Reply {
+                                    reply: Reply::default(),
+                                    _bytes: typed_batch::PendingBytesGuard::default(),
+                                },
+                                stage: 4,
+                                sequence: stored.sequence + 1,
+                                status,
+                            });
+                        Ok(typed_batch::encode_status(status, stored.sequence))
+                    }
+                    typed_batch::StreamMessage::Error(error) => Err(error),
+                    typed_batch::StreamMessage::Schema(_) => {
+                        Err(internal("typed result stream protocol error"))
+                    }
+                };
+            }
+            let session = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
             let value = match stored.payload {
                 PendingPayload::Reply { reply, _bytes } => {
                     drop(_bytes);
@@ -605,6 +794,9 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                         status: stored.status,
                     });
                     Ok(frame)
+                }
+                PendingPayload::Streaming { .. } => {
+                    Err(internal("typed result stream was consumed concurrently"))
                 }
             };
             drop(session);

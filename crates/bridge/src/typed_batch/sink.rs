@@ -6,6 +6,7 @@ use mors_kernel::engine::{
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::SyncSender;
 
 const MAX_PENDING_TYPED_BYTES: usize = 128 * 1024 * 1024;
 static PENDING_TYPED_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -36,6 +37,27 @@ pub(crate) fn set_pending_typed_limit_for_test(limit: usize) {
 #[derive(Default)]
 pub(crate) struct PendingBytesGuard {
     bytes: usize,
+}
+
+pub(crate) struct StreamFrame {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) _reservation: PendingBytesGuard,
+}
+
+pub(crate) enum StreamMessage {
+    Schema(Vec<u8>),
+    Frame(StreamFrame),
+    End(StreamStatus),
+    Error(Error),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StreamStatus {
+    pub(crate) affected: u64,
+    pub(crate) insert_id: u64,
+    pub(crate) in_transaction: bool,
+    pub(crate) autocommit: bool,
+    pub(crate) wait_timeout: u64,
 }
 
 impl PendingBytesGuard {
@@ -143,6 +165,9 @@ pub(crate) struct TypedBatchSink {
     finished: VecDeque<Vec<u8>>,
     pending_bytes: PendingBytesGuard,
     pending_limit_exceeded: bool,
+    stream: Option<SyncSender<StreamMessage>>,
+    sequence: u64,
+    schema_sent: bool,
 }
 impl TypedBatchSink {
     pub(crate) fn new_adaptive() -> Self {
@@ -154,6 +179,12 @@ impl TypedBatchSink {
     pub(crate) fn new_strict() -> Self {
         Self::default()
     }
+    pub(crate) fn new_streaming(sender: SyncSender<StreamMessage>) -> Self {
+        Self {
+            stream: Some(sender),
+            ..Self::default()
+        }
+    }
     pub(crate) fn is_active(&self) -> bool {
         self.active
     }
@@ -163,7 +194,8 @@ impl TypedBatchSink {
 
     fn seal_batch(&mut self) -> KernelResult<()> {
         // No consumer can pop a frame until finish returns.
-        let seq = self.finished.len() as u64 + 1;
+        self.sequence += 1;
+        let seq = self.sequence;
         let size = self.total + overhead(self.batch.len(), self.vars, self.batch_rows);
         if let Err(err) = self.pending_bytes.try_reserve(size) {
             self.pending_limit_exceeded = true;
@@ -176,7 +208,23 @@ impl TypedBatchSink {
             col.seal(&mut out)
         }
         debug_assert_eq!(out.len(), size);
-        self.finished.push_back(out);
+        if let Some(sender) = &self.stream {
+            if !self.schema_sent {
+                sender
+                    .send(StreamMessage::Schema(self.schema_frame.clone()))
+                    .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))?;
+                self.schema_sent = true;
+            }
+            let frame = StreamFrame {
+                bytes: out,
+                _reservation: std::mem::take(&mut self.pending_bytes),
+            };
+            sender
+                .send(StreamMessage::Frame(frame))
+                .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))?;
+        } else {
+            self.finished.push_back(out);
+        }
         self.batch_rows = 0;
         self.total = 0;
         Ok(())
@@ -191,6 +239,24 @@ impl TypedBatchSink {
             self.seal_batch()?;
         }
         Ok((self.schema_frame, self.finished, self.pending_bytes))
+    }
+
+    pub(crate) fn finish_streaming(mut self, status: StreamStatus) -> KernelResult<()> {
+        if self.batch_rows != 0 {
+            self.seal_batch()?;
+        }
+        let sender = self
+            .stream
+            .take()
+            .ok_or_else(|| Error::unsupported("typed stream is inactive"))?;
+        if !self.schema_sent {
+            sender
+                .send(StreamMessage::Schema(self.schema_frame.clone()))
+                .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))?;
+        }
+        sender
+            .send(StreamMessage::End(status))
+            .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))
     }
 
     fn admit(&mut self, row: &mut Vec<RowCell<'_>>, scratch: &[Vec<u8>]) -> KernelResult<()> {

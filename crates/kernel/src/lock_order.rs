@@ -13,7 +13,13 @@ use std::sync::{
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum LockLevel {
+pub enum LockLevel {
+    BridgeEngines,
+    BridgeSessions,
+    BridgeBuffers,
+    BridgeLoads,
+    BridgeSessionState,
+    BridgePending,
     AdminSessions,
     TemporaryDatabaseVersions,
     QueryResultGlobals,
@@ -134,12 +140,12 @@ pub(crate) use inner::{LockOrderGuard, check_can_enter, enter, enter_nonblocking
 /// A `Mutex<T>` paired with a compile-time `LockLevel` so callers cannot forget
 /// to verify lock ordering or leave stale frames on the thread-local stack
 /// across `Condvar::wait_timeout`.
-pub(crate) struct OrderedMutex<T> {
+pub struct OrderedMutex<T> {
     level: LockLevel,
     inner: Mutex<T>,
 }
 
-pub(crate) struct OrderedMutexGuard<'a, T> {
+pub struct OrderedMutexGuard<'a, T> {
     // Field drop order matters: release the underlying mutex before popping
     // the thread-local lock-order stack frame.
     guard: MutexGuard<'a, T>,
@@ -148,14 +154,14 @@ pub(crate) struct OrderedMutexGuard<'a, T> {
 }
 
 impl<T> OrderedMutex<T> {
-    pub(crate) const fn new(level: LockLevel, value: T) -> Self {
+    pub const fn new(level: LockLevel, value: T) -> Self {
         Self {
             level,
             inner: Mutex::new(value),
         }
     }
 
-    pub(crate) fn lock(&self) -> LockResult<OrderedMutexGuard<'_, T>> {
+    pub fn lock(&self) -> LockResult<OrderedMutexGuard<'_, T>> {
         let order = enter(self.level);
         match self.inner.lock() {
             Ok(guard) => Ok(OrderedMutexGuard {
@@ -174,7 +180,7 @@ impl<T> OrderedMutex<T> {
     /// Non-blocking try_lock never waits, so it cannot participate in a lock-order
     /// deadlock; if acquired, it still pushes the level onto the thread-local stack
     /// so subsequent nested blocking acquisitions are validated.
-    pub(crate) fn try_lock(&self) -> TryLockResult<OrderedMutexGuard<'_, T>> {
+    pub fn try_lock(&self) -> TryLockResult<OrderedMutexGuard<'_, T>> {
         match self.inner.try_lock() {
             Ok(guard) => Ok(OrderedMutexGuard {
                 guard,
@@ -192,7 +198,7 @@ impl<T> OrderedMutex<T> {
         }
     }
 
-    pub(crate) fn into_inner(self) -> LockResult<T> {
+    pub fn into_inner(self) -> LockResult<T> {
         self.inner.into_inner()
     }
 
@@ -304,31 +310,31 @@ impl<T> OrderedMutex<T> {
 
 /// An `RwLock<T>` paired with a compile-time `LockLevel` so every blocking read
 /// and write acquisition is checked against the canonical lock hierarchy.
-pub(crate) struct OrderedRwLock<T> {
+pub struct OrderedRwLock<T> {
     level: LockLevel,
     inner: RwLock<T>,
 }
 
-pub(crate) struct OrderedRwLockReadGuard<'a, T> {
+pub struct OrderedRwLockReadGuard<'a, T> {
     // Release the underlying lock before popping the lock-order frame.
     guard: RwLockReadGuard<'a, T>,
     _order: Option<LockOrderGuard>,
 }
 
-pub(crate) struct OrderedRwLockWriteGuard<'a, T> {
+pub struct OrderedRwLockWriteGuard<'a, T> {
     guard: RwLockWriteGuard<'a, T>,
     _order: LockOrderGuard,
 }
 
 impl<T> OrderedRwLock<T> {
-    pub(crate) const fn new(level: LockLevel, value: T) -> Self {
+    pub const fn new(level: LockLevel, value: T) -> Self {
         Self {
             level,
             inner: RwLock::new(value),
         }
     }
 
-    pub(crate) fn read(&self) -> LockResult<OrderedRwLockReadGuard<'_, T>> {
+    pub fn read(&self) -> LockResult<OrderedRwLockReadGuard<'_, T>> {
         let order = enter(self.level);
         match self.inner.read() {
             Ok(guard) => Ok(OrderedRwLockReadGuard {
@@ -342,7 +348,7 @@ impl<T> OrderedRwLock<T> {
         }
     }
 
-    pub(crate) fn try_read(&self) -> TryLockResult<OrderedRwLockReadGuard<'_, T>> {
+    pub fn try_read(&self) -> TryLockResult<OrderedRwLockReadGuard<'_, T>> {
         match self.inner.try_read() {
             Ok(guard) => Ok(OrderedRwLockReadGuard {
                 guard,
@@ -358,7 +364,7 @@ impl<T> OrderedRwLock<T> {
         }
     }
 
-    pub(crate) fn write(&self) -> LockResult<OrderedRwLockWriteGuard<'_, T>> {
+    pub fn write(&self) -> LockResult<OrderedRwLockWriteGuard<'_, T>> {
         let order = enter(self.level);
         match self.inner.write() {
             Ok(guard) => Ok(OrderedRwLockWriteGuard {

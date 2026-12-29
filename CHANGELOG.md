@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-30 — 并发边界、启动校验和桥接锁序
+
+- S3 LOAD DATA 使用双 worker Tokio runtime，并以两个并发许可限制对象请求，保留取消和超时轮询。
+- MOBJ 大目录超过分片预算时直接跳过缓存，避免驱逐健康条目。后台目录同步改用进程级有界同步线程池。
+- Engine 启动只检查 IVFFlat 元数据表，条目、位置和质心一致性检查移至 `Engine::verify_storage`。
+- bridge 的引擎、会话、缓冲、LOAD、会话状态和 pending 锁接入内核锁序检查。
+- TypedBatch 结果通过最多 16 个后台执行槽和两帧有界通道流式交付，Fetch 释放对应批次的全局字节预算，避免整条结果预编码后才返回首帧。
+- MOBJ 缓存只保留目录和路径，读取与校验按需打开文件，避免十万对象压力测试耗尽 macOS 文件描述符。
+- 定向验证通过 MOBJ 大目录缓存回归、存储启动与 VERIFY 回归、bridge 18 项单元测试。RocksDB fork 现有生命周期 warning 仍存在，未在本次修改中处理。
+
 ### 2026-12-30 — 逻辑计划、表达式和工作线程
 
 - [查询编译器](docs/adr/0222-bound-query-and-workers.md)直接绑定和优化逻辑计划。准备时描述列，执行和 EXPLAIN 时生成物理算子。安全的派生表和 UNION ALL 可裁剪列并下推过滤条件，部分连接可裁剪两侧输入，窗口和 APPLY 跟踪所需列。

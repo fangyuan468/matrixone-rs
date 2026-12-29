@@ -9,7 +9,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, TryLockError};
+use std::sync::{Arc, OnceLock, TryLockError, mpsc};
 
 const HEADER: u64 = 32;
 const ENTRY: u64 = 32;
@@ -54,7 +54,7 @@ impl FileIdentity {
 }
 
 struct CachedObject {
-    file: File,
+    path: PathBuf,
     identity: FileIdentity,
     version: u16,
     count: u64,
@@ -96,6 +96,12 @@ impl ObjectCache {
     }
     fn insert(&mut self, path: PathBuf, entry: Arc<CachedObject>) {
         self.remove(&path);
+        // A single directory larger than the shard budget is intentionally
+        // uncached. Evicting healthy entries cannot make this entry fit and
+        // would turn every access into a shard-wide cache flush.
+        if entry.directory.len() > SHARD_CACHE_BYTES {
+            return;
+        }
         while self.entries.len() >= SHARD_CACHE_HANDLES
             || self.bytes + entry.directory.len() > SHARD_CACHE_BYTES
         {
@@ -294,7 +300,7 @@ fn cached_object_with_io(
     directory.resize(size, 0);
     scan_io(io, || file.read_exact_at(&mut directory, directory_offset))?;
     let entry = Arc::new(CachedObject {
-        file,
+        path: path.to_owned(),
         identity,
         version,
         count,
@@ -453,26 +459,69 @@ fn footer(offset: u64, count: u32) -> [u8; 32] {
     out
 }
 
+type SyncJob = Box<dyn FnOnce() -> io::Result<()> + Send + 'static>;
+
+struct SyncPool {
+    sender: mpsc::SyncSender<(SyncJob, mpsc::Sender<io::Result<()>>)>,
+}
+
+impl SyncPool {
+    fn shared() -> &'static Self {
+        static POOL: OnceLock<SyncPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            const WORKERS: usize = 4;
+            const QUEUE: usize = 8;
+            let (sender, receiver) =
+                mpsc::sync_channel::<(SyncJob, mpsc::Sender<io::Result<()>>)>(QUEUE);
+            let receiver = Arc::new(std::sync::Mutex::new(receiver));
+            for index in 0..WORKERS {
+                let receiver = Arc::clone(&receiver);
+                std::thread::Builder::new()
+                    .name(format!("mobj-sync-{index}"))
+                    .stack_size(128 * 1024)
+                    .spawn(move || {
+                        loop {
+                            let Ok((job, result)) = receiver
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .recv()
+                            else {
+                                break;
+                            };
+                            let _ = result.send(job());
+                        }
+                    })
+                    .expect("mobj sync worker pool must start");
+            }
+            SyncPool { sender }
+        })
+    }
+
+    fn submit(&self, job: SyncJob) -> io::Result<mpsc::Receiver<io::Result<()>>> {
+        let (result, receiver) = mpsc::channel();
+        self.sender
+            .send((job, result))
+            .map_err(|_| io::Error::other("object sync worker pool stopped"))?;
+        Ok(receiver)
+    }
+}
+
 pub(crate) enum PendingLink {
     Ready(Box<dyn FnOnce() -> io::Result<()> + Send>),
-    Running(std::thread::JoinHandle<io::Result<()>>),
+    Running(mpsc::Receiver<io::Result<()>>),
 }
 
 impl PendingLink {
     pub(crate) fn start(self) -> io::Result<Self> {
         match self {
-            Self::Ready(job) => std::thread::Builder::new()
-                .name("mobj-sync".into())
-                .stack_size(128 * 1024)
-                .spawn(job)
-                .map(Self::Running),
+            Self::Ready(job) => SyncPool::shared().submit(job).map(Self::Running),
             running => Ok(running),
         }
     }
     pub(crate) fn join(self) -> io::Result<()> {
         match self {
-            Self::Running(handle) => handle
-                .join()
+            Self::Running(receiver) => receiver
+                .recv()
                 .unwrap_or_else(|_| Err(io::Error::other("object sync task panicked"))),
             Self::Ready(job) => job(),
         }
@@ -785,8 +834,9 @@ impl ColumnObjects {
         if object.version != OBJECT_VERSION {
             return Err(invalid("unsupported object version"));
         }
+        let file = scan_io(io, || File::open(&object.path))?;
         let mut entry = [0; 32];
-        scan_io(io, || object.file.read_exact_at(&mut entry, entry_offset))?;
+        scan_io(io, || file.read_exact_at(&mut entry, entry_offset))?;
         if entry != entry_header(range) {
             return Err(invalid("object range identity or checksum mismatch"));
         }
@@ -795,7 +845,7 @@ impl ColumnObjects {
             .try_reserve_exact(len)
             .map_err(|_| input("column allocation failed"))?;
         bytes.resize(len, 0);
-        scan_io(io, || object.file.read_exact_at(&mut bytes, range.offset))?;
+        scan_io(io, || file.read_exact_at(&mut bytes, range.offset))?;
         #[cfg(test)]
         if FAIL_AFTER_PAYLOAD_ONCE.swap(false, Ordering::AcqRel) {
             return Err(invalid("injected object checksum failure"));
@@ -834,6 +884,7 @@ fn verify_cached_range_metadata(
     directory_used: usize,
     io: Option<&ScanIo<'_>>,
 ) -> io::Result<()> {
+    let file = scan_io(io, || File::open(&object.path))?;
     if end > object.identity.len {
         return Err(invalid("invalid object range"));
     }
@@ -857,18 +908,16 @@ fn verify_cached_range_metadata(
         scan_io(io, || {
             let mut bytes = [0; 32];
             let count = object.count as u32;
-            object.file.read_exact_at(&mut bytes, 0)?;
+            file.read_exact_at(&mut bytes, 0)?;
             if bytes != object_header(range.object_id, count, object.identity.len, object.version) {
                 return Err(invalid("invalid cached object header"));
             }
-            object
-                .file
-                .read_exact_at(&mut bytes, object.identity.len - FOOTER)?;
+            file.read_exact_at(&mut bytes, object.identity.len - FOOTER)?;
             if bytes != footer(object.directory_offset, count) {
                 return Err(invalid("invalid cached object footer"));
             }
             let mut entry = [0; DIRECTORY_ENTRY as usize];
-            object.file.read_exact_at(
+            file.read_exact_at(
                 &mut entry,
                 object.directory_offset + u64::from(index) * DIRECTORY_ENTRY,
             )?;
@@ -1110,11 +1159,15 @@ mod tests {
             .remove(0);
         let path = objects.path(1);
         let object = cached_object(&path, 1, 4096).unwrap().0;
-        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
         let end = range.offset + range.len;
         for offset in [0, object.directory_offset, object.identity.len - 1] {
             let mut original = [0];
-            object.file.read_exact_at(&mut original, offset).unwrap();
+            file.read_exact_at(&mut original, offset).unwrap();
             file.write_all_at(&[original[0] ^ 1], offset).unwrap();
             assert_eq!(
                 verify_cached_range_metadata(&object, &range, end, 0, None)
@@ -1303,6 +1356,30 @@ mod tests {
         assert!(cache_metrics_for_test().3 > metrics_before_error.3);
         let p1 = objects.path(1);
         assert!(!cache_for(&p1).lock().unwrap().entries.contains_key(&p1));
+    }
+
+    #[test]
+    fn oversized_directory_does_not_flush_shard() {
+        let dir = TestDir::new();
+        let path = dir.0.join("cache-entry");
+        File::create(&path).unwrap();
+        let identity = FileIdentity::from_metadata(&fs::metadata(&path).unwrap());
+        let cached = |size| {
+            Arc::new(CachedObject {
+                path: path.clone(),
+                identity,
+                version: OBJECT_VERSION,
+                count: 1,
+                directory_offset: 0,
+                directory: vec![0; size],
+            })
+        };
+        let mut cache = ObjectCache::default();
+        cache.insert(PathBuf::from("healthy"), cached(16));
+        cache.insert(PathBuf::from("oversized"), cached(SHARD_CACHE_BYTES + 1));
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key(Path::new("healthy")));
+        assert_eq!(cache.bytes, 16);
     }
 
     #[test]
