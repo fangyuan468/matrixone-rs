@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="#docker-快速开始">本地试跑</a> ·
+  <a href="#已验证的场景">已验证的场景</a> ·
   <a href="#和-matrixone-有什么不同">与 MO 对比</a> ·
   <a href="#一条-sql-看懂向量化">向量化执行</a> ·
   <a href="#与-matrixone-429-对比">历史性能</a> ·
@@ -26,7 +27,18 @@ flowchart LR
 ```
 
 > [!IMPORTANT]
-> **单机 Alpha，适合在独立空库中试用。** 当前服务按读已提交（READ COMMITTED）执行。部分 SQL、权限和错误码仍与 MO 有差异，尚未通过生产替换验收。请勿挂载现有 MO 数据目录。
+> **单机 Alpha，适合在独立空库中试用。** Docker 默认使用读已提交（READ COMMITTED）。部分 SQL、权限和错误码仍与 MO 有差异，尚未通过生产替换验收。请勿挂载现有 MO 数据目录。
+
+## 已验证的场景
+
+以下场景分别在[兼容矩阵](docs/compatibility.md)标注的版本上验证。普通查询、SQL `PREPARE` 和 MySQL 二进制预处理是三种不同的执行入口。
+
+| 想做什么 | 已验证的范围 | 仍需注意 |
+|---|---|---|
+| [按另一张表的记录更新或删除数据](docs/compatibility.md#e14-write-exists) | 单目标 `UPDATE` 和 `DELETE` 的 `WHERE` 可用 `EXISTS` 或 `NOT EXISTS`。三种入口都测过事务内回读、回滚和撤权 | 重复键等错误的 SQLSTATE 与 MO 仍有差异 |
+| [在事务中重复读取同一份数据](docs/adr/0203-service-repeatable-read.md) | 服务可选可重复读（REPEATABLE READ），已验证固定快照、读取自己的写入和提交冲突 | 部分写入无法保持原快照时会被拒绝 |
+| [按向量相似度排序](docs/compatibility.md#d13a-cosine) | 余弦距离查询覆盖精确计算和 IVFFlat 索引 | 只搜索部分分桶可能漏掉近邻。尚不支持 HNSW 索引 |
+| [运行 MOI 应用](docs/compatibility.md#e14-moi) | 在隔离空库中验证了登录、创建工作区、保存工作流，以及重启后读取内置 JQ 作业结果 | 测试跳过了默认资源初始化，应用内建表仍受阻 |
 
 ## 和 MatrixOne 有什么不同
 
@@ -65,6 +77,10 @@ SUM                    380
 
 **向量化**指扫描、过滤、聚合等步骤之间按批传递数据。内核的[常规批次](crates/kernel/src/batch.rs)可容纳 **1,024 行**。乘法仍然要做，按批处理能减少逐行调用的开销。遇到排序等需要看完整输入的操作，执行器仍可能需要暂存数据。
 
+对于例子中的 `qty >= 3`，[过滤算子](crates/kernel/src/execute/expression.rs)可以直接比较整型列和常量，记录满足条件的行位置。后续计算只处理选中的三行。
+
+查询结果也能按批传递。对普通查询和二进制预处理执行，Rust 将支持的结果列编码成[二进制列批](docs/adr/0206-typed-select-result-bridge.md)，Go 网关边读取边写出 MySQL 结果行。没有结果集或遇到不支持的列类型时，内部仍用 JSON。客户端沿用 MySQL 协议。
+
 **向量化执行**讲的是数据库怎样计算，**向量检索**讲的是用户要查什么。比如用 `l2_distance` 找出最相近的商品，就是一次向量检索。普通订单表没有向量字段，也能用向量化执行。
 
 ## Docker 快速开始
@@ -81,7 +97,7 @@ docker compose -f deploy/docker-compose.yaml up -d --build --wait
 mysql --ssl-mode=DISABLED -h 127.0.0.1 -P 16001 -u root -p default
 ```
 
-连接后粘贴上面的[订单示例](#一条-sql-看懂向量化)，应得到 `revenue = 380`。当前对这条单表聚合执行 `EXPLAIN` 会返回错误 `1235`。
+连接后粘贴上面的[订单示例](#一条-sql-看懂向量化)，应得到 `revenue = 380`。
 
 <details>
 <summary><strong>再试一次向量检索</strong> · 找出离原点最近的商品</summary>
@@ -119,29 +135,14 @@ make build
 
 ## 与 MatrixOne 4.2.9 对比
 
-**历史性能基线** · 2026 年 12 月 7–8 日，在同一台 Linux ARM64 虚拟机上交替运行，两侧各限 2 vCPU、4 GiB 内存。下表为三轮中位数，TPS 表示每秒完成的事务数。测试使用早期版本 [`b6469bde`](https://github.com/fangyuan468/matrixone-rs/commit/b6469bde4466d6f1ba81f89ea300d972d3635a58)，此后存储和执行器都已变化，当前主线仍需同条件复测。
-
-| 负载 | MatrixOne 4.2.9 | matrixone-rs |
-|---|---:|---:|
-| TPC-H SF1，22 条查询总耗时，越低越好 | 10.456 秒 | 27.398 秒 |
-| 单独点查，越高越好 | 5,229 TPS | 952 TPS |
-| 混合负载中按主键更新，越高越好 | 273 TPS | 4 TPS |
-
-三轮 TPC-H 的 22 条查询均通过结果校验。混合更新差距最大，matrixone-rs 第二轮出现 15 次超时。两侧会话都显示可重复读，但当时的 Rust 服务实际按读已提交执行，事务隔离条件未证实等价。
-
-[三轮原始明细与测试条件](https://github.com/fangyuan468/matrixone-rs/blob/b762c685f4fffaf2f541ae9be98669cf5c29dad8/README.md#与-matrixone-429-对比) · [历史混合写入分析](docs/archive/2026-12-17/plan/mixed-workload-optimization.md)
+2026 年 12 月 7–8 日的[三轮测试记录](https://github.com/fangyuan468/matrixone-rs/blob/b762c685f4fffaf2f541ae9be98669cf5c29dad8/README.md#与-matrixone-429-对比)使用早期版本 `b6469bde`。两侧三轮都通过了 TPC-H SF1 全部 22 条查询的结果校验。混合写入测试中 mors 出现超时，双方的事务隔离条件也未证实等价。此后存储、执行器和结果传输均有变化，当前版本的性能差距需要同条件复测。
 
 ## 开发路线
 
-**执行器统一已合入**　[统一列存](docs/adr/0192-single-column-engine.md)、[JOIN](docs/adr/0195-unify-vector-executor-p3a.md)、[集合与派生来源](docs/adr/0196-unify-vector-executor-p3b.md)、[基础子查询](docs/adr/0197-unify-vector-executor-p3c1.md)、[关联子查询](docs/adr/0198-unify-vector-executor-p3c2.md)、[统一子查询绑定和物理执行](docs/adr/0199-unify-vector-executor-p3c3.md)以及[统一查询执行入口](docs/adr/0200-single-query-executor.md)。已接入的查询来源共用列批编译器和物理执行路径，尚未实现的查询形状按兼容矩阵单列，不再保留旧执行器迁移任务。
+**当前重点是单机应用兼容与重启恢复。** 查询已统一使用[列批执行入口](docs/adr/0200-single-query-executor.md)。接下来优先处理以下问题。
 
-| 阶段 | 要解决的问题 |
-|---|---|
-| **A · 已完成** | 统一查询执行入口，移除旧执行器与回退开关 |
-| **B · 事务** | 降低读写等待，验证真正的可重复读 |
-| **C · 当前** | 先建立 JSON 通道基线，再设计和实现跨语言二进制批量传输，并继续做成本优化 |
-| **D · 检索** | 完善已有的 IVFFlat，实现目前尚不支持的 HNSW，验证向量与全文混合查询 |
-| **E · 单机验收** | 回放固定 MO 用例，检查业务、性能、存储与恢复 |
-| **F · 分布式** | 单机达标后评审复制、对象存储和读写扩展 |
+1. **确保应用建表后能查到对应的目录记录。** 主线验收时，MOI 建表请求失败，未留下表。[未合入的候选版本](docs/compatibility.md#e14-catalog-blocked)在请求失败后留下了物理表，却没有对应的目录记录。
+2. **查清重启后应用失去租约的原因。** 租约用于确认服务仍有权继续工作。需要验证重启后能从页面重新打开工作区、知识库、表和作业。
+3. **继续回放固定版本的 MO 用例。** 逐项核对查询结果、类型、错误码、权限和事务行为。单机通过[替代验收](docs/development-gates.md#6-从开发通过到替换放行)后，再评审分布式方案。
 
 [架构设计](docs/architecture.md) · [开发顺序与验收条件](docs/roadmap.md) · [代码导览](docs/code-layout.md) · [开发门禁](docs/development-gates.md) · [变更日志](CHANGELOG.md) · [Apache 2.0](LICENSE) · [第三方声明](NOTICE)
