@@ -14,18 +14,21 @@ const MAX_VARIABLES: usize = 128;
 // authoritative for all other SQL, including malformed or unsupported forms.
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     save_decision: &super::query_result::SaveDecision<'_>,
     column_sink: &mut Option<&mut dyn super::ColumnResultSink>,
 ) -> Result<Option<Reply>> {
+    let sql = preparsed.sql();
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
     }
-    let first = sql
-        .trim_start()
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or("");
+    let Some(tokenized) = preparsed.tokens()? else {
+        return Ok(None);
+    };
+    let first = match tokenized.tokens.first() {
+        Some(Token::Word(w)) if w.quote_style.is_none() => w.value.as_str(),
+        _ => "",
+    };
     if first.eq_ignore_ascii_case("prepare") {
         let tokens: Vec<_> = crate::sql::tokenize(sql, false)?
             .into_iter()
@@ -75,7 +78,7 @@ pub(super) fn execute(
         let source = crate::sql::executable_comment_sql(&source, true)?
             .ok_or_else(|| bad("cannot prepare empty SQL"))?
             .into_owned();
-        if super::session_vars::is_session_integer_assignment(&source) {
+        if crate::sql::is_session_integer_assignment(&source) {
             return Err(Error::new(
                 20301,
                 "HY000",

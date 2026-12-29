@@ -1694,7 +1694,6 @@ fn drop(
     Ok(Reply::default())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn restore_database_copy(
     tx: &WriteTransaction,
     context: EvalContext<'_>,
@@ -2580,7 +2579,6 @@ fn restorable_databases(view: &View<'_>) -> Result<Vec<String>> {
     Ok(databases)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn restore_cluster(
     tx: &WriteTransaction,
     source_view: &View<'_>,

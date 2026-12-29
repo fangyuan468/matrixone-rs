@@ -1353,14 +1353,19 @@ mod tests {
         fallback("CREATE TABLE u(id INT,f FLOAT(6,2),x BLOB,v VECF32(2),ch CHAR(4))");
         fallback("SET wait_timeout=99");
         fallback("INSERT INTO u VALUES(1,1,'ab','[1,2]','a')");
-        for expr in [
-            "f",
-            "x",
-            "ch",
-            "L2_NORM(v)",
-            "NORMALIZE_L2(v)",
-            "SUBVECTOR(v,1,1)",
-        ] {
+        for expr in ["x", "ch"] {
+            let [d, r, m] = column_tests::hits();
+            let frame = run(&format!("SELECT {expr} FROM u"), false, false).unwrap();
+            assert!(frame.starts_with(b"MORSBCH1"), "{expr}");
+            assert_eq!(column_tests::hits(), [d + 1, r, m], "{expr}");
+            loop {
+                let next = invoke_envelope(Request::Fetch { handle: session }).unwrap();
+                if next[10] == 5 {
+                    break;
+                }
+            }
+        }
+        for expr in ["f", "L2_NORM(v)", "NORMALIZE_L2(v)", "SUBVECTOR(v,1,1)"] {
             let reply = fallback(&format!("SELECT {expr} FROM u"));
             assert_eq!(reply["rows"].as_array().unwrap().len(), 1);
         }

@@ -196,7 +196,7 @@ impl View<'_> {
             projection,
             prefilter,
             &mut |(_, row)| {
-                bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+                bytes = bytes.saturating_add(crate::types::row_size(&row));
                 for column in 0..schema.fields.len() {
                     if projection.is_none_or(|mask| mask.get(column).copied().unwrap_or(true)) {
                         batch

@@ -1,4 +1,4 @@
-use super::{Cell, Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
+use super::{Cell, Error, Reply, Result, Session, roles};
 use crate::types::bad;
 use sha1::{Digest, Sha1};
 use sqlparser::{
@@ -69,29 +69,24 @@ fn is_user_ddl(tokens: &[Token]) -> bool {
 // not create a partial privilege record or turn a regular user into an admin.
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let leading = sql.trim_start();
-    let first = leading
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or("");
-    if !["create", "drop", "grant", "revoke", "alter", "show"]
-        .iter()
-        .any(|s| first.eq_ignore_ascii_case(s))
-        && !leading.starts_with("/*")
-        && !leading.starts_with("--")
-        && !leading.starts_with('#')
-    {
+    if !matches!(
+        preparsed.route(),
+        crate::sql::EarlyRoute::AdminDdl
+            | crate::sql::EarlyRoute::GrantRevoke
+            | crate::sql::EarlyRoute::Show
+    ) {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let raw = match Tokenizer::new(&MySqlDialect {}, sql).tokenize() {
-        Ok(raw) if !is_user_ddl(&raw) => raw,
+    let sql = preparsed.sql();
+    let owned_tokens;
+    let (tokens, comments): (&[Token], bool) = match preparsed.tokens()? {
+        Some(tokenized) if !is_user_ddl(&tokenized.tokens) => {
+            (&tokenized.tokens, tokenized.has_interior_comments)
+        }
         _ => {
             let Ok(raw) = Tokenizer::new(&UserDialect, sql).tokenize() else {
                 return Ok(None);
@@ -99,34 +94,36 @@ pub(super) fn execute(
             if !is_user_ddl(&raw) {
                 return Ok(None);
             }
-            raw
+            let statement_end = raw
+                .iter()
+                .rposition(|token| !matches!(token, Token::Whitespace(_) | Token::SemiColon));
+            let mut statement_started = false;
+            let comments = raw.iter().enumerate().any(|(index, token)| match token {
+                Token::Whitespace(Whitespace::SingleLineComment { .. }) => {
+                    statement_started && statement_end.is_some_and(|end| index < end)
+                }
+                Token::Whitespace(Whitespace::MultiLineComment(comment)) => {
+                    statement_started
+                        && (comment.starts_with('!')
+                            || statement_end.is_some_and(|end| index < end))
+                }
+                Token::Whitespace(_) => false,
+                _ => {
+                    statement_started = true;
+                    false
+                }
+            });
+            let mut toks = raw
+                .into_iter()
+                .filter(|t| !matches!(t, Token::Whitespace(_)))
+                .collect::<Vec<_>>();
+            if toks.last() == Some(&Token::SemiColon) {
+                toks.pop();
+            }
+            owned_tokens = toks;
+            (&owned_tokens, comments)
         }
     };
-    let statement_end = raw
-        .iter()
-        .rposition(|token| !matches!(token, Token::Whitespace(_) | Token::SemiColon));
-    let mut statement_started = false;
-    let comments = raw.iter().enumerate().any(|(index, token)| match token {
-        Token::Whitespace(Whitespace::SingleLineComment { .. }) => {
-            statement_started && statement_end.is_some_and(|end| index < end)
-        }
-        Token::Whitespace(Whitespace::MultiLineComment(comment)) => {
-            statement_started
-                && (comment.starts_with('!') || statement_end.is_some_and(|end| index < end))
-        }
-        Token::Whitespace(_) => false,
-        _ => {
-            statement_started = true;
-            false
-        }
-    });
-    let mut tokens = raw
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_)))
-        .collect::<Vec<_>>();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
     let create_role = keyword(tokens.first(), "create") && keyword(tokens.get(1), "role");
     let create_user = keyword(tokens.first(), "create") && keyword(tokens.get(1), "user");
     let drop_role = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "role");
@@ -136,6 +133,19 @@ pub(super) fn execute(
     let show_rules = keyword(tokens.first(), "show") && keyword(tokens.get(1), "rules");
     let grant = keyword(tokens.first(), "grant");
     let revoke = keyword(tokens.first(), "revoke");
+    if !create_role
+        && !create_user
+        && !drop_role
+        && !drop_user
+        && !alter_user
+        && !alter_role
+        && !show_rules
+        && !grant
+        && !revoke
+    {
+        return Ok(None);
+    }
+    let mut tokens = tokens.to_vec();
     let mut hosts = Vec::new();
     if create_user || alter_user || drop_user {
         let start = if keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists") {
@@ -150,18 +160,6 @@ pub(super) fn execute(
             2
         };
         hosts = strip_user_hosts(&mut tokens, start);
-    }
-    if !create_role
-        && !create_user
-        && !drop_role
-        && !drop_user
-        && !alter_user
-        && !alter_role
-        && !show_rules
-        && !grant
-        && !revoke
-    {
-        return Ok(None);
     }
     if show_rules {
         if tokens.len() != 5

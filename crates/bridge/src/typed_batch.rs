@@ -60,8 +60,16 @@ fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Err
         ("time", None, Some(s @ 0..=6)) => return Ok((8, 0, s, 0)),
         ("binary", None, None) => return Ok((11, 0, 0, 0)),
         ("binary", Some(w @ 0..=65535), None) => return Ok((11, w, 1, 0)),
+        ("blob", length, None) if length.unwrap_or_default() <= (u32::MAX / 3) as usize => {
+            let flags = 2 + usize::from(length.is_some());
+            return Ok((11, length.unwrap_or_default(), flags, 0));
+        }
         ("varchar" | "text", length, None) if length.unwrap_or_default() <= u32::MAX as usize => {
             let flags = usize::from(length.is_some()) + 2 * usize::from(c.kind == "text");
+            return Ok((9, length.unwrap_or_default(), flags, 0));
+        }
+        ("char", length, None) if length.unwrap_or_default() <= 255 => {
+            let flags = 4 + usize::from(length.is_some());
             return Ok((9, length.unwrap_or_default(), flags, 0));
         }
         (_, None, None) => {}
@@ -152,8 +160,8 @@ fn variable_bytes<'a>(c: &Column, cell: ColumnCell<'a>) -> std::result::Result<&
         {
             Ok(s.as_bytes())
         }
-        ("binary", ColumnCell::Binary(b)) => Ok(b),
-        ("varchar" | "text", ColumnCell::Text(s)) | ("json", ColumnCell::Json(s)) => {
+        ("binary" | "blob", ColumnCell::Binary(b)) => Ok(b),
+        ("varchar" | "text" | "char", ColumnCell::Text(s)) | ("json", ColumnCell::Json(s)) => {
             Ok(s.as_bytes())
         }
         _ => Err(Error::unsupported(format!("typed cell kind {}", c.kind))),
@@ -909,14 +917,35 @@ mod encoder_tests {
             r.columns[0].length = Some(u32::MAX as usize + 1);
             assert!(!can_stream_reply(&r));
         }
+        let mut r = single("char", Cell::Null);
+        for w in [None, Some(0), Some(16), Some(255)] {
+            r.columns[0].length = w;
+            let frame = encode_schema(&r).unwrap();
+            assert_eq!(frame[55], 9);
+            assert_eq!(frame[56..60], (w.unwrap_or_default() as u32).to_le_bytes());
+            assert_eq!(frame[60], 4 + u8::from(w.is_some()));
+        }
+        r.columns[0].length = Some(256);
+        assert!(!can_stream_reply(&r));
+        let mut b = single("blob", Cell::Null);
+        for w in [None, Some(0), Some(1024), Some((u32::MAX / 3) as usize)] {
+            b.columns[0].length = w;
+            let frame = encode_schema(&b).unwrap();
+            assert_eq!(frame[55], 11);
+            assert_eq!(frame[56..60], (w.unwrap_or_default() as u32).to_le_bytes());
+            assert_eq!(frame[60], 2 + u8::from(w.is_some()));
+        }
+        b.columns[0].length = Some((u32::MAX / 3) as usize + 1);
+        assert!(!can_stream_reply(&b));
     }
     #[test]
     fn metadata() {
         for kind in [
-            "boolean", "float", "float32", "int", "json", "uint64", "varchar", "text",
+            "boolean", "float", "float32", "int", "json", "uint64", "varchar", "text", "char",
+            "blob",
         ] {
             for key in ["metadata", "length", "scale", "dimension"] {
-                if matches!(kind, "varchar" | "text") && key == "length" {
+                if matches!(kind, "varchar" | "text" | "char" | "blob") && key == "length" {
                     continue;
                 }
                 let mut r = single(kind, Cell::Null);

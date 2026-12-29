@@ -361,8 +361,7 @@ thread_local! {
     pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-// TODO(cut-4): move the shared scan predicate out of the query shell
-// once the remaining callers migrate. Vector scans already use it.
+/// Shared integer scan predicate compiled for vectorized cold/hot block filtering.
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,
@@ -547,7 +546,6 @@ impl ParallelPredicate {
             };
             crate::schema::field_index(schema, &name.value).ok()
         }
-        #[allow(clippy::too_many_arguments)]
         fn comparison(
             column_expr: &Expr,
             literal_expr: &Expr,

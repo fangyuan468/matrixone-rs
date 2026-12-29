@@ -4,9 +4,11 @@ from code_inventory import (
     LEGACY_KERNEL_CYCLE_EDGES,
     LEGACY_MODULE_ALLOW_FILES,
     build_kernel_dependency_graph,
+    build_submodule_dependency_graph,
     check_benchmark_special_cases,
     check_kernel_dependency_cycles,
     check_production_module_allows,
+    check_submodule_boundaries,
     dependency_cycles,
     is_boundary_production_rs,
     is_kernel_production_rs,
@@ -64,6 +66,20 @@ class DependencyCycleTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, LEGACY_KERNEL_CYCLE_EDGES)
             self.assertNotIn(forbidden[1], graph.get(forbidden[0], set()))
+
+    def test_submodule_boundaries_reject_forbidden_and_cycles(self):
+        self.assertEqual(check_submodule_boundaries(read_tracked_sources()), [])
+        regressed = {
+            "crates/kernel/src/execute/window.rs": "fn f() { compile::InternalRef::parse(); }\n",
+            "crates/kernel/src/execute/compile/mod.rs": "pub struct InternalRef;\n",
+            "crates/kernel/src/sql/a.rs": "fn f() { super::b::g(); }\n",
+            "crates/kernel/src/sql/b.rs": "fn g() { super::a::f(); }\n",
+        }
+        failures = check_submodule_boundaries(regressed)
+        self.assertTrue(any("window -> compile" in f for f in failures), failures)
+        self.assertTrue(any("submodule (sql)" in f for f in failures), failures)
+        graph = build_submodule_dependency_graph(regressed, "sql")
+        self.assertEqual(graph, {"a": {"b"}, "b": {"a"}})
 
 
 class BenchmarkSpecialCaseGuardTests(unittest.TestCase):

@@ -274,21 +274,35 @@ impl PhysicalPlan {
             Ok(())
         })
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
+pub(super) struct PlanRunCtx<'a, 'b, 'c> {
+    pub(super) view: &'a View<'a>,
+    pub(super) system_tables: Option<SystemTableAccess<'a>>,
+    pub(super) context: Option<EvalContext<'a>>,
+    pub(super) budget: &'a Budget,
+    pub(super) cancel: &'a AtomicBool,
+    pub(super) coordinator: &'b mut Coordinator<'c>,
+    pub(super) stats: &'a ExecutionStats,
+}
+
+impl PhysicalPlan {
     pub(super) fn run(
         &self,
         mut reply: Reply,
-        view: &View<'_>,
-        system_tables: Option<SystemTableAccess<'_>>,
-        context: Option<EvalContext<'_>>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        coordinator: &mut Coordinator<'_>,
-        stats: &ExecutionStats,
+        ctx: PlanRunCtx<'_, '_, '_>,
         mut sink: Option<&mut crate::types::RowSink<'_>>,
         column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<Reply> {
+        let PlanRunCtx {
+            view,
+            system_tables,
+            context,
+            budget,
+            cancel,
+            coordinator,
+            stats,
+        } = ctx;
         let coordinator = RefCell::new(coordinator);
         let runtime_filters = RuntimeFilterTable::new();
         let stop = AtomicBool::new(false);

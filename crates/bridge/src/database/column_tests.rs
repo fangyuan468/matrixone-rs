@@ -310,11 +310,12 @@ fn column_result_paths() {
     reset();
     assert!(json_frames(handle, wide, "typed_batch_or_json") == expected);
     assert_eq!(hits(), [0, 0, 1]);
-    sql("CREATE TEMPORARY TABLE unsupported(ch CHAR(4))");
-    sql("INSERT INTO unsupported VALUES('abc')");
+    sql("CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2), ch CHAR(4), b BLOB)");
+    sql("INSERT INTO unsupported VALUES(1.25, 'abc', 'xy')");
+    check("SELECT ch, b FROM unsupported");
     for (q, code, state) in [
         (pair, 1037, "HY001"),
-        ("SELECT ch FROM unsupported", 1235, "0A000"),
+        ("SELECT f FROM unsupported", 1235, "0A000"),
     ] {
         let e = request(
             handle,

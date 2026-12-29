@@ -171,6 +171,14 @@ pub(crate) fn set_all(
     Ok(())
 }
 
+struct GrantBitOp<'a> {
+    tenant: u64,
+    scope: &'a str,
+    local: bool,
+    role: u64,
+    grant: bool,
+}
+
 /// `local` records whether the first grant used `*`/`t` rather than `db.*`/`db.t`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn set(
@@ -183,22 +191,20 @@ pub(crate) fn set(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
+    let op = GrantBitOp {
+        tenant,
+        scope,
+        local,
+        role,
+        grant,
+    };
     let data_bits = bits & 15;
     if data_bits != 0 {
-        set_bits(tx, GRANTS, tenant, scope, local, role, data_bits, grant)?;
+        set_bits(tx, GRANTS, &op, data_bits)?;
     }
     for (privilege, stored) in [(TRUNCATE, 1), (REFERENCE, 2), (INDEX, 4)] {
         if bits & privilege != 0 {
-            set_bits(
-                tx,
-                EXTENDED_GRANTS,
-                tenant,
-                scope,
-                local,
-                role,
-                stored,
-                grant,
-            )?;
+            set_bits(tx, EXTENDED_GRANTS, &op, stored)?;
         }
     }
     let key = key(tenant, scope, role);
@@ -239,17 +245,19 @@ pub(crate) fn set(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn set_bits(
     tx: &WriteTransaction,
     table: TableDefinition<&'static str, u8>,
-    tenant: u64,
-    scope: &str,
-    local: bool,
-    role: u64,
+    op: &GrantBitOp<'_>,
     bits: u8,
-    grant: bool,
 ) -> Result<()> {
+    let &GrantBitOp {
+        tenant,
+        scope,
+        local,
+        role,
+        grant,
+    } = op;
     let mut grants = tx.open_table(table).map_err(storage)?;
     let key = key(tenant, scope, role);
     let old = grants

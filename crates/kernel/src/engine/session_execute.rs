@@ -246,10 +246,10 @@ impl Session {
                 if let Some(reply) = password_policy::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
-                if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+                if let Some(reply) = session_vars::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
-                if let Some(reply) = query_result::execute(self, sql, params, prepare)? {
+                if let Some(reply) = query_result::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
                 if let Some(reply) = protected_databases::execute(self, preparsed, params, prepare)?
@@ -259,7 +259,7 @@ impl Session {
                 if !prepare
                     && params.is_empty()
                     && let Some(reply) =
-                        session_prepare::execute(self, sql, save_decision, column_sink)?
+                        session_prepare::execute(self, preparsed, save_decision, column_sink)?
                 {
                     return Ok(Some(Reply {
                         in_transaction: self.transaction.is_some(),
@@ -269,17 +269,17 @@ impl Session {
                 Ok(None)
             }
             crate::sql::EarlyRoute::Show => {
-                if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+                if let Some(reply) = session_vars::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
                 if let Some(reply) =
-                    publication_sql::execute(self, sql, params, prepare, catalog_source)?
+                    publication_sql::execute(self, preparsed, params, prepare, catalog_source)?
                 {
                     return Ok(Some(reply));
                 }
                 let snapshot_show = crate::sql::is_snapshot_show(sql);
                 if !snapshot_show
-                    && let Some(reply) = query_result::execute(self, sql, params, prepare)?
+                    && let Some(reply) = query_result::execute(self, preparsed, params, prepare)?
                 {
                     return Ok(Some(reply));
                 }
@@ -292,29 +292,31 @@ impl Session {
                 if let Some(reply) = account_sql::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
-                role_sql::execute(self, sql, params, prepare)
+                role_sql::execute(self, preparsed, params, prepare)
             }
             crate::sql::EarlyRoute::AdminDdl => {
-                if let Some(reply) = pitr_sql::execute(self, sql, params, prepare)? {
+                if let Some(reply) = pitr_sql::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
                 if let Some(reply) =
-                    publication_sql::execute(self, sql, params, prepare, catalog_source)?
+                    publication_sql::execute(self, preparsed, params, prepare, catalog_source)?
                 {
                     return Ok(Some(reply));
                 }
                 if let Some(reply) = account_sql::execute(self, preparsed, params, prepare)? {
                     return Ok(Some(reply));
                 }
-                role_sql::execute(self, sql, params, prepare)
+                role_sql::execute(self, preparsed, params, prepare)
             }
-            crate::sql::EarlyRoute::Restore => pitr_sql::execute(self, sql, params, prepare),
-            crate::sql::EarlyRoute::GrantRevoke => role_sql::execute(self, sql, params, prepare),
+            crate::sql::EarlyRoute::Restore => pitr_sql::execute(self, preparsed, params, prepare),
+            crate::sql::EarlyRoute::GrantRevoke => {
+                role_sql::execute(self, preparsed, params, prepare)
+            }
             crate::sql::EarlyRoute::Prepare => {
                 if !prepare
                     && params.is_empty()
                     && let Some(reply) =
-                        session_prepare::execute(self, sql, save_decision, column_sink)?
+                        session_prepare::execute(self, preparsed, save_decision, column_sink)?
                 {
                     return Ok(Some(Reply {
                         in_transaction: self.transaction.is_some(),

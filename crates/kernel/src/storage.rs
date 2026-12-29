@@ -89,12 +89,15 @@ fn live_hot_row_hint(
 }
 
 fn hot_head_deleted(bytes: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct HeadDeleted {
+        deleted: bool,
+    }
     if bytes.len() < 10 || &bytes[..6] != b"MLAY\x02\x00" {
         return true;
     }
-    serde_json::from_slice::<serde_json::Value>(&bytes[10..])
-        .ok()
-        .and_then(|value| value.get("deleted").and_then(|deleted| deleted.as_bool()))
+    serde_json::from_slice::<HeadDeleted>(&bytes[10..])
+        .map(|head| head.deleted)
         .unwrap_or(true)
 }
 
@@ -145,7 +148,6 @@ fn for_each_column_hot_bounded_with_bytes(
     for_each_column_hot_observed(view, tenant, table, cancel, budget, None, &mut emit)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn for_each_column_hot_observed(
     view: &column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -1163,7 +1165,6 @@ impl View<'_> {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)] // Carries the existing scan options and visitor across the storage boundary.
     pub(crate) fn scan_column_rows(
         &self,
         name: &str,
@@ -2070,7 +2071,7 @@ impl View<'_> {
                     stats.bytes = stats
                         .bytes
                         .saturating_add(key.len() as u64)
-                        .saturating_add(serde_json::to_vec(&row).map_err(storage)?.len() as u64);
+                        .saturating_add(crate::types::row_size(&row) as u64);
                     Ok(stats.rows <= row_limit as u64)
                 },
             )?;
@@ -2218,7 +2219,7 @@ impl View<'_> {
                 count = count.saturating_add(1);
                 bytes = bytes
                     .saturating_add(row.0.len())
-                    .saturating_add(serde_json::to_vec(&row.1).map_err(storage)?.len());
+                    .saturating_add(crate::types::row_size(&row.1));
                 if count > 100_000 || bytes > MAX_SCAN {
                     return Err(Error::resource(
                         "secondary index candidate scan exceeds local-alpha budget",
@@ -2314,8 +2315,7 @@ impl View<'_> {
             let mut rows = Vec::new();
             let mut bytes = 0usize;
             self.for_each_row(name, cancel, point, None, &mut |(key, row)| {
-                bytes = bytes
-                    .saturating_add(key.len() + serde_json::to_vec(&row).map_err(storage)?.len());
+                bytes = bytes.saturating_add(key.len() + crate::types::row_size(&row));
                 if bytes > MAX_SCAN || rows.len() >= 100_000 {
                     return Err(Error::resource("historical query scan budget exceeded"));
                 }
@@ -2425,7 +2425,7 @@ impl View<'_> {
             if budget_used > MAX_SCAN {
                 return Err(Error::resource("column scan budget exceeded"));
             }
-            bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+            bytes = bytes.saturating_add(crate::types::row_size(&row));
             for (i, value) in row.iter().enumerate() {
                 if projection[i] {
                     batch.push_projected_value(i, value)?;
@@ -2573,7 +2573,6 @@ impl View<'_> {
     }
 
     /// Decode a persistent range directly into typed columns in the same view.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_each_batch(
         &self,
         name: &str,
@@ -2643,8 +2642,7 @@ impl View<'_> {
                     None,
                     true,
                     &mut |(_, row)| {
-                        bytes =
-                            bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+                        bytes = bytes.saturating_add(crate::types::row_size(&row));
                         for (i, value) in row.iter().enumerate() {
                             if projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)) {
                                 batch.push_projected_value(i, value)?;
@@ -2739,7 +2737,7 @@ impl View<'_> {
                     if budget_used > MAX_SCAN {
                         return Err(Error::resource("column scan budget exceeded"));
                     }
-                    bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+                    bytes = bytes.saturating_add(crate::types::row_size(&row));
                     for (i, value) in row.iter().enumerate() {
                         if projection[i] {
                             batch.push_projected_value(i, value)?;

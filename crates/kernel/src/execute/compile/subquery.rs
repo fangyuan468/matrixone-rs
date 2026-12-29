@@ -676,7 +676,7 @@ pub(in crate::execute) fn projection_nulls(projections: &[Option<Expr>]) -> Vec<
 fn row_sources(
     outer: Option<&crate::types::Schema>,
     context: EvalContext<'_>,
-) -> Option<(Vec<ParsedSource>, Vec<super::super::route::RowSlot>)> {
+) -> Option<(Vec<ParsedSource>, Vec<super::super::RowSlot>)> {
     // The caller may have projected or reordered its row. Preserve its physical
     // slots separately from the logical ranges used by the correlation binder.
     let mut inputs = Vec::new();
@@ -698,7 +698,7 @@ fn row_sources(
                 let mut field = field.clone();
                 field.name.clone_from(&column.name);
                 schema.fields.push(field);
-                row_slots.push(super::super::route::RowSlot {
+                row_slots.push(super::super::RowSlot {
                     depth: scope_depth,
                     index: column.index,
                 });
@@ -775,7 +775,7 @@ pub(in crate::execute) fn bind_subquery_for_row(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
-) -> Result<Option<(SubqueryPlan, Vec<super::super::route::RowSlot>)>> {
+) -> Result<Option<(SubqueryPlan, Vec<super::super::RowSlot>)>> {
     let Some((inputs, row_slots)) = row_sources(outer, context) else {
         return Ok(None);
     };
@@ -1012,10 +1012,7 @@ fn source_column(inputs: &[ParsedSource], (source, pos, _): &(usize, usize, Kind
 }
 
 fn candidate_column(outer: bool, slot: usize) -> Expr {
-    Expr::Identifier(Ident::new(format!(
-        "__mors_candidate_{}_{slot}",
-        if outer { "out" } else { "in" }
-    )))
+    Expr::Identifier(Ident::new(InternalRef::candidate_slot_name(outer, slot)))
 }
 
 fn signed_bounds(kind: &Kind) -> Option<[i128; 2]> {
@@ -1214,7 +1211,7 @@ fn bind_candidate_join_conditions(
         })
 }
 
-const CANDIDATE_ALIAS: &str = "__mors_candidates";
+use super::logical::CANDIDATE_ALIAS;
 
 fn resolve_candidate_order(query: &mut Query) -> Result<()> {
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -1436,7 +1433,7 @@ impl VisitorMut for CandidateDependencies<'_, '_> {
     }
 }
 
-pub(super) const PARAMETER_ALIAS: &str = "__mors_dependent_values";
+pub(super) use super::logical::PARAMETER_ALIAS;
 
 pub(super) fn is_parameter_source(factor: &TableFactor) -> bool {
     matches!(factor, TableFactor::Table { name, alias: None, args: None, .. }
@@ -1555,7 +1552,7 @@ fn rewrite_set_branch(
             field
                 .name
                 .to_ascii_lowercase()
-                .starts_with("__mors_candidate_out_")
+                .starts_with(super::logical::CANDIDATE_OUT_PREFIX)
         })
     {
         return Ok(None);
@@ -2922,7 +2919,6 @@ pub(super) fn compute_ranges_and_info(inputs: &[ParsedSource]) -> SourceRangesAn
     (ranges, info)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compile_correlated_subquery(
     subquery: &Query,
     mode: CorrelatedSubqueryMode,

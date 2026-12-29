@@ -364,10 +364,20 @@ pub(super) fn select_fixed_like(
     SelectionVector::from_indices(&scratch.budget, &selected)
 }
 
+pub(super) enum BatchFilter {
+    Exists,
+    Mark,
+}
+
+pub(super) trait SubqueryResults {
+    fn batch_filter(&self, index: usize, args: &[BoundExpr]) -> Option<BatchFilter>;
+    fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell>;
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct EvalEnv<'a> {
     pub(super) division_by_zero_is_error: bool,
-    pub(super) subqueries: Option<&'a dyn super::subquery::SubqueryResults>,
+    pub(super) subqueries: Option<&'a dyn SubqueryResults>,
     pub(super) context: Option<crate::context::EvalContext<'a>>,
     pub(super) view: Option<&'a crate::storage::View<'a>>,
     pub(super) fulltext: Option<&'a crate::fulltext::ScoreCache>,
@@ -464,6 +474,13 @@ pub(super) enum NativeScalarFunc {
     OctetLength,
     CharLength,
     Abs,
+    Ltrim,
+    Rtrim,
+    Trim,
+    Reverse,
+    Concat,
+    Floor,
+    Ceil,
 }
 
 pub(super) enum FallbackSource {
@@ -664,6 +681,30 @@ impl BoundExpr {
             (other, _) => Self::bounded(other, kind).map(FastRowValue::Cell),
         }
     }
+    pub(super) fn can_remap_slots(&self, map: &[SlotId]) -> bool {
+        match self {
+            Self::Slot { slot, .. } => (slot.0 as usize) < map.len(),
+            Self::Const(_) => true,
+            Self::ScalarFunc { args, .. } => args.iter().all(|arg| arg.can_remap_slots(map)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn remap_slots_in_place(&mut self, map: &[SlotId]) {
+        match self {
+            Self::Slot { slot, .. } => {
+                *slot = map[slot.0 as usize];
+            }
+            Self::Const(_) => {}
+            Self::ScalarFunc { args, .. } => {
+                for arg in args {
+                    arg.remap_slots_in_place(map);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn kind(&self) -> &Kind {
         match self {
             Self::Slot { kind, .. }
@@ -1148,6 +1189,73 @@ impl BoundExpr {
                             _ => return Err(bad("ABS requires numeric value")),
                         }
                     }
+                    NativeScalarFunc::Ltrim => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => Cell::Text(s.trim_start_matches(' ').to_owned()),
+                            _ => return Err(bad("LTRIM requires text")),
+                        }
+                    }
+                    NativeScalarFunc::Rtrim => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => Cell::Text(s.trim_end_matches(' ').to_owned()),
+                            _ => return Err(bad("RTRIM requires text")),
+                        }
+                    }
+                    NativeScalarFunc::Trim => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => Cell::Text(s.trim_matches(' ').to_owned()),
+                            _ => return Err(bad("TRIM requires text")),
+                        }
+                    }
+                    NativeScalarFunc::Reverse => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => Cell::Text(s.chars().rev().collect()),
+                            _ => return Err(bad("REVERSE requires text")),
+                        }
+                    }
+                    NativeScalarFunc::Concat => {
+                        let mut out = String::new();
+                        let mut is_null = false;
+                        for arg in args {
+                            match arg.row_with_env(chunk, physical, env, cancel, patterns)? {
+                                Cell::Null => {
+                                    is_null = true;
+                                    break;
+                                }
+                                Cell::Text(s) => {
+                                    crate::string_functions::append(&mut out, &s)?;
+                                }
+                                _ => return Err(bad("CONCAT requires text")),
+                            }
+                        }
+                        if is_null { Cell::Null } else { Cell::Text(out) }
+                    }
+                    NativeScalarFunc::Floor | NativeScalarFunc::Ceil => {
+                        let is_floor = matches!(func, NativeScalarFunc::Floor);
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Int(v) => {
+                                if *kind == Kind::Float {
+                                    Cell::Float(v as f64)
+                                } else {
+                                    Cell::Int(v)
+                                }
+                            }
+                            Cell::Float(v) => {
+                                let mapped = if is_floor { v.floor() } else { v.ceil() };
+                                if *kind == Kind::Int {
+                                    Cell::Int(mapped as i64)
+                                } else {
+                                    Cell::Float(mapped)
+                                }
+                            }
+                            _ => return Err(bad("FLOOR/CEIL requires numeric value")),
+                        }
+                    }
                 }
             }
             Self::ScalarFallback(fb) => {
@@ -1248,20 +1356,32 @@ impl BoundExpr {
         }
         Ok(value)
     }
+}
+
+pub(super) struct BatchEvalCtx<'a> {
+    pub(super) chunk: &'a DataChunk,
+    pub(super) env: &'a EvalEnv<'a>,
+    pub(super) cancel: &'a AtomicBool,
+    pub(super) patterns: &'a crate::like::Patterns,
+}
+
+impl BoundExpr {
     /// Evaluate this expression for logical rows `[start, end)` directly into
     /// `batch` column `col_idx`, using column-wise unboxed loops where possible.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_range_into_batch_col(
         &self,
-        chunk: &DataChunk,
-        start: usize,
-        end: usize,
+        ctx: &BatchEvalCtx<'_>,
+        range: std::ops::Range<usize>,
         col_idx: usize,
         batch: &mut DataBatch,
-        env: &EvalEnv<'_>,
-        cancel: &AtomicBool,
-        patterns: &crate::like::Patterns,
     ) -> Result<()> {
+        let BatchEvalCtx {
+            chunk,
+            env,
+            cancel,
+            patterns,
+        } = *ctx;
+        let std::ops::Range { start, end } = range;
         let sel = chunk.selected();
         match self {
             Self::Slot { slot, kind } => {
@@ -1473,7 +1593,158 @@ impl BoundExpr {
                             }
                             return Ok(());
                         }
-                        NativeScalarFunc::Coalesce => {}
+                        NativeScalarFunc::Ltrim
+                        | NativeScalarFunc::Rtrim
+                        | NativeScalarFunc::Trim
+                        | NativeScalarFunc::Reverse => {
+                            #[cfg(test)]
+                            TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                (end - start) as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let phys = sel.get(row)? as usize;
+                                let text = match col.value(phys)? {
+                                    BatchValue::Null => {
+                                        batch.push_projected_text(col_idx, None)?;
+                                        continue;
+                                    }
+                                    BatchValue::Text(s) => s,
+                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
+                                    _ => return Err(bad("string function requires text")),
+                                };
+                                match func {
+                                    NativeScalarFunc::Ltrim => {
+                                        batch.push_projected_text(
+                                            col_idx,
+                                            Some(text.trim_start_matches(' ')),
+                                        )?;
+                                    }
+                                    NativeScalarFunc::Rtrim => {
+                                        batch.push_projected_text(
+                                            col_idx,
+                                            Some(text.trim_end_matches(' ')),
+                                        )?;
+                                    }
+                                    NativeScalarFunc::Trim => {
+                                        batch.push_projected_text(
+                                            col_idx,
+                                            Some(text.trim_matches(' ')),
+                                        )?;
+                                    }
+                                    NativeScalarFunc::Reverse => {
+                                        let rev: String = text.chars().rev().collect();
+                                        batch.push_projected_text(col_idx, Some(&rev))?;
+                                    }
+                                    _ => unreachable!(),
+                                }
+                            }
+                            return Ok(());
+                        }
+                        NativeScalarFunc::Floor | NativeScalarFunc::Ceil => {
+                            let is_floor = matches!(func, NativeScalarFunc::Floor);
+                            if *kind == Kind::Float
+                                && let Some(FixedColumnSlice::Float(vals, validity, base)) =
+                                    col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid {
+                                        batch.push_projected_float(col_idx, None)?;
+                                    } else {
+                                        let v = if is_floor {
+                                            vals[phys].floor()
+                                        } else {
+                                            vals[phys].ceil()
+                                        };
+                                        batch.push_projected_float(col_idx, Some(v))?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            if *kind == Kind::Int
+                                && let Some(FixedColumnSlice::Int(vals, validity, base)) =
+                                    col.flat_fixed_slice()
+                            {
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.fetch_add(
+                                    (end - start) as u64,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                for row in start..end {
+                                    check_cancel(cancel)?;
+                                    let phys = sel.get(row)? as usize;
+                                    let valid = validity.is_none_or(|bits| {
+                                        let bit = base + phys;
+                                        bits[bit / 64] & (1 << (bit % 64)) != 0
+                                    });
+                                    if !valid {
+                                        batch.push_projected_int(col_idx, None)?;
+                                    } else {
+                                        batch.push_projected_int(col_idx, Some(vals[phys]))?;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                        }
+                        NativeScalarFunc::Coalesce | NativeScalarFunc::Concat => {}
+                    }
+                } else if matches!(func, NativeScalarFunc::Coalesce)
+                    && let [Self::Slot { slot, .. }, Self::Const(fallback)] = args.as_slice()
+                    && let Some(col) = chunk.columns().get(slot.0 as usize)
+                {
+                    if let (
+                        Some(FixedColumnSlice::Int(vals, validity, base)),
+                        Cell::Int(default_val),
+                    ) = (col.flat_fixed_slice(), fallback.value())
+                    {
+                        #[cfg(test)]
+                        TEST_NATIVE_FUNC_EVALS
+                            .fetch_add((end - start) as u64, std::sync::atomic::Ordering::Relaxed);
+                        let dv = *default_val;
+                        for row in start..end {
+                            check_cancel(cancel)?;
+                            let phys = sel.get(row)? as usize;
+                            let valid = validity.is_none_or(|bits| {
+                                let bit = base + phys;
+                                bits[bit / 64] & (1 << (bit % 64)) != 0
+                            });
+                            batch.push_projected_int(
+                                col_idx,
+                                Some(if valid { vals[phys] } else { dv }),
+                            )?;
+                        }
+                        return Ok(());
+                    }
+                    if kind.is_text()
+                        && let Cell::Text(default_text) = fallback.value()
+                    {
+                        #[cfg(test)]
+                        TEST_NATIVE_FUNC_EVALS
+                            .fetch_add((end - start) as u64, std::sync::atomic::Ordering::Relaxed);
+                        for row in start..end {
+                            check_cancel(cancel)?;
+                            let phys = sel.get(row)? as usize;
+                            let out = match col.value(phys)? {
+                                BatchValue::Null => default_text.as_str(),
+                                BatchValue::Text(s) => s,
+                                BatchValue::Cell(Cell::Text(s)) => s.as_str(),
+                                _ => return Err(bad("COALESCE text mismatch")),
+                            };
+                            batch.push_projected_text(col_idx, Some(out))?;
+                        }
+                        return Ok(());
                     }
                 }
             }
@@ -1541,6 +1812,122 @@ impl BoundExpr {
                     }
                     return Ok(());
                 }
+                if let (Self::Slot { slot: lslot, .. }, Self::Slot { slot: rslot, .. }) =
+                    (left.as_ref(), right.as_ref())
+                    && let (Some(lcol), Some(rcol)) = (
+                        chunk.columns().get(lslot.0 as usize),
+                        chunk.columns().get(rslot.0 as usize),
+                    )
+                    && let (
+                        Some(FixedColumnSlice::Int(lvals, lval, lbase)),
+                        Some(FixedColumnSlice::Int(rvals, rval, rbase)),
+                    ) = (lcol.flat_fixed_slice(), rcol.flat_fixed_slice())
+                {
+                    let is_add = matches!(self, Self::Add { .. });
+                    let is_sub = matches!(self, Self::Subtract { .. });
+                    for row in start..end {
+                        check_cancel(cancel)?;
+                        let phys = sel.get(row)? as usize;
+                        let lv_ok = lval.is_none_or(|bits| {
+                            let bit = lbase + phys;
+                            bits[bit / 64] & (1 << (bit % 64)) != 0
+                        });
+                        let rv_ok = rval.is_none_or(|bits| {
+                            let bit = rbase + phys;
+                            bits[bit / 64] & (1 << (bit % 64)) != 0
+                        });
+                        if !lv_ok || !rv_ok {
+                            batch.push_projected_int(col_idx, None)?;
+                        } else {
+                            let res = if is_add {
+                                lvals[phys].checked_add(rvals[phys])
+                            } else if is_sub {
+                                lvals[phys].checked_sub(rvals[phys])
+                            } else {
+                                lvals[phys].checked_mul(rvals[phys])
+                            };
+                            let v = res.ok_or_else(|| {
+                                Error::new(1690, "22003", "BIGINT value is out of range")
+                            })?;
+                            batch.push_projected_int(col_idx, Some(v))?;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            Self::Add {
+                left,
+                right,
+                left_kind,
+                right_kind,
+                plan,
+                ..
+            }
+            | Self::Subtract {
+                left,
+                right,
+                left_kind,
+                right_kind,
+                plan,
+                ..
+            }
+            | Self::Multiply {
+                left,
+                right,
+                left_kind,
+                right_kind,
+                plan,
+                ..
+            } if *plan.result() == Kind::Float
+                && *left_kind == Kind::Float
+                && *right_kind == Kind::Float =>
+            {
+                let is_add = matches!(self, Self::Add { .. });
+                let is_sub = matches!(self, Self::Subtract { .. });
+                if let (Self::Slot { slot: lslot, .. }, Self::Slot { slot: rslot, .. }) =
+                    (left.as_ref(), right.as_ref())
+                    && let (Some(lcol), Some(rcol)) = (
+                        chunk.columns().get(lslot.0 as usize),
+                        chunk.columns().get(rslot.0 as usize),
+                    )
+                    && let (
+                        Some(FixedColumnSlice::Float(lvals, lval, lbase)),
+                        Some(FixedColumnSlice::Float(rvals, rval, rbase)),
+                    ) = (lcol.flat_fixed_slice(), rcol.flat_fixed_slice())
+                {
+                    for row in start..end {
+                        check_cancel(cancel)?;
+                        let phys = sel.get(row)? as usize;
+                        let lv_ok = lval.is_none_or(|bits| {
+                            let bit = lbase + phys;
+                            bits[bit / 64] & (1 << (bit % 64)) != 0
+                        });
+                        let rv_ok = rval.is_none_or(|bits| {
+                            let bit = rbase + phys;
+                            bits[bit / 64] & (1 << (bit % 64)) != 0
+                        });
+                        if !lv_ok || !rv_ok {
+                            batch.push_projected_float(col_idx, None)?;
+                        } else {
+                            let v = if is_add {
+                                lvals[phys] + rvals[phys]
+                            } else if is_sub {
+                                lvals[phys] - rvals[phys]
+                            } else {
+                                lvals[phys] * rvals[phys]
+                            };
+                            if !v.is_finite() {
+                                return Err(Error::new(
+                                    1690,
+                                    "22003",
+                                    "DOUBLE value is out of range",
+                                ));
+                            }
+                            batch.push_projected_float(col_idx, Some(v))?;
+                        }
+                    }
+                    return Ok(());
+                }
             }
             _ => {}
         }
@@ -1552,7 +1939,9 @@ impl BoundExpr {
         }
         Ok(())
     }
+}
 
+impl BoundExpr {
     /// Output uses the input physical row domain. Only selected positions are evaluated.
     #[cfg(test)]
     pub(super) fn eval(
@@ -2059,6 +2448,44 @@ impl BoundPredicate {
             cancel,
         )
     }
+    pub(super) fn try_remap_slots(&mut self, map: &[SlotId]) -> bool {
+        if !self.can_remap_slots(map) {
+            return false;
+        }
+        self.remap_slots_in_place(map);
+        true
+    }
+
+    fn can_remap_slots(&self, map: &[SlotId]) -> bool {
+        match self {
+            Self::IsNull { expr, .. } => expr.can_remap_slots(map),
+            Self::Compare { left, right, .. } => {
+                left.can_remap_slots(map) && right.can_remap_slots(map)
+            }
+            Self::Not(inner) => inner.can_remap_slots(map),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.can_remap_slots(map) && right.can_remap_slots(map)
+            }
+            _ => false,
+        }
+    }
+
+    fn remap_slots_in_place(&mut self, map: &[SlotId]) {
+        match self {
+            Self::IsNull { expr, .. } => expr.remap_slots_in_place(map),
+            Self::Compare { left, right, .. } => {
+                left.remap_slots_in_place(map);
+                right.remap_slots_in_place(map);
+            }
+            Self::Not(inner) => inner.remap_slots_in_place(map),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.remap_slots_in_place(map);
+                right.remap_slots_in_place(map);
+            }
+            _ => {}
+        }
+    }
+
     fn supports_infallible_fast_select(&self, chunk: &DataChunk) -> bool {
         match self {
             Self::IsNull { expr, .. } => {
@@ -2066,6 +2493,7 @@ impl BoundPredicate {
             }
             Self::Compare { left, op, right } => {
                 Self::fast_compare_spec(left, op, right, chunk).is_some()
+                    || Self::fast_col_compare_spec(left, op, right, chunk).is_some()
             }
             Self::And(left, right) => {
                 left.supports_infallible_fast_select(chunk)
@@ -2073,6 +2501,70 @@ impl BoundPredicate {
             }
             _ => false,
         }
+    }
+
+    fn fast_col_compare_spec(
+        left: &BoundExpr,
+        op: &BinaryOperator,
+        right: &BoundExpr,
+        chunk: &DataChunk,
+    ) -> Option<(usize, usize, BinaryOperator)> {
+        if !matches!(
+            op,
+            BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq
+        ) {
+            return None;
+        }
+        let (
+            BoundExpr::Slot {
+                slot: lslot,
+                kind: lkind,
+            },
+            BoundExpr::Slot {
+                slot: rslot,
+                kind: rkind,
+            },
+        ) = (left, right)
+        else {
+            return None;
+        };
+        let lslice = chunk.columns().get(lslot.0 as usize)?.flat_fixed_slice()?;
+        let rslice = chunk.columns().get(rslot.0 as usize)?.flat_fixed_slice()?;
+        let compatible = match (lslice, rslice, lkind, rkind) {
+            (FixedColumnSlice::Int(..), FixedColumnSlice::Int(..), lk, rk)
+                if lk.is_integer()
+                    && *lk != Kind::Uint64
+                    && rk.is_integer()
+                    && *rk != Kind::Uint64 =>
+            {
+                true
+            }
+            (
+                FixedColumnSlice::UInt(..),
+                FixedColumnSlice::UInt(..),
+                Kind::Uint64,
+                Kind::Uint64,
+            ) => true,
+            (
+                FixedColumnSlice::Float(..),
+                FixedColumnSlice::Float(..),
+                Kind::Float,
+                Kind::Float,
+            ) => true,
+            (
+                FixedColumnSlice::DateDays(..),
+                FixedColumnSlice::DateDays(..),
+                Kind::Date,
+                Kind::Date,
+            ) => true,
+            _ => false,
+        };
+        compatible.then_some((lslot.0 as usize, rslot.0 as usize, op.clone()))
     }
 
     fn flip_cmp_op(op: &BinaryOperator) -> Option<BinaryOperator> {
@@ -2208,6 +2700,93 @@ impl BoundPredicate {
                 Ok(true)
             }
             Self::Compare { left, op, right } => {
+                if let Some((lidx, ridx, cmp_op)) =
+                    Self::fast_col_compare_spec(left, op, right, chunk)
+                {
+                    let Some(lslice) = chunk.columns()[lidx].flat_fixed_slice() else {
+                        return Ok(false);
+                    };
+                    let Some(rslice) = chunk.columns()[ridx].flat_fixed_slice() else {
+                        return Ok(false);
+                    };
+                    match (lslice, rslice) {
+                        (
+                            FixedColumnSlice::Int(lvals, lbits, lstart),
+                            FixedColumnSlice::Int(rvals, rbits, rstart),
+                        ) => {
+                            for (step, &logical) in indices.iter().enumerate() {
+                                if (step & 63) == 0 {
+                                    check_cancel(cancel)?;
+                                }
+                                let physical = chunk.selected().get(logical as usize)? as usize;
+                                if bit_valid(lbits, lstart + physical)
+                                    && bit_valid(rbits, rstart + physical)
+                                    && cmp_ord(lvals[physical], rvals[physical], &cmp_op)
+                                {
+                                    out.push(logical);
+                                }
+                            }
+                            return Ok(true);
+                        }
+                        (
+                            FixedColumnSlice::UInt(lvals, lbits, lstart),
+                            FixedColumnSlice::UInt(rvals, rbits, rstart),
+                        ) => {
+                            for (step, &logical) in indices.iter().enumerate() {
+                                if (step & 63) == 0 {
+                                    check_cancel(cancel)?;
+                                }
+                                let physical = chunk.selected().get(logical as usize)? as usize;
+                                if bit_valid(lbits, lstart + physical)
+                                    && bit_valid(rbits, rstart + physical)
+                                    && cmp_ord(lvals[physical], rvals[physical], &cmp_op)
+                                {
+                                    out.push(logical);
+                                }
+                            }
+                            return Ok(true);
+                        }
+                        (
+                            FixedColumnSlice::Float(lvals, lbits, lstart),
+                            FixedColumnSlice::Float(rvals, rbits, rstart),
+                        ) => {
+                            for (step, &logical) in indices.iter().enumerate() {
+                                if (step & 63) == 0 {
+                                    check_cancel(cancel)?;
+                                }
+                                let physical = chunk.selected().get(logical as usize)? as usize;
+                                if bit_valid(lbits, lstart + physical)
+                                    && bit_valid(rbits, rstart + physical)
+                                    && !lvals[physical].is_nan()
+                                    && !rvals[physical].is_nan()
+                                    && cmp_ord(lvals[physical], rvals[physical], &cmp_op)
+                                {
+                                    out.push(logical);
+                                }
+                            }
+                            return Ok(true);
+                        }
+                        (
+                            FixedColumnSlice::DateDays(lvals, lbits, lstart),
+                            FixedColumnSlice::DateDays(rvals, rbits, rstart),
+                        ) => {
+                            for (step, &logical) in indices.iter().enumerate() {
+                                if (step & 63) == 0 {
+                                    check_cancel(cancel)?;
+                                }
+                                let physical = chunk.selected().get(logical as usize)? as usize;
+                                if bit_valid(lbits, lstart + physical)
+                                    && bit_valid(rbits, rstart + physical)
+                                    && cmp_ord(lvals[physical], rvals[physical], &cmp_op)
+                                {
+                                    out.push(logical);
+                                }
+                            }
+                            return Ok(true);
+                        }
+                        _ => return Ok(false),
+                    }
+                }
                 let Some((slot_idx, cmp_op, _, scalar)) =
                     Self::fast_compare_spec(left, op, right, chunk)
                 else {
@@ -2426,10 +3005,8 @@ impl BoundPredicate {
             }
             #[cfg(test)]
             match mode {
-                super::subquery::BatchFilter::Exists => {
-                    crate::exec_guard::record_batch_exists(count)
-                }
-                super::subquery::BatchFilter::Mark => crate::exec_guard::record_batch_mark(count),
+                BatchFilter::Exists => crate::exec_guard::record_batch_exists(count),
+                BatchFilter::Mark => crate::exec_guard::record_batch_mark(count),
             }
             #[cfg(not(test))]
             let _ = mode;

@@ -281,7 +281,6 @@ pub(crate) fn run_count(
 }
 
 impl Prepared {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         view: &View<'_>,
         table: &str,

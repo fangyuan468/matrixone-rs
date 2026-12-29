@@ -108,7 +108,6 @@ pub(super) fn check_stored_view_join(query: &Query, view: &View<'_>, database: &
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     session: &Session,
     query: &Query,
@@ -119,7 +118,6 @@ pub(super) fn execute(
 ) -> Result<(Reply, Schema)> {
     execute_with_sink(session, query, view, context, prepare, sink, None)
 }
-#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_with_sink(
     session: &Session,
     query: &Query,

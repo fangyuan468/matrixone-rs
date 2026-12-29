@@ -693,7 +693,8 @@ impl HashJoinOp {
             spiller
         } else {
             let tbl = table.ok_or_else(|| bad("missing hash join build table"))?;
-            let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+            let mut parts =
+                HashPartitions::new("mors-exec-join-b", PARTITIONS)?.with_budget(exec.budget);
             let mut rec_buf = Vec::new();
             tbl.for_each_raw_row(exec.cancel, |keys, payload| {
                 encode_join_partition_record(keys, payload, &mut rec_buf)?;
@@ -706,7 +707,8 @@ impl HashJoinOp {
         let mut probe_parts = if let Some(pp) = probe_spiller {
             pp
         } else {
-            let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
+            let mut parts =
+                HashPartitions::new("mors-exec-join-p", PARTITIONS)?.with_budget(exec.budget);
             let key_helper = CompactHashTable::new(
                 &self.layout,
                 &self.build_projected,
@@ -880,7 +882,8 @@ impl HashJoinOp {
             }
             *build_rows += tbl.rows() - before_rows;
             if join_needs_spill(tbl, threshold, exec.budget) {
-                let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+                let mut parts =
+                    HashPartitions::new("mors-exec-join-b", PARTITIONS)?.with_budget(exec.budget);
                 tbl.for_each_raw_row(exec.cancel, |keys, payload| {
                     encode_join_partition_record(keys, payload, rec_buf)?;
                     parts.write_record(partition_hash(keys, seed), rec_buf)
@@ -891,7 +894,8 @@ impl HashJoinOp {
             return Ok(());
         }
 
-        let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+        let mut parts =
+            HashPartitions::new("mors-exec-join-b", PARTITIONS)?.with_budget(exec.budget);
         tbl.for_each_raw_row(exec.cancel, |keys, payload| {
             encode_join_partition_record(keys, payload, rec_buf)?;
             parts.write_record(partition_hash(keys, seed), rec_buf)
@@ -1016,7 +1020,8 @@ impl HashJoinOp {
                 buffered_rows += count;
                 buffered_probe.push(probe_chunk);
                 if probe_bytes > threshold {
-                    let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
+                    let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?
+                        .with_budget(exec.budget);
                     for chunk in buffered_probe.drain(..) {
                         spilled_probe_rows += self.partition_probe_chunk(
                             &chunk,
@@ -1207,7 +1212,8 @@ impl HashJoinOp {
         let mut build_parts =
             build_spiller.ok_or_else(|| bad("missing spilled build partitions"))?;
         build_parts.finish_writers()?;
-        let mut probe_parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
+        let mut probe_parts =
+            HashPartitions::new("mors-exec-join-p", PARTITIONS)?.with_budget(exec.budget);
         let mut saw_probe_rows = false;
         let key_helper = CompactHashTable::new(
             &self.layout,
@@ -1369,7 +1375,8 @@ impl HashJoinOp {
                 .as_mut()
                 .ok_or_else(|| bad("missing hash join build table"))?;
             if depth < MAX_SPILL_DEPTH && join_needs_spill(tbl, threshold, exec.budget) {
-                let mut parts = HashPartitions::new("mors-exec-join-rb", PARTITIONS)?;
+                let mut parts =
+                    HashPartitions::new("mors-exec-join-rb", PARTITIONS)?.with_budget(exec.budget);
                 let mut tmp = Vec::new();
                 tbl.for_each_raw_row(exec.cancel, |k, pl| {
                     encode_join_partition_record(k, pl, &mut tmp)?;
@@ -1389,7 +1396,8 @@ impl HashJoinOp {
 
         if let Some(mut sub_b) = sub_build {
             sub_b.finish_writers()?;
-            let mut sub_p = HashPartitions::new("mors-exec-join-rp", PARTITIONS)?;
+            let mut sub_p =
+                HashPartitions::new("mors-exec-join-rp", PARTITIONS)?.with_budget(exec.budget);
             let cols = probe_schema.fields.len();
             let mut single_gather = ChunkGather::new(probe_schema.clone(), exec.budget);
             let helper = CompactHashTable::new(

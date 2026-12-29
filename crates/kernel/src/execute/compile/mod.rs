@@ -21,7 +21,6 @@ mod subquery;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::execute) use logical::InternalRef;
 pub(super) use select::{CompileMode, compile_select};
 pub(super) use subquery::{bind_subquery_for_row, describe_subquery_for_row, projection_nulls};
 

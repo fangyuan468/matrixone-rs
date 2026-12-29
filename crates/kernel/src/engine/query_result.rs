@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use sqlparser::{
     ast::{Query, SetExpr, ShowStatementFilter, Statement, TableFactor, Visit, Visitor},
     dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
+    tokenizer::{Token, Tokenizer},
 };
 use std::{
     cell::RefCell,
@@ -1293,15 +1293,12 @@ fn setting_name(name: &str) -> bool {
 
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let prefix = sql.trim_start();
-    if prefix
-        .get(..4)
-        .is_some_and(|value| value.eq_ignore_ascii_case("show"))
-    {
+    let sql = preparsed.sql();
+    if preparsed.route() == crate::sql::EarlyRoute::Show {
         let Statement::ShowVariables {
             filter: Some(ShowStatementFilter::Like(pattern)),
             global,
@@ -1344,39 +1341,14 @@ pub(super) fn execute(
             ..Reply::default()
         }));
     }
-    if !prefix
-        .get(..3)
-        .is_some_and(|value| value.eq_ignore_ascii_case("set"))
-        && !prefix.starts_with("/*")
-        && !prefix.starts_with("--")
-        && !prefix.starts_with('#')
-    {
+    if preparsed.route() != crate::sql::EarlyRoute::Set {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let mut statement_started = false;
-    let comments = raw.iter().any(|token| match token {
-        Token::Whitespace(
-            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
-        ) => statement_started,
-        Token::Whitespace(_) => false,
-        _ => {
-            statement_started = true;
-            false
-        }
-    });
-    let mut tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_)))
-        .collect();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
+    let comments = tokenized.has_inline_comments;
+    let tokens = &tokenized.tokens;
     if !word(tokens.first(), "set") {
         return Ok(None);
     }

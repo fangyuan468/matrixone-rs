@@ -25,6 +25,7 @@ pub(crate) struct TokenizedSql {
     pub(crate) tokens: Vec<Token>,
     pub(crate) has_comments: bool,
     pub(crate) has_inline_comments: bool,
+    pub(crate) has_interior_comments: bool,
 }
 
 impl TokenizedSql {
@@ -73,22 +74,37 @@ impl<'a> PreparsedSql<'a> {
             }
             let parsed = match Tokenizer::new(&MySqlDialect {}, self.sql).tokenize() {
                 Ok(raw) => {
+                    let statement_end = raw.iter().rposition(|token| {
+                        !matches!(token, Token::Whitespace(_) | Token::SemiColon)
+                    });
                     let mut has_comments = false;
                     let mut has_inline_comments = false;
+                    let mut has_interior_comments = false;
                     let mut statement_started = false;
                     let mut tokens = Vec::with_capacity(raw.len());
-                    for token in raw {
+                    for (index, token) in raw.into_iter().enumerate() {
                         match token {
-                            Token::Whitespace(
-                                Whitespace::SingleLineComment { .. }
-                                | Whitespace::MultiLineComment(_),
-                            ) => {
+                            Token::Whitespace(Whitespace::SingleLineComment { .. }) => {
                                 has_comments = true;
                                 if statement_started {
                                     has_inline_comments = true;
+                                    if statement_end.is_some_and(|end| index < end) {
+                                        has_interior_comments = true;
+                                    }
                                 }
                             }
-                            Token::Whitespace(_) => {}
+                            Token::Whitespace(Whitespace::MultiLineComment(comment)) => {
+                                has_comments = true;
+                                if statement_started {
+                                    has_inline_comments = true;
+                                    if comment.starts_with('!')
+                                        || statement_end.is_some_and(|end| index < end)
+                                    {
+                                        has_interior_comments = true;
+                                    }
+                                }
+                            }
+                            Token::Whitespace(_) | Token::EOF => {}
                             other => {
                                 statement_started = true;
                                 tokens.push(other);
@@ -102,6 +118,7 @@ impl<'a> PreparsedSql<'a> {
                         tokens,
                         has_comments,
                         has_inline_comments,
+                        has_interior_comments,
                     })
                 }
                 Err(_) => None,
@@ -193,6 +210,55 @@ fn classify_leading_keyword(sql: &str) -> EarlyRoute {
     } else {
         EarlyRoute::Standard
     }
+}
+
+pub(crate) fn session_integer_target(token: Option<&Token>) -> Option<&'static str> {
+    let Token::Word(name) = token? else {
+        return None;
+    };
+    if name.quote_style.is_some() {
+        return None;
+    }
+    crate::variables::session_integer_name(name.value.strip_prefix("@@").unwrap_or(&name.value))
+}
+
+pub(crate) fn session_assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
+    if !TokenizedSql::word(tokens.first(), "set") {
+        return None;
+    }
+    let scope = tokens.get(1);
+    if TokenizedSql::word(scope, "global")
+        || TokenizedSql::word(scope, "session")
+        || TokenizedSql::word(scope, "local")
+    {
+        Some((2, TokenizedSql::word(scope, "global")))
+    } else if TokenizedSql::word(scope, "@@global")
+        || TokenizedSql::word(scope, "@@session")
+        || (TokenizedSql::word(scope, "@@local")
+            && (session_integer_target(tokens.get(3)).is_some()
+                || tokens.get(3).is_some_and(|token| {
+                    matches!(
+                        token,
+                        Token::Word(word)
+                            if crate::variables::transaction_isolation_name(&word.value)
+                    )
+                })))
+    {
+        (tokens.get(2) == Some(&Token::Period)).then(|| (3, TokenizedSql::word(scope, "@@global")))
+    } else {
+        Some((1, false))
+    }
+}
+
+pub(crate) fn is_session_integer_assignment(sql: &str) -> bool {
+    let Ok(mut tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    tokens.retain(|t| !matches!(t, Token::Whitespace(_)));
+    session_assignment_scope(&tokens).is_some_and(|(index, _)| {
+        session_integer_target(tokens.get(index)).is_some()
+            && tokens.get(index + 1) == Some(&Token::Eq)
+    })
 }
 
 #[cfg(test)]

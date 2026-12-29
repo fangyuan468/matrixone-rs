@@ -7,6 +7,7 @@ use sqlparser::ast::{
     SelectItem, SetExpr, TableFactor,
 };
 
+use super::RowSlot;
 use super::aggregate::DecimalSum;
 use super::expression::BoundExpr;
 use super::scheduler::CpuPool;
@@ -322,12 +323,6 @@ impl PartialBatch {
             Ok(())
         })
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct RowSlot {
-    pub(super) depth: usize,
-    pub(super) index: usize,
 }
 
 pub(crate) struct BoundRowSubquery {
@@ -664,13 +659,15 @@ impl Route {
             }
             plan.run(
                 reply,
-                view,
-                system_tables,
-                Some(context),
-                &budget,
-                cancel,
-                coordinator,
-                &stats,
+                super::physical::PlanRunCtx {
+                    view,
+                    system_tables,
+                    context: Some(context),
+                    budget: &budget,
+                    cancel,
+                    coordinator,
+                    stats: &stats,
+                },
                 sink,
                 column_sink,
             )

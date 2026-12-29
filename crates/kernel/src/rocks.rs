@@ -607,6 +607,7 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
         let _visible = self.0.visibility.read()?;
+        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let protection = self
             .0
             .column_protection
@@ -654,6 +655,7 @@ impl Database {
         tx: WriteTransaction,
         action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
     ) -> Result<T> {
+        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let state = self
             .0
             .column_protection
@@ -675,6 +677,7 @@ impl Database {
         self.0.db.flush_wal(true).map_err(io::Error::other)?;
         let result = action(&tx, &state.seals)?;
         drop(state);
+        drop(_prot_order);
         tx.commit()?;
         Ok(result)
     }
@@ -1043,15 +1046,23 @@ pub(crate) struct PendingSeal {
 }
 impl Drop for PendingSeal {
     fn drop(&mut self) {
+        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut state = self
             .owner
             .column_protection
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let count = state.seals.get_mut(&self.id).expect("registered seal");
-        *count -= 1;
-        if *count == 0 {
-            state.seals.remove(&self.id);
+        if let Some(count) = state.seals.get_mut(&self.id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.seals.remove(&self.id);
+            }
+        } else {
+            debug_assert!(
+                std::thread::panicking(),
+                "PendingSeal dropped without registered seal id={}",
+                self.id
+            );
         }
     }
 }
@@ -1066,18 +1077,23 @@ impl Drop for ReadTransaction {
         if self.foreground {
             self._owner.foreground_reads.fetch_sub(1, Ordering::Relaxed);
         }
+        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut state = self
             ._owner
             .column_protection
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let count = state
-            .snapshots
-            .get_mut(&self.column_watermark)
-            .expect("registered snapshot");
-        *count -= 1;
-        if *count == 0 {
-            state.snapshots.remove(&self.column_watermark);
+        if let Some(count) = state.snapshots.get_mut(&self.column_watermark) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.snapshots.remove(&self.column_watermark);
+            }
+        } else {
+            debug_assert!(
+                std::thread::panicking(),
+                "ReadTransaction dropped without registered snapshot watermark={}",
+                self.column_watermark
+            );
         }
     }
 }
@@ -1090,6 +1106,7 @@ impl ReadTransaction {
         self.sql_writes.as_ref()
     }
     pub(crate) fn pending_column_seal(&self, id: u64) -> PendingSeal {
+        let _prot_order = crate::lock_order::enter(crate::lock_order::LockLevel::ColumnProtection);
         let mut state = self
             ._owner
             .column_protection

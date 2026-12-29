@@ -1333,6 +1333,10 @@ pub(super) fn compile_bound_expr_fast(
                     | "octet_length"
                     | "char_length"
                     | "character_length"
+                    | "ltrim"
+                    | "rtrim"
+                    | "trim"
+                    | "reverse"
             ) && args.len() == 1
             {
                 let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
@@ -1353,11 +1357,40 @@ pub(super) fn compile_bound_expr_fast(
                     "upper" | "ucase" => NativeScalarFunc::Upper,
                     "length" | "octet_length" => NativeScalarFunc::OctetLength,
                     "char_length" | "character_length" => NativeScalarFunc::CharLength,
+                    "ltrim" => NativeScalarFunc::Ltrim,
+                    "rtrim" => NativeScalarFunc::Rtrim,
+                    "trim" => NativeScalarFunc::Trim,
+                    "reverse" => NativeScalarFunc::Reverse,
                     _ => unreachable!(),
                 };
                 Some(BoundExpr::ScalarFunc {
                     func,
                     args: vec![target],
+                    kind,
+                })
+            } else if name == "concat" && args.len() >= 2 {
+                let mut expr_args = Vec::with_capacity(args.len());
+                let mut bound_args = Vec::with_capacity(args.len());
+                let mut kinds = Vec::with_capacity(args.len());
+                for arg in args {
+                    let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                        return None;
+                    };
+                    let b = probe_bound_expr(e, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+                    if !b.kind().is_text() {
+                        return None;
+                    }
+                    kinds.push(b.kind().clone());
+                    expr_args.push(e);
+                    bound_args.push(b);
+                }
+                let kind = crate::string_functions::validate("concat", &expr_args, &kinds).ok()?;
+                if !kind.is_text() {
+                    return None;
+                }
+                Some(BoundExpr::ScalarFunc {
+                    func: NativeScalarFunc::Concat,
+                    args: bound_args,
                     kind,
                 })
             } else if name == "abs" && args.len() == 1 {
@@ -1377,9 +1410,85 @@ pub(super) fn compile_bound_expr_fast(
                     args: vec![target],
                     kind,
                 })
+            } else if matches!(name.as_str(), "floor" | "ceil" | "ceiling") && args.len() == 1 {
+                let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
+                    return None;
+                };
+                if crate::conditional::boolean_expr(e) {
+                    return None;
+                }
+                let target = probe_bound_expr(e, slot_lookup, None, cenv, custom)?;
+                let target_kind = target.kind().clone();
+                if !matches!(target_kind, Kind::Int | Kind::Float) {
+                    return None;
+                }
+                let kind =
+                    crate::scalar_math::validate(name.as_str(), &[e], &[target_kind]).ok()?;
+                if !matches!(kind, Kind::Int | Kind::Float) {
+                    return None;
+                }
+                let func = if name == "floor" {
+                    NativeScalarFunc::Floor
+                } else {
+                    NativeScalarFunc::Ceil
+                };
+                Some(BoundExpr::ScalarFunc {
+                    func,
+                    args: vec![target],
+                    kind,
+                })
             } else {
                 None
             }
+        }
+        Expr::Trim {
+            expr: inner,
+            trim_where: None,
+            trim_what: None,
+            trim_characters: None,
+        } => {
+            let target = probe_bound_expr(inner, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+            if !target.kind().is_text() {
+                return None;
+            }
+            let kind = crate::string_functions::validate(
+                "trim",
+                &[inner.as_ref()],
+                &[target.kind().clone()],
+            )
+            .ok()?;
+            Some(BoundExpr::ScalarFunc {
+                func: NativeScalarFunc::Trim,
+                args: vec![target],
+                kind,
+            })
+        }
+        Expr::Floor { expr: inner, field } | Expr::Ceil { expr: inner, field } => {
+            crate::scalar_math::rounding_ast(field).ok()?;
+            if crate::conditional::boolean_expr(inner) {
+                return None;
+            }
+            let target = probe_bound_expr(inner, slot_lookup, None, cenv, custom)?;
+            let target_kind = target.kind().clone();
+            if !matches!(target_kind, Kind::Int | Kind::Float) {
+                return None;
+            }
+            let is_floor = matches!(expr, Expr::Floor { .. });
+            let name = if is_floor { "floor" } else { "ceil" };
+            let kind =
+                crate::scalar_math::validate(name, &[inner.as_ref()], &[target_kind]).ok()?;
+            if !matches!(kind, Kind::Int | Kind::Float) {
+                return None;
+            }
+            Some(BoundExpr::ScalarFunc {
+                func: if is_floor {
+                    NativeScalarFunc::Floor
+                } else {
+                    NativeScalarFunc::Ceil
+                },
+                args: vec![target],
+                kind,
+            })
         }
         Expr::UnaryOp {
             op: UnaryOperator::Minus,

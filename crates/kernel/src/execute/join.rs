@@ -1799,7 +1799,7 @@ impl NestedLoopJoinOp {
             build_bytes += count * build_cols.max(1) * 32;
             build_chunks.push(chunk);
             if build_bytes > threshold {
-                let mut parts = HashPartitions::new("mors-exec-nlj-b", 1)?;
+                let mut parts = HashPartitions::new("mors-exec-nlj-b", 1)?.with_budget(exec.budget);
                 for bc in build_chunks.drain(..) {
                     for row in 0..bc.selected().len() {
                         check_cancel(exec.cancel)?;
@@ -1951,7 +1951,8 @@ impl NestedLoopJoinOp {
                 probe_bytes += count * probe_cols.max(1) * 32;
                 probe_chunks.push(chunk);
                 if probe_bytes > threshold {
-                    let mut parts = HashPartitions::new("mors-exec-nlj-p", 1)?;
+                    let mut parts =
+                        HashPartitions::new("mors-exec-nlj-p", 1)?.with_budget(exec.budget);
                     for pc in probe_chunks.drain(..) {
                         for row in 0..pc.selected().len() {
                             check_cancel(exec.cancel)?;

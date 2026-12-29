@@ -400,7 +400,6 @@ fn position_checkpoint(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn position_before_at(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2658,7 +2657,6 @@ pub(crate) fn visit_hot_rows(
     visit_hot_rows_with_io(view, tenant, table, budget, cancel, None, &mut visit)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn visit_hot_rows_with_io(
     view: &mvcc::ReadView<'_>,
     tenant: u64,

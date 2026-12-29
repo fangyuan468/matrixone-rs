@@ -1385,7 +1385,10 @@ impl HashAggregateOp {
                     exec.cancel,
                 )? {
                     if allow_spill {
-                        partitions = Some(HashPartitions::new("mors-exec-agg", PARTITIONS)?);
+                        partitions = Some(
+                            HashPartitions::new("mors-exec-agg", PARTITIONS)?
+                                .with_budget(exec.budget),
+                        );
                         // A later batch may free memory. Keep new keys in the
                         // partitions so a previously spilled key stays there.
                         table.spill_new_groups = self.json_distinct;
@@ -1505,7 +1508,10 @@ impl HashAggregateOp {
                 table.insert_or_update(hash, &atoms, &cells, agg_inputs, can_spill, exec.cancel)?
             {
                 if sub_parts.is_none() {
-                    sub_parts = Some(HashPartitions::new("mors-exec-agg-r", PARTITIONS)?);
+                    sub_parts = Some(
+                        HashPartitions::new("mors-exec-agg-r", PARTITIONS)?
+                            .with_budget(exec.budget),
+                    );
                     table.spill_new_groups = self.json_distinct;
                 }
                 let parts = sub_parts.as_mut().unwrap();

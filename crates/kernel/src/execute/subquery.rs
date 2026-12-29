@@ -652,14 +652,7 @@ struct DependentRuntime {
     partitions: RefCell<HashMap<(bool, Vec<KeyAtom>), CachedPartition>>,
 }
 
-pub(super) enum BatchFilter {
-    Exists,
-    Mark,
-}
-pub(super) trait SubqueryResults {
-    fn batch_filter(&self, index: usize, args: &[BoundExpr]) -> Option<BatchFilter>;
-    fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell>;
-}
+pub(super) use super::expression::{BatchFilter, SubqueryResults};
 
 pub(super) struct SubqueryState {
     builds: Vec<OnceCell<SubqueryIndex>>,

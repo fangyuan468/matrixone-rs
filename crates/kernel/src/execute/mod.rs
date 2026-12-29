@@ -37,6 +37,12 @@ enum Flow {
     Stop,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RowSlot {
+    pub(super) depth: usize,
+    pub(super) index: usize,
+}
+
 pub(super) fn schema(kinds: Vec<Kind>) -> Schema {
     Schema {
         fields: kinds

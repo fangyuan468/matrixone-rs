@@ -99,14 +99,14 @@ func TestTypedStreamLifecycle(t *testing.T) {
 }
 
 func TestTypedStringMetadata(t *testing.T) {
-	for _, flag := range []byte{0, 1, 2, 3, 4} {
-		for _, w := range []uint32{0, 64, 1024, ^uint32(0)} {
+	for _, flag := range []byte{0, 1, 2, 3, 4, 5, 6} {
+		for _, w := range []uint32{0, 64, 255, 256, 1024, ^uint32(0)} {
 			b := make([]byte, 18)
 			b[0], b[6], b[11] = 1, 9, flag
 			binary.LittleEndian.PutUint32(b[7:], w)
 			var r Reply
 			_, err := decodeTypedSchema(&r, &typedWireReader{b: b})
-			if flag > 3 || flag%2 == 0 && w != 0 {
+			if flag > 5 || flag%2 == 0 && w != 0 || flag >= 4 && w > 255 {
 				if err == nil {
 					t.Fatal(flag, w)
 				}
@@ -116,7 +116,13 @@ func TestTypedStringMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := r.Columns[0]
-			if (c.Kind == "text") != (flag >= 2) || (c.Length != nil) != (flag%2 == 1) || c.Length != nil && *c.Length != w {
+			wantKind := "varchar"
+			if flag >= 4 {
+				wantKind = "char"
+			} else if flag >= 2 {
+				wantKind = "text"
+			}
+			if c.Kind != wantKind || (c.Length != nil) != (flag%2 == 1) || c.Length != nil && *c.Length != w {
 				t.Fatal(c)
 			}
 		}

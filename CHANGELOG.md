@@ -1,5 +1,17 @@
 # Changelog
 
+### 2026-12-29 — 全栈 8 项架构债与技术债系统化整治
+
+- **1. 逻辑计划优化器深化与 `__mors_*` 收口**：在 `execute/compile/select.rs` 将主 `Project` 与无序 `Limit` 纳入统一 `LogicalPlan` 树，在 `execute/compile/logical.rs` 新增 4 类跨算子逻辑重写（`Filter` 穿透纯槽位 `Project` 下推与合取合并、`Filter` 穿透无界 `Sort` 下推、相邻 `Project` 融合、`Limit` 穿透纯槽位 `Project` 下推融合 Top-N）并补充对应单元测试；将 `compile/group.rs` 与 `compile/subquery.rs` 的内部前缀常量统一收口至 `compile/logical.rs`。
+- **2. 向量化表达深化**：在 `execute/expression.rs` 与 `execute/compile/expr.rs` 新增 7 个原生列批标量函数（`LTRIM`/`RTRIM`/`TRIM`/`REVERSE`/`CONCAT`/`FLOOR`/`CEIL`，共 13 个原生函数），扩展 `eval_range_into_batch_col` 支持双列整数/浮点算术（`Slot +/-/* Slot`）、`COALESCE(Slot, Const)` 与新增字符串/取整列批紧致循环，在 `BoundPredicate` 补齐双列比较（`Slot op Slot`）向量化快路径，并在 `execute/tests.rs` 验证原生命中且 `ScalarFallback == 0`。
+- **3. 存储热路径去 JSON 序列化与 `Drop`/锁序加固**：将 `storage.rs`（6 处）与 `storage/snapshot_rows.rs`（1 处）扫描预算统计中的 `serde_json::to_vec(&row).len()` 替换为零分配 `crate::types::row_size(&row)`；将 `storage.rs::hot_head_deleted` 改为定型小结构体反序列化消除 `serde_json::Value` DOM 分配；在 `rocks.rs` 为全部 `column_protection` 锁点补齐 `lock_order::enter(LockLevel::ColumnProtection)`，并消除 `PendingSeal::drop` 与 `ReadTransaction::drop` 中可能导致 double-panic abort 的 `.expect()`。
+- **4. SQL 早期命令拦截器全面共享词法流**：在 `sql/frontend.rs` 的 `TokenizedSql` 增加 `has_interior_comments`，并将剩余 6 个早期拦截器（`session_vars`、`query_result`、`session_prepare`、`publication_sql`、`role_sql`、`pitr_sql`）全部接入 `&mut PreparsedSql<'_>` 复用共享分词，消除重复 `Tokenizer::new` 与前导注释分叉。
+- **5. 锁冲突索引、等待退避与外排写缓冲预算闭环**：在 `engine/row_locks.rs` 增加按起点有序索引的 `range_starts`，将点锁与范围锁冲突扫描降为 $O(\log R + k)$ 并在无范围锁时 O(1) 短路；在 `engine/admission.rs` 将固定 10 ms 轮询等待改为 2–50 ms 指数退避；在 `execute/spill.rs` 为 `PartitionFile` 增加自适应 `Budget` 写缓冲预约（64 KiB → 4 KiB 优雅降级并在关闭/清理时释放），接入 `HashPartitions` 全部 13 处生产调用。
+- **6. Go ↔ Rust Typed Batch 覆盖补全**：在 `crates/bridge/src/typed_batch.rs` 与 `internal/kernel/typed_batch.go` 接入 `CHAR`（0–255）与 `BLOB` 列的 typed 编解码并补齐 `ERROR` typed frame（类型 4）解码支持，同步更新 Rust/Go 集成测试（保持 ABI 15.3、`feature_bits = 31` 与默认 JSON 契约不变）。
+- **7. 收敛参数爆炸与清理遗留标记**：引入 `BatchEvalCtx`（`execute/expression.rs`）、`PlanRunCtx`（`execute/physical/mod.rs`）、`GrantBitOp`（`table_privileges.rs`）等上下文结构体，并清理全仓 30+ 处 `#[allow(clippy::too_many_arguments)]` 与 `query.rs` 的过期 `TODO(cut-4)`。
+- **8. 消除嵌套子模块循环依赖并升级守卫脚本与文档**：拆出零兄弟依赖的 `engine/account_tables.rs`、下沉 `RowSlot`（`execute/mod.rs`）与 `SubqueryResults`/`BatchFilter`（`execute/expression.rs`）、将 `WINDOW_SLOT_PREFIX` 归属 `execute/window.rs`、将 `is_session_integer_assignment` 移至 `sql/frontend.rs`，切断 `execute::window ↔ compile`、`compile ↔ route`、`expression ↔ subquery`、`session_vars ↔ session_prepare`、`password_policy/roles ↔ accounts` 等嵌套环；升级 `scripts/code_inventory.py` 与 `scripts/test_code_inventory.py` 增加子模块无环边界守卫，刷新 `docs/architecture.md`、`docs/code-layout.md` 与 `docs/code-size-report.md`。
+- 经 `make inventory` 与全量 `make check-docker` 验证。
+
 ### 2026-12-29 — 架构债与技术债 5 项全链路优化（0 模块环、逻辑优化器、列级批投影与锁/预算加固）
 
 - **1. 逻辑计划优化器与 `InternalRef` 收口**：扩充 `crates/kernel/src/execute/compile/logical.rs` 的 `LogicalPlan`（移除 `#[allow(dead_code)]`，新增 `HashAggregate` 与 `optimize()`），实现相邻 `Filter` 合取融合、冗余恒等 `Project` 消除、无界 `Sort + Limit` Top-N 融合与嵌套 `Limit` 合并，并将 `compile/select.rs` 输出管道统一接入 `LogicalPlan::lower()`；将散落在 `select.rs`、`expr.rs`、`subquery.rs` 与 `window.rs` 的 `__mors_join_` / `__mors_window_` / `__mors_row_key` / `__mors_update_row_key` 硬编码收口至 `InternalRef` 与集中常量。

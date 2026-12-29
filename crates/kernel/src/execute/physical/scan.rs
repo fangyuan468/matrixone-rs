@@ -123,17 +123,16 @@ impl ScanOp {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn flush_row_batch(
         &self,
         batch: DataBatch,
-        selected_cols: usize,
-        payload_bytes: usize,
+        counts: (usize, usize),
         rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
         flat_sources: &[(bool, usize)],
         ctx: MorselScanCtx<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        let (selected_cols, payload_bytes) = counts;
         if batch.rows() == 0 {
             return Ok(());
         }
@@ -200,8 +199,7 @@ impl ScanOp {
                 let bytes = std::mem::take(&mut payload_bytes);
                 if let Err(err) = self.flush_row_batch(
                     full,
-                    selected_cols,
-                    bytes,
+                    (selected_cols, bytes),
                     rf_checks,
                     &flat_sources,
                     ctx,
@@ -220,8 +218,7 @@ impl ScanOp {
         if !is_limit_stopped(exec) {
             self.flush_row_batch(
                 batch,
-                selected_cols,
-                payload_bytes,
+                (selected_cols, payload_bytes),
                 rf_checks,
                 &flat_sources,
                 ctx,

@@ -1,11 +1,13 @@
 //! Implemented session and global settings; unrelated SETs use the SQL parser.
 use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, TransactionIsolation, roles};
+use crate::sql::{
+    session_assignment_scope as assignment_scope, session_integer_target as integer_target,
+};
 use crate::types::{Cell, Column, Kind};
 use crate::variables::{DEFAULT_IDLE_TIMEOUT, session_integer_name, transaction_isolation_name};
 use sqlparser::{
     ast::{Expr, ShowStatementFilter, Statement, Value},
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
+    tokenizer::Token,
 };
 
 fn word(token: Option<&Token>, value: &str) -> bool {
@@ -70,47 +72,6 @@ fn set_transaction(tokens: &[Token], service: bool) -> Result<Option<Transaction
         }
         index += 1;
     }
-}
-
-fn integer_target(token: Option<&Token>) -> Option<&'static str> {
-    let Token::Word(name) = token? else {
-        return None;
-    };
-    if name.quote_style.is_some() {
-        return None;
-    }
-    session_integer_name(name.value.strip_prefix("@@").unwrap_or(&name.value))
-}
-
-fn assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
-    if !word(tokens.first(), "set") {
-        return None;
-    }
-    let scope = tokens.get(1);
-    if word(scope, "global") || word(scope, "session") || word(scope, "local") {
-        Some((2, word(scope, "global")))
-    } else if word(scope, "@@global")
-        || word(scope, "@@session")
-        || (word(scope, "@@local")
-            && (integer_target(tokens.get(3)).is_some()
-                || tokens.get(3).is_some_and(|token| {
-                    matches!(token, Token::Word(word) if transaction_isolation_name(&word.value))
-                })))
-    {
-        (tokens.get(2) == Some(&Token::Period)).then(|| (3, word(scope, "@@global")))
-    } else {
-        Some((1, false))
-    }
-}
-
-pub(super) fn is_session_integer_assignment(sql: &str) -> bool {
-    let Ok(mut tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
-        return false;
-    };
-    tokens.retain(|t| !matches!(t, Token::Whitespace(_)));
-    assignment_scope(&tokens).is_some_and(|(index, _)| {
-        integer_target(tokens.get(index)).is_some() && tokens.get(index + 1) == Some(&Token::Eq)
-    })
 }
 
 fn variable_name_matches(name: &str, pattern: &str) -> bool {
@@ -348,48 +309,23 @@ fn set_session_integer(session: &mut Session, name: &str, sql: &str) -> Result<R
 
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let leading = sql.trim_start();
-    if leading
-        .get(..4)
-        .is_some_and(|s| s.eq_ignore_ascii_case("show"))
-    {
+    let sql = preparsed.sql();
+    if preparsed.route() == crate::sql::EarlyRoute::Show {
         return show_variables(session, sql, prepare);
     }
-    if !leading
-        .get(..3)
-        .is_some_and(|s| s.eq_ignore_ascii_case("set"))
-        && !leading.starts_with("/*")
-        && !leading.starts_with("--")
-        && !leading.starts_with('#')
-    {
+    if preparsed.route() != crate::sql::EarlyRoute::Set {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let comments = raw.iter().any(|t| {
-        matches!(
-            t,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
-    });
-    let mut tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_)))
-        .collect();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
-    let Some((index, global)) = assignment_scope(&tokens) else {
+    let comments = tokenized.has_comments;
+    let tokens = &tokenized.tokens;
+    let Some((index, global)) = assignment_scope(tokens) else {
         return Ok(None);
     };
     if let Some(name) = integer_target(tokens.get(index)) {

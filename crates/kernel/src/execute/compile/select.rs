@@ -37,8 +37,7 @@ use crate::{
         expression::{BoundExpr, BoundPredicate},
         physical::{
             AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType,
-            LimitOp, PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SpoolNode,
-            TableFunctionOp, WindowOp,
+            PhysicalOp, PhysicalPlan, RuntimeTarget, SpoolNode, TableFunctionOp, WindowOp,
         },
     },
     sort::SortDirection,
@@ -2044,7 +2043,7 @@ pub(super) fn build_output_pipeline(
         )
     };
 
-    let (root_op, mut post_kinds, hidden_order_slots) = if has_aggregates {
+    let (mut logical, mut post_kinds, hidden_order_slots) = if has_aggregates {
         let mut bound_groups = Vec::with_capacity(group_ast.len());
         let mut group_kinds = Vec::with_capacity(group_ast.len());
         for g_expr in group_ast {
@@ -2194,13 +2193,13 @@ pub(super) fn build_output_pipeline(
             proj_kinds.push(bound.kind().clone());
             proj_exprs.push(bound);
         }
-        let proj_op = PhysicalOp::Project(ProjectOp {
-            input: Box::new(post_win_op),
+        let proj_plan = LogicalPlan::Project {
+            input: Box::new(LogicalPlan::Physical(post_win_op)),
             exprs: proj_exprs,
             output_schema: crate::execute::schema(proj_kinds.clone()),
             split_count: None,
-        });
-        (proj_op, proj_kinds, order_matching_select)
+        };
+        (proj_plan, proj_kinds, order_matching_select)
     } else {
         let mut raw_proj_exprs: Vec<Expr> = select_ast.to_vec();
         let mut order_matching_select = Vec::with_capacity(order_ast.len());
@@ -2241,7 +2240,7 @@ pub(super) fn build_output_pipeline(
             field.name = InternalRef::join_slot_name(g);
             field.kind = kind.clone();
         }
-        let (mut post_win_op, win_rewritten, win_kinds) =
+        let (post_win_op, win_rewritten, win_kinds) =
             apply_window_op(input_op, win_input_schema, raw_proj_exprs, cenv.context)?;
         let win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
             let w_idx = window_slot_index(idx_expr)?;
@@ -2276,6 +2275,7 @@ pub(super) fn build_output_pipeline(
         } else {
             None
         };
+        let mut proj_input = LogicalPlan::Physical(post_win_op);
         // An unordered LIMIT can restrict projection evaluation. Keep the
         // original order when projection contributes to row selection.
         if offset == 0
@@ -2284,22 +2284,21 @@ pub(super) fn build_output_pipeline(
             && order_matching_select.is_empty()
             && let Some(count) = limit.take()
         {
-            post_win_op = PhysicalOp::Limit(LimitOp {
-                input: Box::new(post_win_op),
+            proj_input = LogicalPlan::Limit {
+                input: Box::new(proj_input),
                 limit: Some(count),
                 offset: 0,
-            });
+            };
         }
-        let proj_op = PhysicalOp::Project(ProjectOp {
-            input: Box::new(post_win_op),
+        let proj_plan = LogicalPlan::Project {
+            input: Box::new(proj_input),
             exprs: proj_exprs,
             output_schema: crate::execute::schema(proj_kinds.clone()),
             split_count,
-        });
-        (proj_op, proj_kinds, order_matching_select)
+        };
+        (proj_plan, proj_kinds, order_matching_select)
     };
 
-    let mut logical = LogicalPlan::Physical(root_op);
     if !has_aggregates && filters_projection {
         for (i, expr) in select_ast.iter().enumerate() {
             if crate::fulltext::is_projection(expr) {

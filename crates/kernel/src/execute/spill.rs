@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
-use crate::batch::lease::Budget;
+use crate::batch::lease::{Budget, Reservation};
 use crate::batch::{BatchValue, DataBatch, DataChunk, SlotId};
 use crate::decimal::FixedDecimal;
 use crate::sort::{SortDirection, compare_sort_values};
@@ -152,6 +152,7 @@ impl Drop for SpillDir {
 struct PartitionFile {
     path: PathBuf,
     writer: Option<BufWriter<File>>,
+    writer_budget: Option<Reservation>,
     buffer_bytes: usize,
     rows: usize,
     reservation: SpillReservation,
@@ -163,6 +164,7 @@ impl PartitionFile {
         Self {
             path,
             writer: None,
+            writer_budget: None,
             buffer_bytes: PARTITION_BUFFER_BYTES,
             rows: 0,
             reservation: SpillReservation::empty(),
@@ -170,12 +172,33 @@ impl PartitionFile {
         }
     }
 
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+    fn write_bytes_budgeted(&mut self, bytes: &[u8], budget: Option<&Budget>) -> Result<()> {
         self.reservation.grow(bytes.len())?;
         if self.writer.is_none() {
             let file = create_private_file(&self.path)?;
             self.created = true;
-            let mut writer = BufWriter::with_capacity(self.buffer_bytes, file);
+            let (cap, ticket) = if let Some(budget) = budget {
+                let mut target = self.buffer_bytes.max(4096);
+                let mut reserved = None;
+                while target >= 4096 {
+                    if let Ok(res) = budget.reserve(target) {
+                        reserved = Some((target, res));
+                        break;
+                    }
+                    if target == 4096 {
+                        break;
+                    }
+                    target = (target / 2).max(4096);
+                }
+                match reserved {
+                    Some((cap, res)) => (cap, Some(res)),
+                    None => (4096, None),
+                }
+            } else {
+                (self.buffer_bytes, None)
+            };
+            self.writer_budget = ticket;
+            let mut writer = BufWriter::with_capacity(cap, file);
             writer
                 .write_all(&SPILL_MAGIC)
                 .map_err(|e| temporary("spill partition write failed", e))?;
@@ -188,11 +211,19 @@ impl PartitionFile {
             .map_err(|e| temporary("spill partition write failed", e))
     }
 
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.write_bytes_budgeted(bytes, None)
+    }
+
     fn finish_writer(&mut self) -> Result<()> {
         if let Some(mut writer) = self.writer.take() {
-            writer
+            let res = writer
                 .flush()
-                .map_err(|e| temporary("spill partition flush failed", e))?;
+                .map_err(|e| temporary("spill partition flush failed", e));
+            self.writer_budget = None;
+            res?;
+        } else {
+            self.writer_budget = None;
         }
         Ok(())
     }
@@ -229,6 +260,7 @@ impl PartitionFile {
             let (file, _) = writer.into_parts();
             drop(file);
         }
+        self.writer_budget = None;
         if self.created {
             let _ = std::fs::remove_file(&self.path);
             self.created = false;
@@ -247,6 +279,7 @@ pub(super) struct HashPartitions {
     _dir: SpillDir,
     files: Vec<PartitionFile>,
     total_bytes: usize,
+    budget: Option<Budget>,
 }
 
 impl HashPartitions {
@@ -260,15 +293,21 @@ impl HashPartitions {
             _dir: dir,
             files,
             total_bytes: 0,
+            budget: None,
         })
+    }
+
+    pub(super) fn with_budget(mut self, budget: &Budget) -> Self {
+        self.budget = Some(budget.clone());
+        self
     }
 
     pub(super) fn write_record(&mut self, part: usize, record: &[u8]) -> Result<()> {
         let len = u32::try_from(record.len())
             .map_err(|_| Error::resource("spill record exceeds 4 GiB"))?;
         let file = &mut self.files[part];
-        file.write_bytes(&len.to_le_bytes())?;
-        file.write_bytes(record)?;
+        file.write_bytes_budgeted(&len.to_le_bytes(), self.budget.as_ref())?;
+        file.write_bytes_budgeted(record, self.budget.as_ref())?;
         file.rows += 1;
         self.total_bytes = self.total_bytes.saturating_add(4 + record.len());
         Ok(())

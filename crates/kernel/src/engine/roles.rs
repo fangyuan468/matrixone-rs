@@ -82,7 +82,7 @@ fn role_subject(view: &View<'_>, user: &str) -> Result<Option<RoleSubject>> {
     if tenant == 0 {
         return Ok(None);
     }
-    let admins = table(accounts::ADMINS)?;
+    let admins = table(account_tables::ADMINS)?;
     let Some(digest) = admins.get(key.as_str()).map_err(storage)? else {
         return Ok(None);
     };
@@ -476,7 +476,7 @@ pub(super) fn catalog_id(id: u64) -> Result<i64> {
 
 fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
     if tenant == 0 {
-        accounts::initialize_empty_directory(tx)?;
+        account_tables::initialize_empty_directory(tx)?;
         crate::ownership::initialize(tx)?;
         tx.open_table(RETIRED_ROLES).map_err(storage)?;
     } else {
@@ -484,7 +484,7 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
         let start = tenant_key(tenant, "");
         let end = format!("\x01{tenant:016x}0");
         if tx
-            .open_table(accounts::ADMINS)
+            .open_table(account_tables::ADMINS)
             .map_err(storage)?
             .range(start.as_str()..end.as_str())
             .map_err(storage)?
@@ -582,7 +582,7 @@ pub(super) fn stage_password_change(
         found = true;
     }
     if tenant != 0 {
-        let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+        let mut admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
         if admins.get(key.as_str()).map_err(storage)?.is_some() {
             if ordinary_actor {
                 return Err(denied());
@@ -756,7 +756,7 @@ impl Engine {
         let bootstrap = tenant == 0 && super::bootstrap::matches(&tx, name)?;
         let admin = tenant != 0
             && tx
-                .open_table(accounts::ADMINS)
+                .open_table(account_tables::ADMINS)
                 .map_err(storage)?
                 .get(key.as_str())
                 .map_err(storage)?
@@ -905,7 +905,7 @@ impl Engine {
                     .map_err(storage)?
                     .is_some()
                 || tx
-                    .open_table(accounts::ADMINS)
+                    .open_table(account_tables::ADMINS)
                     .map_err(storage)?
                     .get(key.as_str())
                     .map_err(storage)?
@@ -1030,7 +1030,7 @@ impl Engine {
         for (name, verifier, password, host) in users {
             let key = tenant_key(tenant, name);
             let user_exists = tx
-                .open_table(accounts::ADMINS)
+                .open_table(account_tables::ADMINS)
                 .map_err(storage)?
                 .get(key.as_str())
                 .map_err(storage)?
@@ -2000,7 +2000,7 @@ impl Engine {
         let targets = {
             let users = tx.open_table(USERS).map_err(storage)?;
             let roles = tx.open_table(ROLES).map_err(storage)?;
-            let admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+            let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
             let mut targets = Vec::with_capacity(user_names.len());
             for name in user_names {
                 let key = tenant_key(tenant, name);
@@ -2323,7 +2323,7 @@ impl Engine {
         let tenant = if account.eq_ignore_ascii_case("sys") {
             0
         } else {
-            let Some(tenant) = accounts::account_tenant(&tx, account)? else {
+            let Some(tenant) = account_tables::account_tenant(&tx, account)? else {
                 return missing("tenant", account);
             };
             tenant
@@ -2640,7 +2640,10 @@ fn role_id(
 // tenant. A different role would require replacing the admin authorization.
 pub(super) fn reselect_admin(tx: &ReadTransaction, tenant: u64, name: &str) -> Result<()> {
     if tenant != 0
-        && !account_admin_exists(&tx.open_table(accounts::ADMINS).map_err(storage)?, tenant)?
+        && !account_admin_exists(
+            &tx.open_table(account_tables::ADMINS).map_err(storage)?,
+            tenant,
+        )?
     {
         return Err(denied());
     }
@@ -2933,7 +2936,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
     let roles = tx.open_table(ROLES).map_err(storage)?;
     let users = tx.open_table(USERS).map_err(storage)?;
     let tenants = tx.open_table(TENANTS).map_err(storage)?;
-    let admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+    let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
     let format = tx.open_table(FORMAT).map_err(storage)?;
     let high_water = format
         .get("last_principal_id")

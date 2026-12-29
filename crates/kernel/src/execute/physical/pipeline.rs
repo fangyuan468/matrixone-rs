@@ -5,7 +5,7 @@ use super::{
 };
 use crate::batch::lease::Reservation;
 use crate::batch::{DataBatch, DataChunk, SelectionVector, SlotId};
-use crate::execute::expression::{BoundExpr, BoundPredicate, EvalEnv, ExprScratch};
+use crate::execute::expression::{BatchEvalCtx, BoundExpr, BoundPredicate, EvalEnv, ExprScratch};
 use crate::execute::spill::{self, HashPartitions, read_record};
 use crate::types::{Cell, Error, Kind, Result, Schema, bad, check_cancel};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -340,17 +340,14 @@ impl ProjectOp {
                 )?;
                 let ticket = exec.budget.reserve(bytes)?;
                 let mut batch = DataBatch::with_capacity(&self.output_schema, None, rows)?;
+                let eval_ctx = BatchEvalCtx {
+                    chunk: &chunk,
+                    env: &exec.eval_env,
+                    cancel: exec.cancel,
+                    patterns: &patterns,
+                };
                 for (col_idx, expr) in self.exprs.iter().enumerate() {
-                    expr.eval_range_into_batch_col(
-                        &chunk,
-                        start,
-                        end,
-                        col_idx,
-                        &mut batch,
-                        &exec.eval_env,
-                        exec.cancel,
-                        &patterns,
-                    )?;
+                    expr.eval_range_into_batch_col(&eval_ctx, start..end, col_idx, &mut batch)?;
                 }
                 batch.set_projected_rows(rows);
                 sink(DataChunk::from_batch(batch, ticket)?)?;
@@ -487,7 +484,8 @@ impl SpoolNode {
                     || exec.budget.available() < AGG_HEADROOM_BYTES
                     || growth_unavailable
                 {
-                    let mut parts = HashPartitions::new("mors-exec-spool", 1)?;
+                    let mut parts =
+                        HashPartitions::new("mors-exec-spool", 1)?.with_budget(exec.budget);
                     let mut pos = 0usize;
                     while pos < mem.len() {
                         let rlen =

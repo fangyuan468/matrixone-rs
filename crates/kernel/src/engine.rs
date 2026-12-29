@@ -22,6 +22,7 @@ use std::{
 pub use crate::batch::column_result::{ChunkAction, ColumnCell, ColumnChunkView, ColumnResultSink};
 pub use crate::{batch::format_date_days, decimal::format_fixed_decimal};
 mod account_sql;
+mod account_tables;
 mod accounts;
 mod bootstrap;
 #[cfg(test)]

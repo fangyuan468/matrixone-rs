@@ -2,7 +2,7 @@
 
 mors 用一个进程提供 MySQL 协议服务。Go 负责客户端连接，Rust 负责数据库内核。替代目标是应用可以按[固定版 MatrixOne](../upstream/matrixone.toml) 的外部契约使用 mors。**当前是单机实现，尚未达到全面替代条件。**
 
-**主线地基审计结论。** Go/Rust、C ABI、事务 owner、列批执行和 RocksDB/MOBJ 存储边界已经固定。顶层模块清单通过，仍有函数级和嵌套模块耦合需要在 S-01 中逐刀核对。当前结构集中点是 `sql.rs`、`write.rs` 和 `engine.rs`。开发地图、风险和证据边界见[基础架构审计](architecture-foundation-audit.md)。
+**主线地基审计结论。** Go/Rust、C ABI、事务 owner、列批执行和 RocksDB/MOBJ 存储边界已经固定。S-01 已拆完 `sql.rs`、`write.rs` 与 `engine.rs`，内核顶层模块依赖环已清零（`scripts/code_inventory.py` 同步守护顶层与关键子模块无环边界），查询路径已接入统一前端词法路由（`sql/frontend.rs`）、逻辑计划优化器（`execute/compile/logical.rs`）与 Debug 锁序检查（`lock_order.rs`）。当前中底层大文件集中在 `storage/column_engine/*`、`expr.rs`、`storage.rs` 与 `rocks.rs`。开发地图、风险和证据边界见[基础架构审计](architecture-foundation-audit.md)。
 
 | 想知道什么 | 从哪里读起 |
 |---|---|
@@ -39,7 +39,7 @@ flowchart TD
 4. 关联比较在列批执行中可按绑定的依赖值运行候选分区。直接列比较可用现有等值或范围索引，表达式比较可在分区内部执行。可安全共享的内侧输入按语句复用，易变表达式按实际外行求值。可绑定的嵌套查询通过中间候选输入传递跨级列，父子物理计划共享候选读取上限。 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)
 5. DML 的查询来源使用同一编译入口。写入和锁定读中的标量表达式按作用域槽调用已绑定的物理子计划。视图保留 DEFINER/INVOKER 授权上下文，锁定读从物理结果提取行身份。未实现的查询形状返回 1235 / 0A000。
 6. MySQL 普通查询和二进制预处理执行使用 `typed_batch_or_json`。Rust 在单次执行中通过 `ColumnChunkView` 借用已选行和可见列，桥接层预编码批次。执行成功后按 SCHEMA、BATCH、STATUS、END 传输。Go 在回调内校验列视图并直接流式写出 MySQL 文本或二进制行，不再累积全量 `RowDatas`，复用 JSON 路径的字段构建和状态更新。无结果集或不支持的列沿用 JSON，取消或消费失败释放续批。单批同时限制整帧 8 MiB、每列 4 MiB、行及单元格各 1,048,576。C-09.4b 直出路径跳过 `Reply.rows`。中途遇到超限行时恢复已编码前缀，继续物化剩余行。等待 Fetch 时只持有帧和状态，不持有执行内存租约。
-   原生调用默认结果仍经 JSON 帧返回 Go，显式 `result_format: "typed_batch"` 的窄 plain SELECT 和已 Prepare 的 prepared SELECT 使用同一 typed 帧与 fetch 生命周期，单帧上限 8 MiB。prepare 阶段继续走 JSON，prepared typed execution 固定使用 `prepare: false` 和 `prepared_execution: true`。还有结果时由同一会话继续 fetch。typed 帧按 `SCHEMA → BATCH* → STATUS → END` 返回，Go 恢复现有 Reply 状态。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float、有符号整数、NULL、文本/VARCHAR 和 JSON，C-09.3c 增加定长 VECF32/VECF64（1–4096 维）。Rust 按绑定类型写入 kind 12/13 和实际维度，Go 保留 SCHEMA kind 验证每一批，包括首批全 NULL 的结果。每批单列 payload 上限 4 MiB，适用于定长和变长列。严格 typed 模式拒绝上述范围外的类型，capability bit 仍未广告。C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 plain SELECT 接入和 C-09.2 prepared SELECT 接入均保持默认 JSON、MySQL 网关协议、ABI、cursor 和 buffer 所有权契约不变。ERROR typed frame 尚未接入。
+   原生调用默认结果仍经 JSON 帧返回 Go，显式 `result_format: "typed_batch"` 的窄 plain SELECT 和已 Prepare 的 prepared SELECT 使用同一 typed 帧与 fetch 生命周期，单帧上限 8 MiB。prepare 阶段继续走 JSON，prepared typed execution 固定使用 `prepare: false` 和 `prepared_execution: true`。还有结果时由同一会话继续 fetch。typed 帧按 `SCHEMA → BATCH* → STATUS → END` 返回（Go 解码器已支持 `ERROR` typed frame 类型 4），Go 恢复现有 Reply 状态。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float、有符号整数、NULL、文本/VARCHAR、CHAR（0–255）、BLOB 和 JSON，C-09.3c 增加定长 VECF32/VECF64（1–4096 维）。Rust 按绑定类型写入 kind 12/13 和实际维度，Go 保留 SCHEMA kind 验证每一批，包括首批全 NULL 的结果。每批单列 payload 上限 4 MiB，适用于定长和变长列。严格 typed 模式拒绝上述范围外的类型，capability bit 仍未广告。C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 plain SELECT 接入和 C-09.2 prepared SELECT 接入均保持默认 JSON、MySQL 网关协议、ABI、cursor 和 buffer 所有权契约不变。
 
 ### 绑定与物理算法
 

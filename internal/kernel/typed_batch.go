@@ -174,6 +174,25 @@ func consumeTyped(ctx context.Context, request map[string]any, data []byte, stre
 		if typedSequence(data) != expectedSequence {
 			return out, errors.New("typed frame sequence mismatch")
 		}
+		if typ == 4 {
+			code, err := r.u16()
+			if err != nil {
+				return out, err
+			}
+			stateBytes, err := r.take(5)
+			if err != nil {
+				return out, err
+			}
+			msgLen, err := r.u32()
+			if err != nil {
+				return out, err
+			}
+			msgBytes, err := r.take(int(msgLen))
+			if err != nil || len(r.b) != 0 {
+				return out, errors.New("invalid typed ERROR frame")
+			}
+			return out, &Error{Code: code, State: string(stateBytes), Message: string(msgBytes)}
+		}
 		if typ == 5 {
 			if !statusSeen {
 				return out, errors.New("typed END before STATUS")
@@ -318,20 +337,35 @@ func decodeTypedSchema(out *Reply, r *typedWireReader) ([]byte, error) {
 				}
 				c.Kind, c.Scale = [...]string{"datetime", "timestamp", "time"}[kind-6], &precision
 			case 11:
-				if width > 65535 || scale > 1 || (scale == 0 && width != 0) {
+				if scale > 3 || (scale&1 == 0 && width != 0) {
 					return nil, errors.New("invalid typed binary metadata")
 				}
-				c.Kind = "binary"
-				if scale == 1 {
+				if scale >= 2 {
+					if width > math.MaxUint32/3 {
+						return nil, errors.New("invalid typed blob metadata")
+					}
+					c.Kind = "blob"
+				} else {
+					if width > 65535 {
+						return nil, errors.New("invalid typed binary metadata")
+					}
+					c.Kind = "binary"
+				}
+				if scale&1 != 0 {
 					c.Length = &width
 				}
 			}
 		case 9:
-			if dim != 0 || scale > 3 || scale&1 == 0 && width != 0 {
+			if dim != 0 || scale > 5 || (scale&1 == 0 && width != 0) {
 				return nil, errors.New("invalid typed string metadata")
 			}
 			c.Kind = "varchar"
-			if scale >= 2 {
+			if scale >= 4 {
+				if width > 255 {
+					return nil, errors.New("invalid typed char metadata")
+				}
+				c.Kind = "char"
+			} else if scale >= 2 {
 				c.Kind = "text"
 			}
 			if scale&1 != 0 {
@@ -546,7 +580,7 @@ func typedVectorCell(kind byte, data []byte) Cell {
 }
 
 func typedVariableCell(c Column, b []byte) Cell {
-	if c.Kind == "binary" {
+	if c.Kind == "binary" || c.Kind == "blob" {
 		raw := make([]byte, 1, 2+4*len(b))
 		raw[0] = '['
 		for i, v := range b {
@@ -558,7 +592,7 @@ func typedVariableCell(c Column, b []byte) Cell {
 		return Cell{Type: "binary", Value: append(raw, ']')}
 	}
 	ct := c.Kind
-	if ct == "varchar" {
+	if ct == "varchar" || ct == "char" {
 		ct = "text"
 	} else if ct == "datetime" {
 		ct = "date_time"

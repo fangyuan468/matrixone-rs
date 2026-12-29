@@ -129,6 +129,7 @@ impl Engine {
         if !shared {
             gate.waiting_exclusive += 1;
         }
+        let mut poll_ms = 2u64;
         let admitted = loop {
             if let Err(error) = check_cancel(cancel).and_then(|()| check_cancel(&self.stopped)) {
                 break Err(error);
@@ -162,7 +163,8 @@ impl Engine {
                     "Lock wait timeout exceeded; try restarting transaction",
                 ));
             }
-            let slice = (timeout - elapsed).min(Duration::from_millis(10));
+            let slice = (timeout - elapsed).min(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms * 2).min(50);
             match self.write_available.wait_timeout(gate, slice) {
                 Ok((next, _)) => gate = next,
                 Err(poisoned) => {

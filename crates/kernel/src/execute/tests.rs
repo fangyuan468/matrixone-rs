@@ -835,12 +835,60 @@ fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
         .unwrap();
     assert_eq!(sc_int.rows, vec![vec![Cell::Int(1)]]);
 
-    // 3. Control test: unmigrated function (REVERSE) still triggers ScalarFallback counter.
+    // 3. Extended native functions (LTRIM/RTRIM/TRIM/REVERSE/CONCAT/FLOOR/CEIL) and
+    // two-column arithmetic/comparison run natively with zero ScalarFallback hits.
+    session
+        .execute(
+            "CREATE TABLE t_vec (id INT PRIMARY KEY, x INT, y INT, f DOUBLE, txt VARCHAR(64))",
+            &[],
+            false,
+        )
+        .unwrap();
+    session
+        .execute(
+            "INSERT INTO t_vec VALUES (1, 3, 5, 2.3, '  ab  '), (2, 10, 4, -1.2, 'xy ')",
+            &[],
+            false,
+        )
+        .unwrap();
+    super::expression::reset_expr_eval_counters();
+    let vec_reply = session
+        .execute(
+            "SELECT id, x + y, LTRIM(txt), RTRIM(txt), TRIM(txt), REVERSE(txt), CONCAT(TRIM(txt), '!'), FLOOR(f), CEIL(f) FROM t_vec WHERE x < y ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap();
+    let (vec_native, vec_fallback) = super::expression::expr_eval_counters();
+    assert!(vec_native > 0, "expected extended native funcs to execute");
+    assert_eq!(
+        vec_fallback, 0,
+        "extended native funcs must avoid ScalarFallback"
+    );
+    assert_eq!(
+        vec_reply.rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(8),
+            Cell::Text("ab  ".into()),
+            Cell::Text("  ab".into()),
+            Cell::Text("ab".into()),
+            Cell::Text("  ba  ".into()),
+            Cell::Text("ab!".into()),
+            Cell::Float(2.0),
+            Cell::Float(3.0),
+        ]]
+    );
+
+    // 3b. Control test: unmigrated function (MD5) still triggers ScalarFallback counter.
     super::expression::reset_expr_eval_counters();
     let ctrl = session
-        .execute("SELECT REVERSE(s) FROM t WHERE id = 1", &[], false)
+        .execute("SELECT MD5(s) FROM t WHERE id = 1", &[], false)
         .unwrap();
-    assert_eq!(ctrl.rows, vec![vec![Cell::Text("CbA".into())]]);
+    assert_eq!(
+        ctrl.rows,
+        vec![vec![Cell::Text("25aa3ee1c93cad3f274567281066dc18".into())]]
+    );
     let (_, ctrl_fallback) = super::expression::expr_eval_counters();
     assert!(
         ctrl_fallback > 0,

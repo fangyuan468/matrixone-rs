@@ -221,8 +221,8 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	if len(countReply.Rows) != 1 || string(countReply.Rows[0][0].Value) != "0" {
 		t.Fatalf("typed guard wrote a row: %+v", countReply.Rows)
 	}
-	if _, err := session.ExecuteTyped(ctx, "SELECT UNHEX('01')"); errorFrom(err) == nil || errorFrom(err).Code != 1235 || errorFrom(err).State != "0A000" {
-		t.Fatalf("blob: %v", err)
+	if _, err := session.ExecuteTyped(ctx, "SELECT L2_NORM(CAST('[1,2]' AS VECF32(2)))"); errorFrom(err) == nil || errorFrom(err).Code != 1235 || errorFrom(err).State != "0A000" {
+		t.Fatalf("unsupported vector_metric: %v", err)
 	}
 	requireNoContinuation(t, session)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
@@ -571,17 +571,17 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
 		t.Fatalf("session unusable after typed prepared error: %v", err)
 	}
-	if _, err := session.Prepare(ctx, "SELECT UNHEX('01')"); err != nil {
+	if _, err := session.Prepare(ctx, "SELECT L2_NORM(CAST('[1,2]' AS VECF32(2)))"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.ExecutePreparedTyped(ctx, "SELECT UNHEX('01')"); err == nil {
-		t.Fatal("prepared blob should be rejected")
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT L2_NORM(CAST('[1,2]' AS VECF32(2)))"); err == nil {
+		t.Fatal("prepared vector_metric should be rejected")
 	} else {
-		var blobNative *Error
-		if !errors.As(err, &blobNative) || blobNative.Code != 1235 || blobNative.State != "0A000" || !strings.Contains(strings.ToLower(blobNative.Message), "blob") {
-			t.Fatalf("unexpected prepared blob error: %v", err)
+		var metricNative *Error
+		if !errors.As(err, &metricNative) || metricNative.Code != 1235 || metricNative.State != "0A000" || !strings.Contains(strings.ToLower(metricNative.Message), "vector_metric") {
+			t.Fatalf("unexpected prepared vector_metric error: %v", err)
 		}
-		t.Logf("prepared blob error_sha256=%s code=%d state=%s", errorContentHash(err), blobNative.Code, blobNative.State)
+		t.Logf("prepared vector_metric error_sha256=%s code=%d state=%s", errorContentHash(err), metricNative.Code, metricNative.State)
 	}
 	requireNoContinuation(t, session)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
@@ -868,8 +868,8 @@ func TestTypedFixedWidth(t *testing.T) {
 			{"floatDisplay", "SELECT f FROM unsupported", nil, true},
 			{"doubleDisplay", "SELECT d FROM unsupported", nil, true},
 			{"vector_metric", "SELECT L2_NORM(v) FROM unsupported", nil, true},
-			{"blob", "SELECT x FROM unsupported", nil, true},
-			{"char", "SELECT ch FROM unsupported", nil, true},
+			{"blob", "SELECT x FROM unsupported", nil, false},
+			{"char", "SELECT ch FROM unsupported", nil, false},
 			{"vector_normalized", "SELECT NORMALIZE_L2(v) FROM unsupported", nil, true},
 			{"subvector", "SELECT SUBVECTOR(v, 1, 1) FROM unsupported", nil, true},
 		} {
@@ -992,7 +992,7 @@ func TestTypedExtendedFrames(t *testing.T) {
 		w uint32
 		s byte
 	}{
-		{4, 0, 0}, {4, 77, 0}, {4, 1, 2}, {5, 1, 0}, {5, 0, 1}, {6, 0, 7}, {7, 0, 7}, {8, 0, 7}, {11, 0, 2}, {11, 1, 0}, {11, 65536, 1},
+		{4, 0, 0}, {4, 77, 0}, {4, 1, 2}, {5, 1, 0}, {5, 0, 1}, {6, 0, 7}, {7, 0, 7}, {8, 0, 7}, {11, 0, 4}, {11, 1, 0}, {11, 1, 2}, {11, 65536, 1}, {11, math.MaxUint32/3 + 1, 3},
 	} {
 		if _, _, err := schema(tc.k, tc.w, tc.s); err == nil {
 			t.Fatal(tc)

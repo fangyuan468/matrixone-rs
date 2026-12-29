@@ -87,7 +87,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     }
     let attempts = tx.open_table(ATTEMPTS).map_err(storage)?;
     let users = tx.open_table(roles::USERS).map_err(storage)?;
-    let admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+    let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;
     for item in attempts.iter().map_err(storage)? {
         let (stored, value) = item.map_err(storage)?;
         decode_state(value.value())?;
@@ -151,7 +151,7 @@ fn inspect(
                 if attempt.tenant == 0 {
                     false
                 } else {
-                    $tx.open_table(accounts::ADMINS)
+                    $tx.open_table(account_tables::ADMINS)
                         .map_err(storage)?
                         .get(identity.as_str())
                         .map_err(storage)?

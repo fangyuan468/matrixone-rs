@@ -2473,7 +2473,6 @@ pub(crate) fn read_column_with_io(
     read_column_with_io_observed(view, tenant, table, block, reference, budget, io)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_column_with_io_observed(
     view: &ReadTransaction,
     tenant: u64,
@@ -3386,8 +3385,8 @@ pub(crate) fn visit_frozen_snapshot(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn visit_frozen_snapshot_checked(
     view: &ReadTransaction,
     tenant: u64,

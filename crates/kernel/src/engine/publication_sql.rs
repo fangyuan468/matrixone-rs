@@ -2,10 +2,7 @@
 use super::*;
 use crate::engine::publication::{Publication, PublicationAccounts, Subscription};
 use crate::types::bad;
-use sqlparser::{
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
-};
+use sqlparser::tokenizer::Token;
 
 #[derive(Debug)]
 enum AccountChange {
@@ -124,10 +121,7 @@ fn names_until(tokens: &[Token], index: &mut usize, terminators: &[&str]) -> Res
     Ok(names)
 }
 
-fn finish(tokens: &[Token], mut index: usize) -> Result<()> {
-    if tokens.get(index) == Some(&Token::SemiColon) {
-        index += 1;
-    }
+fn finish(tokens: &[Token], index: usize) -> Result<()> {
     if index == tokens.len() {
         Ok(())
     } else {
@@ -137,77 +131,53 @@ fn finish(tokens: &[Token], mut index: usize) -> Result<()> {
     }
 }
 
-fn parse(sql: &str) -> Result<Option<Statement>> {
-    let trimmed = sql.trim_start();
-    if !["create", "alter", "drop", "show"].iter().any(|prefix| {
-        trimmed
-            .get(..prefix.len())
-            .is_some_and(|value| value.eq_ignore_ascii_case(prefix))
-    }) && !trimmed.starts_with("/*")
-        && !trimmed.starts_with("--")
-        && !trimmed.starts_with('#')
-    {
+fn parse(preparsed: &mut crate::sql::PreparsedSql<'_>) -> Result<Option<Statement>> {
+    if !matches!(
+        preparsed.route(),
+        crate::sql::EarlyRoute::AdminDdl | crate::sql::EarlyRoute::Show
+    ) {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let tokens = raw
-        .iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_)))
-        .collect::<Vec<_>>();
-    let is_publication_statement = if word(tokens.first().copied(), "show") {
-        word(tokens.get(1).copied(), "publications")
-            || word(tokens.get(1).copied(), "subscriptions")
-            || (word(tokens.get(1).copied(), "create")
-                && (word(tokens.get(2).copied(), "publication")
-                    || word(tokens.get(2).copied(), "database")))
-    } else if word(tokens.first().copied(), "create") {
-        if word(tokens.get(1).copied(), "publication") {
+    let tokens = &tokenized.tokens;
+    let is_publication_statement = if word(tokens.first(), "show") {
+        word(tokens.get(1), "publications")
+            || word(tokens.get(1), "subscriptions")
+            || (word(tokens.get(1), "create")
+                && (word(tokens.get(2), "publication") || word(tokens.get(2), "database")))
+    } else if word(tokens.first(), "create") {
+        if word(tokens.get(1), "publication") {
             true
-        } else if word(tokens.get(1).copied(), "database") {
+        } else if word(tokens.get(1), "database") {
             let mut cursor = 2;
-            if word(tokens.get(cursor).copied(), "if")
-                && word(tokens.get(cursor + 1).copied(), "not")
-                && word(tokens.get(cursor + 2).copied(), "exists")
+            if word(tokens.get(cursor), "if")
+                && word(tokens.get(cursor + 1), "not")
+                && word(tokens.get(cursor + 2), "exists")
             {
                 cursor += 3;
             }
-            word(tokens.get(cursor + 1).copied(), "from")
+            word(tokens.get(cursor + 1), "from")
         } else {
             false
         }
     } else {
-        (word(tokens.first().copied(), "alter") || word(tokens.first().copied(), "drop"))
-            && word(tokens.get(1).copied(), "publication")
+        (word(tokens.first(), "alter") || word(tokens.first(), "drop"))
+            && word(tokens.get(1), "publication")
     };
     if !is_publication_statement {
         return Ok(None);
     }
-    let mut statement_started = false;
-    let has_comment = raw.iter().any(|token| match token {
-        Token::Whitespace(
-            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
-        ) => statement_started,
-        Token::Whitespace(_) => false,
-        _ => {
-            statement_started = true;
-            false
-        }
-    });
-    if has_comment {
+    if tokenized.has_inline_comments {
         return Err(Error::unsupported(
             "comments in publication statements are not implemented",
         ));
     }
-    let tokens = tokens.into_iter().cloned().collect::<Vec<_>>();
     let mut index = 1;
     if word(tokens.first(), "show") {
         if word(tokens.get(index), "publications") {
-            finish(&tokens, index + 1)?;
+            finish(tokens, index + 1)?;
             return Ok(Some(Statement::ShowPublications));
         }
         if word(tokens.get(index), "subscriptions") {
@@ -216,19 +186,19 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
             if all {
                 index += 1;
             }
-            finish(&tokens, index)?;
+            finish(tokens, index)?;
             return Ok(Some(Statement::ShowSubscriptions { all }));
         }
         if word(tokens.get(index), "create") && word(tokens.get(index + 1), "publication") {
             let mut cursor = index + 2;
-            let name = name(&tokens, &mut cursor)?;
-            finish(&tokens, cursor)?;
+            let name = name(tokens, &mut cursor)?;
+            finish(tokens, cursor)?;
             return Ok(Some(Statement::ShowCreatePublication(name)));
         }
         if word(tokens.get(index), "create") && word(tokens.get(index + 1), "database") {
             let mut cursor = index + 2;
-            let name = name(&tokens, &mut cursor)?;
-            finish(&tokens, cursor)?;
+            let name = name(tokens, &mut cursor)?;
+            finish(tokens, cursor)?;
             return Ok(Some(Statement::ShowCreateDatabase(name)));
         }
         return Ok(None);
@@ -239,13 +209,13 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         if if_exists {
             index += 2;
         }
-        let name = name(&tokens, &mut index)?;
-        finish(&tokens, index)?;
+        let name = name(tokens, &mut index)?;
+        finish(tokens, index)?;
         return Ok(Some(Statement::DropPublication { name, if_exists }));
     }
     if word(tokens.first(), "alter") && word(tokens.get(1), "publication") {
         index = 2;
-        let publication_name = name(&tokens, &mut index)?;
+        let publication_name = name(tokens, &mut index)?;
         let mut database = None;
         let mut tables = None;
         let mut accounts = None;
@@ -256,14 +226,14 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
                     return Err(bad("duplicate ALTER PUBLICATION DATABASE clause"));
                 }
                 index += 1;
-                database = Some(name(&tokens, &mut index)?);
+                database = Some(name(tokens, &mut index)?);
             } else if word(tokens.get(index), "table") {
                 if tables.is_some() {
                     return Err(bad("duplicate ALTER PUBLICATION TABLE clause"));
                 }
                 index += 1;
                 tables = Some(names_until(
-                    &tokens,
+                    tokens,
                     &mut index,
                     &["database", "table", "account", "comment"],
                 )?);
@@ -279,7 +249,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
                     let add = word(tokens.get(index), "add");
                     index += 1;
                     let names = names_until(
-                        &tokens,
+                        tokens,
                         &mut index,
                         &["database", "table", "account", "comment"],
                     )?;
@@ -290,7 +260,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
                     }
                 } else {
                     AccountChange::Set(PublicationAccounts::Named(names_until(
-                        &tokens,
+                        tokens,
                         &mut index,
                         &["database", "table", "account", "comment"],
                     )?))
@@ -315,7 +285,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         if database.is_none() && tables.is_none() && accounts.is_none() && comment.is_none() {
             return Err(bad("ALTER PUBLICATION requires a change"));
         }
-        finish(&tokens, index)?;
+        finish(tokens, index)?;
         return Ok(Some(Statement::AlterPublication {
             name: publication_name,
             database,
@@ -332,21 +302,21 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         if if_not_exists {
             index += 3;
         }
-        let publication_name = name(&tokens, &mut index)?;
-        expect(&tokens, &mut index, "database")?;
-        let database = name(&tokens, &mut index)?;
+        let publication_name = name(tokens, &mut index)?;
+        expect(tokens, &mut index, "database")?;
+        let database = name(tokens, &mut index)?;
         let tables = if word(tokens.get(index), "table") {
             index += 1;
-            names_until(&tokens, &mut index, &["account"])?
+            names_until(tokens, &mut index, &["account"])?
         } else {
             vec!["*".into()]
         };
-        expect(&tokens, &mut index, "account")?;
+        expect(tokens, &mut index, "account")?;
         let accounts = if word(tokens.get(index), "all") {
             index += 1;
             PublicationAccounts::All
         } else {
-            PublicationAccounts::Named(names_until(&tokens, &mut index, &["comment"])?)
+            PublicationAccounts::Named(names_until(tokens, &mut index, &["comment"])?)
         };
         let comment = if word(tokens.get(index), "comment") {
             index += 1;
@@ -359,7 +329,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         } else {
             String::new()
         };
-        finish(&tokens, index)?;
+        finish(tokens, index)?;
         return Ok(Some(Statement::CreatePublication {
             name: publication_name,
             database,
@@ -377,15 +347,15 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         if if_not_exists {
             index += 3;
         }
-        let database = name(&tokens, &mut index)?;
+        let database = name(tokens, &mut index)?;
         if !word(tokens.get(index), "from") {
             return Ok(None);
         }
         index += 1;
-        let source_account = name(&tokens, &mut index)?;
-        expect(&tokens, &mut index, "publication")?;
-        let publication = name(&tokens, &mut index)?;
-        finish(&tokens, index)?;
+        let source_account = name(tokens, &mut index)?;
+        expect(tokens, &mut index, "publication")?;
+        let publication = name(tokens, &mut index)?;
+        finish(tokens, index)?;
         return Ok(Some(Statement::CreateSubscription {
             database,
             source_account,
@@ -830,12 +800,12 @@ fn show(session: &Session, statement: Statement) -> Result<Reply> {
 
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
     catalog_source: &str,
 ) -> Result<Option<Reply>> {
-    let Some(statement) = parse(sql)? else {
+    let Some(statement) = parse(preparsed)? else {
         return Ok(None);
     };
     if prepare || !params.is_empty() {

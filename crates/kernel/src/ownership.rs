@@ -230,7 +230,6 @@ pub(crate) fn owns_view_as_table(
     let Some(definition) = crate::views::definition(view, scope)? else {
         return Ok(false);
     };
-    #[allow(clippy::too_many_arguments)]
     fn check(
         owners: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
@@ -316,7 +315,6 @@ pub(crate) fn set_view(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn set_object(
     tx: &WriteTransaction,
     tenant: u64,

@@ -140,6 +140,12 @@ pub(crate) fn contains_in_current_query(expr: &Expr) -> bool {
     expr.visit(&mut Find(0)).is_break()
 }
 
+pub(in crate::execute) const WINDOW_SLOT_PREFIX: &str = "__mors_window_";
+
+pub(in crate::execute) fn window_slot_name(idx: usize) -> String {
+    format!("{WINDOW_SLOT_PREFIX}{idx}")
+}
+
 pub(crate) fn needed(query: &Query) -> bool {
     struct Find(usize);
     impl Visitor for Find {
@@ -353,7 +359,7 @@ impl Binder<'_, '_> {
                 direction: key.direction,
             });
         }
-        let field_name = crate::execute::compile::InternalRef::window_slot_name(self.windows.len());
+        let field_name = window_slot_name(self.windows.len());
         let field = Field {
             origin_name: None,
             name: field_name,

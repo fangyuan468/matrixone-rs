@@ -139,8 +139,11 @@ func TestTypedStreamParity(t *testing.T) {
 		for _, q := range []string{"SELECT CAST('-1" + strings.Repeat("0", 38) + "' AS DECIMAL(65,0)) * CAST('1" + strings.Repeat("0", 37) + "' AS DECIMAL(65,0))", "SELECT * FROM mix", "SELECT * FROM mix WHERE a IS NULL", "SELECT * FROM mix WHERE a=72", "SELECT 1,CAST('' AS VARCHAR(0)),CAST(UNHEX('0080feff') AS BINARY)", largeStreamSQL} {
 			checkStream(t, s, q, bin, true)
 		}
-		checkStream(t, s, "SELECT 1,'',unhex('0080feff')", bin, false)
-		for _, expr := range []string{"L2_NORM(v)", "NORMALIZE_L2(v)", "SUBVECTOR(v,1,1)", "ch", "f", "d", "x"} {
+		checkStream(t, s, "SELECT 1,'',unhex('0080feff')", bin, true)
+		for _, expr := range []string{"ch", "x"} {
+			checkStream(t, s, "SELECT "+expr+" FROM unsupported", bin, true)
+		}
+		for _, expr := range []string{"L2_NORM(v)", "NORMALIZE_L2(v)", "SUBVECTOR(v,1,1)", "f", "d"} {
 			checkStream(t, s, "SELECT "+expr+" FROM unsupported", bin, false)
 		}
 		checkStream(t, s, "SELECT 1 AS `"+strings.Repeat("a", 1025)+"`", bin, false)

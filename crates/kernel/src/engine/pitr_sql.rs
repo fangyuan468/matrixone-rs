@@ -1,9 +1,6 @@
 //! Narrow table PITR SQL entry. All durable state belongs to the Rocks history owner.
 use super::*;
-use sqlparser::{
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer},
-};
+use sqlparser::tokenizer::Token;
 
 fn word(token: Option<&Token>, expected: &str) -> bool {
     matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(expected))
@@ -226,31 +223,17 @@ enum Statement {
         at: String,
     },
 }
-fn parse(sql: &str) -> Result<Option<Statement>> {
-    let trimmed = sql.trim_start();
-    if !["create", "restore", "drop", "alter"].iter().any(|prefix| {
-        trimmed
-            .get(..prefix.len())
-            .is_some_and(|word| word.eq_ignore_ascii_case(prefix))
-    }) && !trimmed.starts_with("/*")
-        && !trimmed.starts_with("--")
-        && !trimmed.starts_with('#')
-    {
+fn parse(preparsed: &mut crate::sql::PreparsedSql<'_>) -> Result<Option<Statement>> {
+    if !matches!(
+        preparsed.route(),
+        crate::sql::EarlyRoute::AdminDdl | crate::sql::EarlyRoute::Restore
+    ) {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let mut tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_) | Token::EOF))
-        .collect();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
+    let tokens = &tokenized.tokens;
     let create = word(tokens.first(), "create") && word(tokens.get(1), "pitr");
     let drop = word(tokens.first(), "drop") && word(tokens.get(1), "pitr");
     let alter = word(tokens.first(), "alter") && word(tokens.get(1), "pitr");
@@ -265,13 +248,13 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
     let statement = if create {
         let if_not_exists = if word(tokens.get(i), "if") {
             i += 1;
-            expect(&tokens, &mut i, "not")?;
-            expect(&tokens, &mut i, "exists")?;
+            expect(tokens, &mut i, "not")?;
+            expect(tokens, &mut i, "exists")?;
             true
         } else {
             false
         };
-        let name = identifier(&tokens, &mut i)?;
+        let name = identifier(tokens, &mut i)?;
         let has_for = word(tokens.get(i), "for");
         if has_for {
             i += 1;
@@ -283,24 +266,24 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
             Target::Account(if word(tokens.get(i), "range") {
                 None
             } else {
-                Some(identifier(&tokens, &mut i)?)
+                Some(identifier(tokens, &mut i)?)
             })
         } else if word(tokens.get(i), "table") {
             i += 1;
-            Target::Table(identifier(&tokens, &mut i)?, identifier(&tokens, &mut i)?)
+            Target::Table(identifier(tokens, &mut i)?, identifier(tokens, &mut i)?)
         } else if word(tokens.get(i), "database") {
             i += 1;
-            let database = identifier(&tokens, &mut i)?;
+            let database = identifier(tokens, &mut i)?;
             if word(tokens.get(i), "table") {
                 i += 1;
-                Target::Table(database, identifier(&tokens, &mut i)?)
+                Target::Table(database, identifier(tokens, &mut i)?)
             } else {
                 Target::Database(database)
             }
         } else {
             return Err(Error::unsupported("PITR target is not implemented"));
         };
-        expect(&tokens, &mut i, "range")?;
+        expect(tokens, &mut i, "range")?;
         let Some(Token::Number(value, _)) = tokens.get(i) else {
             return Err(crate::types::bad("invalid PITR range"));
         };
@@ -308,7 +291,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
             .parse()
             .map_err(|_| crate::types::bad("invalid PITR range"))?;
         i += 1;
-        let unit = text(&tokens, &mut i)?;
+        let unit = text(tokens, &mut i)?;
         let unit = unit.to_ascii_lowercase();
         if !["h", "d", "mo", "y"].contains(&unit.as_str()) {
             return Err(crate::types::bad("invalid PITR unit"));
@@ -326,16 +309,16 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
     } else if drop || alter {
         let if_exists = if word(tokens.get(i), "if") {
             i += 1;
-            expect(&tokens, &mut i, "exists")?;
+            expect(tokens, &mut i, "exists")?;
             true
         } else {
             false
         };
-        let name = identifier(&tokens, &mut i)?;
+        let name = identifier(tokens, &mut i)?;
         if drop {
             Statement::Drop { name, if_exists }
         } else {
-            expect(&tokens, &mut i, "range")?;
+            expect(tokens, &mut i, "range")?;
             let Some(Token::Number(value, _)) = tokens.get(i) else {
                 return Err(crate::types::bad("invalid PITR range"));
             };
@@ -343,7 +326,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
                 .parse()
                 .map_err(|_| crate::types::bad("invalid PITR range"))?;
             i += 1;
-            let unit = text(&tokens, &mut i)?.to_ascii_lowercase();
+            let unit = text(tokens, &mut i)?.to_ascii_lowercase();
             if hours > 100 || !["h", "d", "mo", "y"].contains(&unit.as_str()) {
                 return Err(crate::types::bad("invalid PITR range"));
             }
@@ -360,19 +343,19 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
                 "only account DATABASE TABLE PITR restore is implemented",
             ));
         }
-        let account = identifier(&tokens, &mut i)?;
-        expect(&tokens, &mut i, "database")?;
-        let database = identifier(&tokens, &mut i)?;
+        let account = identifier(tokens, &mut i)?;
+        expect(tokens, &mut i, "database")?;
+        let database = identifier(tokens, &mut i)?;
         let table = if word(tokens.get(i), "table") {
             i += 1;
-            Some(identifier(&tokens, &mut i)?)
+            Some(identifier(tokens, &mut i)?)
         } else {
             None
         };
-        expect(&tokens, &mut i, "from")?;
-        expect(&tokens, &mut i, "pitr")?;
-        let name = identifier(&tokens, &mut i)?;
-        let at = text(&tokens, &mut i)?;
+        expect(tokens, &mut i, "from")?;
+        expect(tokens, &mut i, "pitr")?;
+        let name = identifier(tokens, &mut i)?;
+        let at = text(tokens, &mut i)?;
         Statement::Restore {
             name,
             account,
@@ -391,11 +374,11 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
 
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let Some(statement) = parse(sql)? else {
+    let Some(statement) = parse(preparsed)? else {
         return Ok(None);
     };
     if prepare || !params.is_empty() {

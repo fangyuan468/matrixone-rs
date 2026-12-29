@@ -77,6 +77,8 @@ struct State {
     row_exclusive: BTreeMap<Vec<u8>, BTreeMap<u64, usize>>,
     row_shared: BTreeMap<Vec<u8>, BTreeMap<u64, usize>>,
     ranges: BTreeMap<u64, Vec<KeyRange>>,
+    // Ordered by range start key so point-key conflict checks only scan ranges with start <= key.
+    range_starts: BTreeMap<Vec<u8>, Vec<(Vec<u8>, u64)>>,
     exclusives: BTreeSet<u64>,
     waiters: VecDeque<(u64, u64, Lock)>,
 }
@@ -105,6 +107,10 @@ impl State {
                     .entry(txn)
                     .or_default()
                     .push((start.clone(), end.clone()));
+                self.range_starts
+                    .entry(start.clone())
+                    .or_default()
+                    .push((end.clone(), txn));
             }
             Lock::Exclusive => {
                 self.exclusives.insert(txn);
@@ -139,6 +145,17 @@ impl State {
                         self.ranges.remove(&txn);
                     }
                 }
+                if let Some(entries) = self.range_starts.get_mut(start) {
+                    if let Some(pos) = entries
+                        .iter()
+                        .rposition(|(e, owner)| e == end && *owner == txn)
+                    {
+                        entries.swap_remove(pos);
+                    }
+                    if entries.is_empty() {
+                        self.range_starts.remove(start);
+                    }
+                }
             }
             Lock::Exclusive => {
                 if !self
@@ -150,6 +167,22 @@ impl State {
                 }
             }
             Lock::Intent => {}
+        }
+    }
+
+    fn visit_range_blockers(&self, key: &[u8], transaction: u64, mut visit: impl FnMut(u64)) {
+        if self.range_starts.is_empty() {
+            return;
+        }
+        for (_, entries) in self
+            .range_starts
+            .range::<[u8], _>((std::ops::Bound::Unbounded, std::ops::Bound::Included(key)))
+        {
+            for (end, owner) in entries {
+                if *owner != transaction && key <= end.as_slice() {
+                    visit(*owner);
+                }
+            }
         }
     }
 
@@ -276,15 +309,7 @@ impl State {
                         }
                     }
                 }
-                for (&id, list) in &self.ranges {
-                    if id != transaction
-                        && list.iter().any(|(start, end)| {
-                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
-                        })
-                    {
-                        visit(id);
-                    }
-                }
+                self.visit_range_blockers(key, transaction, &mut visit);
             }
             Lock::SharedRow(key) => {
                 if let Some(txns) = self.row_exclusive.get(key) {
@@ -294,15 +319,7 @@ impl State {
                         }
                     }
                 }
-                for (&id, list) in &self.ranges {
-                    if id != transaction
-                        && list.iter().any(|(start, end)| {
-                            start.as_slice() <= key.as_slice() && key.as_slice() <= end.as_slice()
-                        })
-                    {
-                        visit(id);
-                    }
-                }
+                self.visit_range_blockers(key, transaction, &mut visit);
             }
             Lock::Range { start, end } => {
                 for (_, txns) in self.row_exclusive.range(start.clone()..=end.clone()) {

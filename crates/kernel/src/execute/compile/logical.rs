@@ -19,7 +19,11 @@ const SUBQUERY_PLACEHOLDER_PREFIX: &str = "__mors_subquery_";
 const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
 pub(super) const AGG_SLOT_PREFIX: &str = "__mors_agg_";
 const SCALAR_FALLBACK_PREFIX: &str = "__mors_sf_";
-const WINDOW_SLOT_PREFIX: &str = "__mors_window_";
+const WINDOW_SLOT_PREFIX: &str = crate::execute::window::WINDOW_SLOT_PREFIX;
+pub(super) const GROUP_PROJECTION_PREFIX: &str = "__mors_group_projection_";
+pub(super) const CANDIDATE_ALIAS: &str = "__mors_candidates";
+pub(super) const PARAMETER_ALIAS: &str = "__mors_dependent_values";
+pub(super) const CANDIDATE_OUT_PREFIX: &str = "__mors_candidate_out_";
 pub(super) const ROW_KEY_NAME: &str = "__mors_row_key";
 pub(super) const UPDATE_ROW_KEY_NAME: &str = "__mors_update_row_key";
 
@@ -140,10 +144,6 @@ impl InternalRef {
         name.starts_with(JOIN_SLOT_PREFIX)
     }
 
-    pub(in crate::execute) fn window_slot_name(idx: usize) -> String {
-        format!("{WINDOW_SLOT_PREFIX}{idx}")
-    }
-
     pub(super) fn window_slot_from_name(name: &str) -> Option<usize> {
         name.strip_prefix(WINDOW_SLOT_PREFIX)?.parse().ok()
     }
@@ -154,6 +154,13 @@ impl InternalRef {
 
     pub(super) fn scalar_fallback_name(idx: usize) -> String {
         format!("{SCALAR_FALLBACK_PREFIX}{idx}")
+    }
+
+    pub(super) fn candidate_slot_name(outer: bool, slot: usize) -> String {
+        format!(
+            "__mors_candidate_{}_{slot}",
+            if outer { "out" } else { "in" }
+        )
     }
 
     pub(super) fn join_slot(expr: &Expr) -> Option<usize> {
@@ -266,10 +273,31 @@ impl LogicalPlan {
         })
     }
 
+    fn pure_slot_map(
+        exprs: &[BoundExpr],
+        output_schema: &Schema,
+    ) -> Option<Vec<crate::batch::SlotId>> {
+        if exprs.len() != output_schema.fields.len() {
+            return None;
+        }
+        exprs
+            .iter()
+            .enumerate()
+            .map(|(idx, expr)| match expr {
+                BoundExpr::Slot { slot, kind } if *kind == output_schema.fields[idx].kind => {
+                    Some(*slot)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Apply semantics-preserving logical rewrites before lowering to `PhysicalOp`:
     /// - merge adjacent `Filter` nodes into a single conjunctive `Filter`
+    /// - push `Filter` below pure-slot `Project` and unbounded `Sort`
+    /// - fuse outer pure-slot `Project` into an inner `Project`
     /// - eliminate redundant identity `Project` nodes
-    /// - fold `Limit` into an unbounded `Sort` (Top-N)
+    /// - push `Limit` through pure-slot `Project` and fold into unbounded `Sort` (Top-N)
     /// - combine nested `Limit` nodes
     pub(super) fn optimize(self) -> Self {
         match self {
@@ -282,6 +310,59 @@ impl LogicalPlan {
                     input: inner,
                     predicate: BoundPredicate::And(Box::new(prev), Box::new(predicate)),
                 },
+                Self::Project {
+                    input: proj_input,
+                    exprs,
+                    output_schema,
+                    split_count: None,
+                } => {
+                    let mut predicate = predicate;
+                    if let Some(slot_map) = Self::pure_slot_map(&exprs, &output_schema)
+                        && predicate.try_remap_slots(&slot_map)
+                    {
+                        let pushed = Self::Filter {
+                            input: proj_input,
+                            predicate,
+                        }
+                        .optimize();
+                        return Self::Project {
+                            input: Box::new(pushed),
+                            exprs,
+                            output_schema,
+                            split_count: None,
+                        }
+                        .optimize();
+                    }
+                    Self::Filter {
+                        input: Box::new(Self::Project {
+                            input: proj_input,
+                            exprs,
+                            output_schema,
+                            split_count: None,
+                        }),
+                        predicate,
+                    }
+                }
+                Self::Sort {
+                    input: sort_input,
+                    keys,
+                    limit: None,
+                    offset: 0,
+                    output_schema,
+                } => {
+                    let pushed = Self::Filter {
+                        input: sort_input,
+                        predicate,
+                    }
+                    .optimize();
+                    Self::Sort {
+                        input: Box::new(pushed),
+                        keys,
+                        limit: None,
+                        offset: 0,
+                        output_schema,
+                    }
+                }
                 other => Self::Filter {
                     input: Box::new(other),
                     predicate,
@@ -313,6 +394,60 @@ impl LogicalPlan {
                     })
                 {
                     return opt_input;
+                }
+                if split_count.is_none()
+                    && let Some(slot_map) = Self::pure_slot_map(&exprs, &output_schema)
+                {
+                    if let Self::Project {
+                        input: inner_input,
+                        exprs: inner_exprs,
+                        output_schema: inner_schema,
+                        split_count: None,
+                    } = opt_input
+                    {
+                        let can_fuse = slot_map.iter().all(|s| (s.0 as usize) < inner_exprs.len())
+                            && {
+                                let mut seen = vec![false; inner_exprs.len()];
+                                slot_map.iter().all(|s| {
+                                    let idx = s.0 as usize;
+                                    let fresh = !seen[idx];
+                                    seen[idx] = true;
+                                    fresh
+                                })
+                            };
+                        if can_fuse {
+                            let mut inner_opts: Vec<Option<BoundExpr>> =
+                                inner_exprs.into_iter().map(Some).collect();
+                            let fused: Vec<BoundExpr> = slot_map
+                                .iter()
+                                .map(|s| inner_opts[s.0 as usize].take().expect("unique slot"))
+                                .collect();
+                            return Self::Project {
+                                input: inner_input,
+                                exprs: fused,
+                                output_schema,
+                                split_count: None,
+                            }
+                            .optimize();
+                        }
+                        return Self::Project {
+                            input: Box::new(Self::Project {
+                                input: inner_input,
+                                exprs: inner_exprs,
+                                output_schema: inner_schema,
+                                split_count: None,
+                            }),
+                            exprs,
+                            output_schema,
+                            split_count: None,
+                        };
+                    }
+                    return Self::Project {
+                        input: Box::new(opt_input),
+                        exprs,
+                        output_schema,
+                        split_count: None,
+                    };
                 }
                 Self::Project {
                     input: Box::new(opt_input),
@@ -352,6 +487,26 @@ impl LogicalPlan {
                     offset,
                     output_schema,
                 },
+                Self::Project {
+                    input: proj_input,
+                    exprs,
+                    output_schema,
+                    split_count: None,
+                } if Self::pure_slot_map(&exprs, &output_schema).is_some() => {
+                    let pushed = Self::Limit {
+                        input: proj_input,
+                        limit,
+                        offset,
+                    }
+                    .optimize();
+                    Self::Project {
+                        input: Box::new(pushed),
+                        exprs,
+                        output_schema,
+                        split_count: None,
+                    }
+                    .optimize()
+                }
                 Self::Limit {
                     input: inner,
                     limit: inner_limit,
@@ -464,7 +619,10 @@ mod tests {
             assert_eq!(InternalRef::parse(&nested), Some(r));
         }
         assert_eq!(InternalRef::join_slot_name(4), "__mors_join_4");
-        assert_eq!(InternalRef::window_slot_name(3), "__mors_window_3");
+        assert_eq!(
+            crate::execute::window::window_slot_name(3),
+            "__mors_window_3"
+        );
         assert_eq!(
             InternalRef::window_slot_from_name("__mors_window_3"),
             Some(3)
@@ -574,6 +732,127 @@ mod tests {
                 assert_eq!(lim.limit, Some(5));
             }
             _ => panic!("expected combined LimitOp"),
+        }
+    }
+
+    #[test]
+    fn logical_filter_pushes_below_pure_slot_project_and_merges() {
+        let p1 = BoundPredicate::IsNull {
+            expr: Box::new(BoundExpr::Slot {
+                slot: crate::batch::SlotId(0),
+                kind: crate::types::Kind::Int,
+            }),
+            negated: true,
+        };
+        let p2 = BoundPredicate::IsNull {
+            expr: Box::new(BoundExpr::Slot {
+                slot: crate::batch::SlotId(0),
+                kind: crate::types::Kind::Int,
+            }),
+            negated: false,
+        };
+        let proj_schema = crate::execute::schema(vec![crate::types::Kind::Int]);
+        let plan = LogicalPlan::Filter {
+            input: Box::new(LogicalPlan::Project {
+                input: Box::new(LogicalPlan::Filter {
+                    input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                    predicate: p1,
+                }),
+                exprs: vec![BoundExpr::Slot {
+                    slot: crate::batch::SlotId(2),
+                    kind: crate::types::Kind::Int,
+                }],
+                output_schema: proj_schema,
+                split_count: None,
+            }),
+            predicate: p2,
+        };
+        match plan.lower() {
+            PhysicalOp::Project(proj) => match *proj.input {
+                PhysicalOp::Filter(filter) => {
+                    assert!(matches!(filter.predicate, BoundPredicate::And(_, _)));
+                }
+                _ => panic!("expected merged Filter below Project"),
+            },
+            _ => panic!("expected Project at root"),
+        }
+    }
+
+    #[test]
+    fn logical_filter_pushes_below_unbounded_sort() {
+        let schema = crate::execute::schema(vec![crate::types::Kind::Int]);
+        let pred = BoundPredicate::IsNull {
+            expr: Box::new(BoundExpr::Slot {
+                slot: crate::batch::SlotId(0),
+                kind: crate::types::Kind::Int,
+            }),
+            negated: true,
+        };
+        let plan = LogicalPlan::Filter {
+            input: Box::new(LogicalPlan::Sort {
+                input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                keys: vec![],
+                limit: None,
+                offset: 0,
+                output_schema: schema,
+            }),
+            predicate: pred,
+        };
+        match plan.lower() {
+            PhysicalOp::Sort(sort) => {
+                assert!(matches!(*sort.input, PhysicalOp::Filter(_)));
+            }
+            _ => panic!("expected Sort above pushed Filter"),
+        }
+    }
+
+    #[test]
+    fn logical_adjacent_projects_fuse_and_limit_pushes_to_sort() {
+        let two_cols =
+            crate::execute::schema(vec![crate::types::Kind::Int, crate::types::Kind::Int]);
+        let one_col = crate::execute::schema(vec![crate::types::Kind::Int]);
+        let plan = LogicalPlan::Limit {
+            input: Box::new(LogicalPlan::Project {
+                input: Box::new(LogicalPlan::Sort {
+                    input: Box::new(LogicalPlan::Project {
+                        input: Box::new(LogicalPlan::Physical(PhysicalOp::OneRow)),
+                        exprs: vec![
+                            BoundExpr::Slot {
+                                slot: crate::batch::SlotId(0),
+                                kind: crate::types::Kind::Int,
+                            },
+                            BoundExpr::Slot {
+                                slot: crate::batch::SlotId(1),
+                                kind: crate::types::Kind::Int,
+                            },
+                        ],
+                        output_schema: two_cols.clone(),
+                        split_count: None,
+                    }),
+                    keys: vec![],
+                    limit: None,
+                    offset: 0,
+                    output_schema: two_cols,
+                }),
+                exprs: vec![BoundExpr::Slot {
+                    slot: crate::batch::SlotId(1),
+                    kind: crate::types::Kind::Int,
+                }],
+                output_schema: one_col,
+                split_count: None,
+            }),
+            limit: Some(5),
+            offset: 1,
+        };
+        match plan.lower() {
+            PhysicalOp::Project(proj) => match *proj.input {
+                PhysicalOp::Sort(sort) => {
+                    assert_eq!(sort.limit, Some(5));
+                    assert_eq!(sort.offset, 1);
+                }
+                _ => panic!("expected Top-N Sort below Project"),
+            },
+            _ => panic!("expected Project above Top-N Sort"),
         }
     }
 }

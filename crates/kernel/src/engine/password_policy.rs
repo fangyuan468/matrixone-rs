@@ -65,7 +65,9 @@ pub(super) fn actor_name(
     }
     let prefix = tenant_key(tenant, "");
     let end = format!("\x01{tenant:016x}0");
-    let admins = tx.open_table(super::accounts::ADMINS).map_err(storage)?;
+    let admins = tx
+        .open_table(super::account_tables::ADMINS)
+        .map_err(storage)?;
     let mut entries = admins
         .range(prefix.as_str()..end.as_str())
         .map_err(storage)?;

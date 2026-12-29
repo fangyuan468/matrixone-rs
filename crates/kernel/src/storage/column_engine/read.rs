@@ -327,7 +327,6 @@ fn scan_read_error(error: std::io::Error) -> crate::types::Error {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_column_budgeted(
     snapshot: &crate::rocks::ReadTransaction,
     tenant: u64,

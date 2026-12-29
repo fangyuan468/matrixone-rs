@@ -21,7 +21,10 @@ pub(crate) use command::{
 pub(crate) use cte::{ReadSelectCtes, cte_check_input, cte_check_queries, flatten_select};
 pub(crate) use dialect::tokenize;
 pub(crate) use executable_comment::expand as executable_comment_sql;
-pub(crate) use frontend::{EarlyRoute, PreparsedSql, TokenizedSql};
+pub(crate) use frontend::{
+    EarlyRoute, PreparsedSql, TokenizedSql, is_session_integer_assignment,
+    session_assignment_scope, session_integer_target,
+};
 pub(crate) use normalize::rank_mode;
 pub(crate) use parse::{parse, parse_legacy};
 pub(crate) use relation::{

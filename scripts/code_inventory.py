@@ -692,6 +692,79 @@ def build_kernel_dependency_graph(sources):
     return graph
 
 
+# Forbidden submodule upward/back edges that must remain absent.
+FORBIDDEN_SUBMODULE_EDGES = (
+    ("execute", "window", "compile"),
+    ("execute", "compile", "route"),
+    ("execute", "expression", "subquery"),
+    ("execute", "physical", "compile"),
+    ("execute", "physical", "route"),
+    ("engine", "session_prepare", "session_vars"),
+    ("engine", "password_policy", "accounts"),
+    ("engine", "roles", "accounts"),
+    ("engine", "account_tables", "accounts"),
+    ("engine", "account_tables", "roles"),
+)
+
+# Submodule directories that must remain strictly acyclic across sibling files.
+ACYCLIC_SUBMODULE_DIRS = ("sql", "execute/physical")
+
+
+def build_submodule_dependency_graph(sources, directory: str):
+    """Build sibling-module dependency graph inside crates/kernel/src/<directory>."""
+    prefix = f"crates/kernel/src/{directory}/"
+    submods = {}
+    for name, source in sources.items():
+        if not is_kernel_production_rs(name) or not name.startswith(prefix):
+            continue
+        rel = Path(name).relative_to(prefix)
+        if len(rel.parts) == 1:
+            if rel.stem == "mod":
+                continue
+            mod = rel.stem
+        else:
+            mod = rel.parts[0]
+        submods.setdefault(mod, []).append(source)
+    graph = {mod: set() for mod in submods}
+    for mod, mod_sources in submods.items():
+        for source in mod_sources:
+            tokens = _strip_cfg_test_tokens(_lex_rust(source))
+            for i in range(len(tokens) - 2):
+                if tokens[i][0] == "IDENT" and tokens[i][1] in submods and tokens[i][1] != mod:
+                    if tokens[i + 1][:2] == ("PUNCT", ":") and tokens[i + 2][:2] == ("PUNCT", ":"):
+                        if (
+                            i >= 3
+                            and tokens[i - 3][:2] == ("IDENT", "crate")
+                            and tokens[i - 2][:2] == ("PUNCT", ":")
+                            and tokens[i - 1][:2] == ("PUNCT", ":")
+                        ):
+                            continue
+                        if i == 0 or tokens[i - 1][:2] != ("PUNCT", "."):
+                            graph[mod].add(tokens[i][1])
+    return graph
+
+
+def check_submodule_boundaries(sources):
+    """Enforce acyclic sibling graphs in clean directories and forbid regressed edges."""
+    failures = []
+    graphs = {}
+    for directory in ACYCLIC_SUBMODULE_DIRS:
+        graph = build_submodule_dependency_graph(sources, directory)
+        graphs[directory] = graph
+        for cycle in dependency_cycles(graph):
+            failures.append(f"submodule ({directory}) {cycle}")
+    for directory, src, dst in FORBIDDEN_SUBMODULE_EDGES:
+        graph = graphs.get(directory)
+        if graph is None:
+            graph = build_submodule_dependency_graph(sources, directory)
+            graphs[directory] = graph
+        if dst in graph.get(src, set()):
+            failures.append(
+                f"forbidden submodule dependency in {directory}: {src} -> {dst}"
+            )
+    return failures
+
+
 def check_kernel_dependency_cycles(graph, allowed_edges=None):
     """Enforce acyclic kernel module graph modulo the shrinking legacy edge baseline."""
     allowed = LEGACY_KERNEL_CYCLE_EDGES if allowed_edges is None else frozenset(allowed_edges)
@@ -750,6 +823,7 @@ def main():
     # Full top-level module graph across all kernel production sources (including subdirs).
     graph = build_kernel_dependency_graph(sources)
     failures.extend(check_kernel_dependency_cycles(graph))
+    failures.extend(check_submodule_boundaries(sources))
     failures.extend(check_production_module_allows(sources))
     for failure in failures:
         print(failure, file=sys.stderr)
