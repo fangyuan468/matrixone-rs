@@ -780,7 +780,7 @@ impl Subqueries for Execution<'_, '_> {
         context: EvalContext<'_>,
         prepare: bool,
         bind: &mut ViewBinder<'_>,
-    ) -> Result<Option<(crate::execute::BoundView, ViewScope)>> {
+    ) -> Result<Option<(crate::context::BoundViewPlan, ViewScope)>> {
         use view_binding::SecurityContext;
         let durable = self.view.without_temporary();
         let definition = crate::views::definition(&durable, table)?

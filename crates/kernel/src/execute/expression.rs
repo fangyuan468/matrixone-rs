@@ -419,6 +419,38 @@ impl FastRowValue {
     }
 }
 
+const MAX_BOUND_EXPR_DEPTH: usize = 128;
+
+#[cfg(test)]
+static TEST_NATIVE_FUNC_EVALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+static TEST_SCALAR_FALLBACK_EVALS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_expr_eval_counters() {
+    TEST_NATIVE_FUNC_EVALS.store(0, std::sync::atomic::Ordering::Relaxed);
+    TEST_SCALAR_FALLBACK_EVALS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn expr_eval_counters() -> (u64, u64) {
+    (
+        TEST_NATIVE_FUNC_EVALS.load(std::sync::atomic::Ordering::Relaxed),
+        TEST_SCALAR_FALLBACK_EVALS.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NativeScalarFunc {
+    Coalesce,
+    Lower,
+    Upper,
+    OctetLength,
+    CharLength,
+    Abs,
+}
+
 pub(super) enum FallbackSource {
     ChunkSlot(SlotId),
     Expression(Box<BoundExpr>),
@@ -497,6 +529,11 @@ pub(super) enum BoundExpr {
         else_branch: Box<Self>,
         kind: Kind,
     },
+    ScalarFunc {
+        func: NativeScalarFunc,
+        args: Vec<Self>,
+        kind: Kind,
+    },
     ScalarFallback(Box<ScalarFallbackExpr>),
     PredicateValue {
         predicate: Box<BoundPredicate>,
@@ -514,7 +551,7 @@ pub(super) enum BoundExpr {
 }
 impl BoundExpr {
     fn depth(&self, depth: usize) -> Result<usize> {
-        if depth > 16 {
+        if depth > MAX_BOUND_EXPR_DEPTH {
             return Err(Error::unsupported(
                 "expression nesting exceeds fixed domain",
             ));
@@ -527,7 +564,7 @@ impl BoundExpr {
             | Self::ScalarBinary { left, right, .. } => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
-            Self::Subquery { args, .. } => args
+            Self::Subquery { args, .. } | Self::ScalarFunc { args, .. } => args
                 .iter()
                 .try_fold(depth, |maximum, arg| Ok(maximum.max(arg.depth(depth + 1)?))),
             Self::Year(value) => value.depth(depth + 1),
@@ -618,7 +655,8 @@ impl BoundExpr {
             | Self::Subquery { kind, .. }
             | Self::ScalarBinary { kind, .. }
             | Self::Substring { kind, .. }
-            | Self::Case { kind, .. } => kind,
+            | Self::Case { kind, .. }
+            | Self::ScalarFunc { kind, .. } => kind,
             Self::ScalarFallback(fb) => &fb.kind,
             Self::PredicateValue { kind, .. } => kind,
             Self::MatchAgainst {
@@ -1013,7 +1051,93 @@ impl BoundExpr {
                     )?
                 }
             }
+            Self::ScalarFunc { func, args, kind } => {
+                #[cfg(test)]
+                TEST_NATIVE_FUNC_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match func {
+                    NativeScalarFunc::Coalesce => {
+                        let mut out = Cell::Null;
+                        for arg in args {
+                            let val = arg.row_with_env(chunk, physical, env, cancel, patterns)?;
+                            if val != Cell::Null {
+                                out = if arg.kind() == kind {
+                                    val
+                                } else {
+                                    let utc = crate::time_zone::TimeZone::utc();
+                                    crate::conditional::coerce(
+                                        &Expr::Value(Value::Null),
+                                        val,
+                                        arg.kind(),
+                                        kind,
+                                        env.context.map_or(&utc, |context| context.time_zone),
+                                        crate::string_cast::convert,
+                                    )?
+                                };
+                                break;
+                            }
+                        }
+                        out
+                    }
+                    NativeScalarFunc::Lower => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => {
+                                Cell::Text(crate::string_functions::map_case(&s, false)?)
+                            }
+                            _ => return Err(bad("LOWER requires text")),
+                        }
+                    }
+                    NativeScalarFunc::Upper => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => {
+                                Cell::Text(crate::string_functions::map_case(&s, true)?)
+                            }
+                            _ => return Err(bad("UPPER requires text")),
+                        }
+                    }
+                    NativeScalarFunc::OctetLength => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => Cell::Int(i64::try_from(s.len()).map_err(|_| {
+                                Error::new(1690, "22003", "BIGINT value is out of range")
+                            })?),
+                            _ => return Err(bad("LENGTH requires text")),
+                        }
+                    }
+                    NativeScalarFunc::CharLength => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Text(s) => {
+                                let count = s.chars().count();
+                                if *kind == Kind::Uint64 {
+                                    Cell::UInt(u64::try_from(count).map_err(|_| {
+                                        Error::new(1690, "22003", "BIGINT value is out of range")
+                                    })?)
+                                } else {
+                                    Cell::Int(i64::try_from(count).map_err(|_| {
+                                        Error::new(1690, "22003", "BIGINT value is out of range")
+                                    })?)
+                                }
+                            }
+                            _ => return Err(bad("CHAR_LENGTH requires text")),
+                        }
+                    }
+                    NativeScalarFunc::Abs => {
+                        match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
+                            Cell::Null => Cell::Null,
+                            Cell::Int(v) => Cell::Int(v.checked_abs().ok_or_else(|| {
+                                Error::new(1690, "22003", "BIGINT value is out of range")
+                            })?),
+                            Cell::Float(v) => Cell::Float(v.abs()),
+                            _ => return Err(bad("ABS requires numeric value")),
+                        }
+                    }
+                }
+            }
             Self::ScalarFallback(fb) => {
+                #[cfg(test)]
+                TEST_SCALAR_FALLBACK_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let ctx = env
                     .context
                     .ok_or_else(|| Error::unsupported("scalar fallback requires EvalContext"))?;
@@ -1401,7 +1525,7 @@ impl BoundPredicate {
     }
 
     pub(super) fn depth(&self, depth: usize) -> Result<usize> {
-        if depth > 16 {
+        if depth > MAX_BOUND_EXPR_DEPTH {
             return Err(Error::unsupported("predicate nesting exceeds fixed domain"));
         }
         match self {

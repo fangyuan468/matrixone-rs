@@ -2397,6 +2397,11 @@ pub(super) fn remap_expr_subquery_indices(expr: &mut BoundExpr, offset: usize) {
             }
             remap_expr_subquery_indices(else_branch, offset);
         }
+        BoundExpr::ScalarFunc { args, .. } => {
+            for arg in args {
+                remap_expr_subquery_indices(arg, offset);
+            }
+        }
         BoundExpr::ScalarFallback(fb) => {
             for src in &mut fb.sources {
                 if let FallbackSource::Expression(expr) = src {

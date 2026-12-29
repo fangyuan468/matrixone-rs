@@ -734,3 +734,129 @@ fn dual_scan_orders_overlapping_cold_blocks() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-p0-native-expr-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    session
+        .execute("CREATE DATABASE p0test", &[], false)
+        .unwrap();
+    session.execute("USE p0test", &[], false).unwrap();
+    session
+        .execute(
+            "CREATE TABLE t (id BIGINT PRIMARY KEY, a BIGINT, b BIGINT, s VARCHAR(64))",
+            &[],
+            false,
+        )
+        .unwrap();
+    session
+        .execute(
+            "INSERT INTO t VALUES (1, -10, NULL, 'AbC'), (2, NULL, 20, 'hello'), (3, 0, 5, '中文')",
+            &[],
+            false,
+        )
+        .unwrap();
+
+    // 1. Native functions hit TEST_NATIVE_FUNC_EVALS and never trigger ScalarFallback.
+    super::expression::reset_expr_eval_counters();
+    let reply = session
+        .execute(
+            "SELECT id, COALESCE(a, b, 99), IFNULL(a, 7), ABS(a), LOWER(s), UPPER(s), LENGTH(s), CHAR_LENGTH(s) FROM t ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap();
+    let (native_hits, fallback_hits) = super::expression::expr_eval_counters();
+    assert!(
+        native_hits > 0,
+        "expected native scalar function path to execute"
+    );
+    assert_eq!(
+        fallback_hits, 0,
+        "migrated scalar functions must not hit ScalarFallback"
+    );
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(-10),
+                Cell::Int(-10),
+                Cell::Int(10),
+                Cell::Text("abc".into()),
+                Cell::Text("ABC".into()),
+                Cell::Int(3),
+                Cell::UInt(3),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Int(20),
+                Cell::Int(7),
+                Cell::Null,
+                Cell::Text("hello".into()),
+                Cell::Text("HELLO".into()),
+                Cell::Int(5),
+                Cell::UInt(5),
+            ],
+            vec![
+                Cell::Int(3),
+                Cell::Int(0),
+                Cell::Int(0),
+                Cell::Int(0),
+                Cell::Text("中文".into()),
+                Cell::Text("中文".into()),
+                Cell::Int(6),
+                Cell::UInt(2),
+            ],
+        ]
+    );
+
+    // 2. Short-circuit COALESCE avoids evaluating division-by-zero in later argument.
+    super::expression::reset_expr_eval_counters();
+    let sc = session
+        .execute("SELECT COALESCE(1, 1 / 0) FROM t WHERE id = 1", &[], false)
+        .unwrap();
+    assert_eq!(sc.rows, vec![vec![Cell::Float(1.0)]]);
+    let sc_int = session
+        .execute(
+            "SELECT COALESCE(id, CAST(1 / 0 AS SIGNED)) FROM t WHERE id = 1",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(sc_int.rows, vec![vec![Cell::Int(1)]]);
+
+    // 3. Control test: unmigrated function (REVERSE) still triggers ScalarFallback counter.
+    super::expression::reset_expr_eval_counters();
+    let ctrl = session
+        .execute("SELECT REVERSE(s) FROM t WHERE id = 1", &[], false)
+        .unwrap();
+    assert_eq!(ctrl.rows, vec![vec![Cell::Text("CbA".into())]]);
+    let (_, ctrl_fallback) = super::expression::expr_eval_counters();
+    assert!(
+        ctrl_fallback > 0,
+        "control test must detect ScalarFallback calls"
+    );
+
+    // 4. Deep expression nesting (> 16 levels) succeeds instead of failing fixed-domain depth.
+    let deep = format!("SELECT id{} FROM t WHERE id = 1", " + 1".repeat(20));
+    let deep_reply = session.execute(&deep, &[], false).unwrap();
+    assert_eq!(deep_reply.rows, vec![vec![Cell::Int(21)]]);
+
+    // 5. P0-3: Leading SQL comments route to session_roles instead of bypassing it.
+    let commented_set_role = session.execute("/* trace */ SET ROLE public", &[], false);
+    assert_eq!(commented_set_role.unwrap_err().code, 1235);
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

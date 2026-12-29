@@ -1,10 +1,7 @@
 //! Durable per-tenant password validation settings.
 use super::*;
 use crate::password_policy::{Policy, SPECS};
-use sqlparser::{
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
-};
+use sqlparser::tokenizer::Token;
 
 const PREFIX: &str = "password_policy/";
 const END: &str = "password_policy0";
@@ -134,38 +131,18 @@ fn word(token: Option<&Token>, value: &str) -> bool {
 
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut crate::sql::PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    if !sql
-        .trim_start()
-        .get(..3)
-        .is_some_and(|s| s.eq_ignore_ascii_case("set"))
-    {
+    if preparsed.route() != crate::sql::EarlyRoute::Set {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let comments = raw.iter().any(|t| {
-        matches!(
-            t,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
-    });
-    let mut tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_)))
-        .collect();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
+    let comments = tokenized.has_comments;
+    let tokens = &tokenized.tokens;
     if !word(tokens.first(), "set") {
         return Ok(None);
     }

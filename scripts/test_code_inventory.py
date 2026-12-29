@@ -60,6 +60,7 @@ class DependencyCycleTests(unittest.TestCase):
             ("query", "execute"),
             ("rocks", "object_ids"),
             ("views", "execute"),
+            ("context", "execute"),
         ):
             self.assertNotIn(forbidden, LEGACY_KERNEL_CYCLE_EDGES)
             self.assertNotIn(forbidden[1], graph.get(forbidden[0], set()))

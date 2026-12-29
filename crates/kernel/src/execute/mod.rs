@@ -21,7 +21,7 @@ pub(crate) mod window;
 
 #[cfg(test)]
 pub(crate) use physical::CHUNK_ROWS as TEST_CHUNK_ROWS;
-pub(crate) use physical::{PhysicalPlan, SystemTableAccess};
+pub(crate) use physical::SystemTableAccess;
 #[cfg(test)]
 pub(crate) use physical::{
     TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_HASH_JOIN_BUILD_HOOK, TEST_SORT_RUN_HOOK,
@@ -29,12 +29,6 @@ pub(crate) use physical::{
 };
 #[cfg(test)]
 pub(crate) use spill::{TEST_SPILL_CAP, TEST_SPILL_ROOT, spill_used_bytes};
-
-pub(crate) struct BoundView {
-    pub(crate) plan: PhysicalPlan,
-    pub(crate) schema: Schema,
-    pub(crate) rows: u64,
-}
 
 #[derive(Debug, PartialEq)]
 enum Flow {

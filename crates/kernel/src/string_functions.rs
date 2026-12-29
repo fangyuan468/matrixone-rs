@@ -2311,14 +2311,7 @@ where
             }
             _ => {
                 let upper = matches!(name, "upper" | "to_upper" | "ucase");
-                for c in value.chars() {
-                    let mapped = if upper {
-                        simple_upper(c)
-                    } else {
-                        simple_lower(c)
-                    };
-                    append(&mut result, mapped.encode_utf8(&mut [0; 4]))?;
-                }
+                result = map_case(&value, upper)?;
             }
         }
         return Ok(Cell::Text(result));
@@ -2398,6 +2391,19 @@ fn oct_text(value: &str) -> Result<u64> {
             format!("invalid argument function oct, bad value {value}"),
         )
     })
+}
+
+pub(crate) fn map_case(value: &str, upper: bool) -> Result<String> {
+    let mut result = String::new();
+    for c in value.chars() {
+        let mapped = if upper {
+            simple_upper(c)
+        } else {
+            simple_lower(c)
+        };
+        append(&mut result, mapped.encode_utf8(&mut [0; 4]))?;
+    }
+    Ok(result)
 }
 
 pub(crate) fn slice_substring(value: Cell, from: Cell, len: Option<Cell>) -> Result<Cell> {

@@ -17,8 +17,8 @@ use crate::{
     batch::{SlotId, TypedScalar},
     context::EvalContext,
     execute::expression::{
-        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, calendar_text_comparison,
-        canonical_atom,
+        BoundExpr, BoundPredicate, FallbackSource, NativeScalarFunc, ScalarFallbackExpr,
+        calendar_text_comparison, canonical_atom,
     },
     execute::subquery::{SubqueryBinding, SubqueryMode, same_hash_domain},
     types::{Cell, Error, Kind, Result, Schema},
@@ -849,7 +849,7 @@ fn compile_scalar_fallback(
                     return ControlFlow::Break(());
                 }
                 let name = self.chunk_slots.entry(slot.0).or_insert_with(|| {
-                    let name = format!("__mors_sf_{}", self.sources.len());
+                    let name = InternalRef::scalar_fallback_name(self.sources.len());
                     self.sources.push(FallbackSource::ChunkSlot(slot));
                     self.kinds.push(kind);
                     self.names.push(name.clone());
@@ -866,7 +866,7 @@ fn compile_scalar_fallback(
                     return ControlFlow::Break(());
                 }
                 let name = self.chunk_slots.entry(slot.0).or_insert_with(|| {
-                    let name = format!("__mors_sf_{}", self.sources.len());
+                    let name = InternalRef::scalar_fallback_name(self.sources.len());
                     self.sources.push(FallbackSource::ChunkSlot(slot));
                     self.kinds.push(kind);
                     self.names.push(name.clone());
@@ -878,7 +878,7 @@ fn compile_scalar_fallback(
             if matches!(node, Expr::MatchAgainst { .. }) {
                 match compile_match_against(node, self.slot_lookup, self.cenv, false) {
                     Ok(Some(bound)) => {
-                        let name = format!("__mors_sf_{}", self.sources.len());
+                        let name = InternalRef::scalar_fallback_name(self.sources.len());
                         self.kinds.push(bound.kind().clone());
                         self.sources
                             .push(FallbackSource::Expression(Box::new(bound)));
@@ -908,7 +908,7 @@ fn compile_scalar_fallback(
                         return ControlFlow::Break(());
                     }
                 };
-                let name = format!("__mors_sf_{}", self.sources.len());
+                let name = InternalRef::scalar_fallback_name(self.sources.len());
                 self.kinds.push(bound.kind().clone());
                 self.sources
                     .push(FallbackSource::Expression(Box::new(bound)));
@@ -1300,6 +1300,91 @@ pub(super) fn compile_bound_expr_fast(
                     expr: Box::new(target),
                     from: Box::new(from),
                     len,
+                    kind,
+                })
+            } else if matches!(name.as_str(), "coalesce" | "ifnull") {
+                let valid_arity = if name == "ifnull" {
+                    args.len() == 2
+                } else {
+                    !args.is_empty()
+                };
+                if !valid_arity {
+                    return None;
+                }
+                let mut expr_args = Vec::with_capacity(args.len());
+                let mut bound_args = Vec::with_capacity(args.len());
+                let mut kinds = Vec::with_capacity(args.len());
+                for arg in args {
+                    let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                        return None;
+                    };
+                    let b = probe_bound_expr(e, slot_lookup, None, cenv, custom)?;
+                    kinds.push(b.kind().clone());
+                    expr_args.push(e);
+                    bound_args.push(b);
+                }
+                // Bind homogeneous non-null types natively; mixed/edge coercions stay on fallback.
+                let first_kind = kinds.first()?.clone();
+                if !kinds.iter().all(|k| *k == first_kind) || !supported_column_kind(&first_kind) {
+                    return None;
+                }
+                Some(BoundExpr::ScalarFunc {
+                    func: NativeScalarFunc::Coalesce,
+                    args: bound_args,
+                    kind: first_kind,
+                })
+            } else if matches!(
+                name.as_str(),
+                "lower"
+                    | "lcase"
+                    | "upper"
+                    | "ucase"
+                    | "length"
+                    | "octet_length"
+                    | "char_length"
+                    | "character_length"
+            ) && args.len() == 1
+            {
+                let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
+                    return None;
+                };
+                let target = probe_bound_expr(e, slot_lookup, Some(&Kind::Text), cenv, custom)?;
+                if !target.kind().is_text() {
+                    return None;
+                }
+                let kind = crate::string_functions::validate(
+                    name.as_str(),
+                    &[e],
+                    &[target.kind().clone()],
+                )
+                .ok()?;
+                let func = match name.as_str() {
+                    "lower" | "lcase" => NativeScalarFunc::Lower,
+                    "upper" | "ucase" => NativeScalarFunc::Upper,
+                    "length" | "octet_length" => NativeScalarFunc::OctetLength,
+                    "char_length" | "character_length" => NativeScalarFunc::CharLength,
+                    _ => unreachable!(),
+                };
+                Some(BoundExpr::ScalarFunc {
+                    func,
+                    args: vec![target],
+                    kind,
+                })
+            } else if name == "abs" && args.len() == 1 {
+                let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
+                    return None;
+                };
+                if crate::conditional::boolean_expr(e) {
+                    return None;
+                }
+                let target = probe_bound_expr(e, slot_lookup, None, cenv, custom)?;
+                let kind = target.kind().clone();
+                if !matches!(kind, Kind::Int | Kind::Float | Kind::Float32) {
+                    return None;
+                }
+                Some(BoundExpr::ScalarFunc {
+                    func: NativeScalarFunc::Abs,
+                    args: vec![target],
                     kind,
                 })
             } else {

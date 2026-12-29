@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-29 — P0 三阶段架构债整治（统一前端路由、逻辑计划 IR 与依赖解耦、表达式原生收口）
+
+- **P0-3（统一语句前端与分派拆解）**：新增 `crates/kernel/src/sql/frontend.rs`（`PreparsedSql` / `EarlyRoute` / 共享 `TokenizedSql` 缓存），O(1) 跳过前导空白与普通注释完成首词路由，让普通 `SELECT`/`INSERT`/`UPDATE`/`DELETE`/事务控制语句一步跳过 9 个管理拦截器；`session_roles.rs` 与 `password_policy.rs` 复用共享词法流并修复前导注释绕过问题；在 `engine/session_execute.rs` 抽出 `dispatch_early_command` 与 `execute_txn_command` 拆解超长 `execute_inner`。
+- **P0-1（最小逻辑计划 IR 与切断 17 模块顶层大环）**：在 `context.rs` 引入类型擦除的 `BoundViewPlan` 移除 `context → execute` 逆依赖，将 `scripts/code_inventory.py` 的 `LEGACY_KERNEL_CYCLE_EDGES` 缩减至仅剩 1 条（`("rocks", "storage")`）；扩展 `execute/compile/logical.rs` 的 `InternalRef` 统一管理全部 6 类内部槽位引用（含 `AggSlot` 与 `ScalarFallbackSlot`），引入最小 `LogicalPlan` 算子下沉边界（支持无界 `Sort + Limit` 折叠），并将 `compile/select.rs` 的 `plain_select` 从整树克隆判等改为零分配字段匹配。
+- **P0-2（表达式原生函数收口与嵌套限制解除）**：将 `execute/expression.rs` 的 `BoundExpr`/`BoundPredicate` 最大嵌套深度从硬编码 16 提升至 128；新增原生 `BoundExpr::ScalarFunc`（`COALESCE`/`IFNULL` 短路求值、`LOWER`/`UPPER`、`LENGTH`/`CHAR_LENGTH`、`ABS`）并在 `#[cfg(test)]` 下接入 `TEST_NATIVE_FUNC_EVALS` 与 `TEST_SCALAR_FALLBACK_EVALS` 路径计数，补充正反例对照单测。
+- 经 `make inventory`、`scripts/test_code_inventory.py` 与全量 `make check-docker` 验证。
+
 ### 2026-12-29 — 开发阶段 5 柱地基加固（预算闭环、逆依赖缩减至 2 条、Debug 锁序检查、向量化过滤快路径与编译期强类型引用）
 
 - **第 1 柱（内存与稳定性防线）**：将 `crates/bridge/src/database.rs` 的 JSON `PendingPayload::Reply` 续传队列纳入 128 MiB 全局 `PendingBytesGuard` 配额，并在 `column_tests.rs` 补齐 `json` 格式超限回归测试；为 `crates/kernel/src/execute/spill.rs` 的外排多路归并加入 `Budget` 预留与 64 路自适应分层 k-way 归并；将 `execute/join.rs`、`execute/physical/aggregate.rs` 与 `storage/column_engine/layout.rs` 中非局部 `Option::unwrap()` 收口为显式错误返回。

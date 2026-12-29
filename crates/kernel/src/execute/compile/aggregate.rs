@@ -342,14 +342,10 @@ pub(super) fn parse_aggregate(
     }
 }
 
-pub(super) const AGG_SLOT_PREFIX: &str = "__mors_agg_";
+pub(super) use super::logical::AGG_SLOT_PREFIX;
 
 pub(super) fn agg_slot_index(expr: &Expr) -> Option<usize> {
-    match crate::bind::unparenthesized(expr) {
-        Expr::Value(Value::Placeholder(tag)) => tag.strip_prefix(AGG_SLOT_PREFIX)?.parse().ok(),
-        Expr::Identifier(id) => id.value.strip_prefix(AGG_SLOT_PREFIX)?.parse().ok(),
-        _ => None,
-    }
+    super::logical::InternalRef::agg_slot(expr)
 }
 
 pub(super) struct PostAggregate<'a> {
@@ -388,7 +384,7 @@ impl PostAggregate<'_> {
                 }
                 match self.plan.replacement(expr) {
                     Ok(Some(slot)) => {
-                        *expr = Expr::Value(Value::Placeholder(format!("{AGG_SLOT_PREFIX}{slot}")));
+                        *expr = super::logical::InternalRef::AggSlot(slot).to_expr();
                     }
                     Ok(None) => {}
                     Err(error) => return ControlFlow::Break(error),

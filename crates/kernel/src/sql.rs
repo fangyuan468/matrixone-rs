@@ -4,6 +4,7 @@ mod command;
 mod cte;
 mod dialect;
 mod executable_comment;
+mod frontend;
 mod normalize;
 mod parse;
 mod relation;
@@ -20,6 +21,7 @@ pub(crate) use command::{
 pub(crate) use cte::{ReadSelectCtes, cte_check_input, cte_check_queries, flatten_select};
 pub(crate) use dialect::tokenize;
 pub(crate) use executable_comment::expand as executable_comment_sql;
+pub(crate) use frontend::{EarlyRoute, PreparsedSql, TokenizedSql};
 pub(crate) use normalize::rank_mode;
 pub(crate) use parse::{parse, parse_legacy};
 pub(crate) use relation::{

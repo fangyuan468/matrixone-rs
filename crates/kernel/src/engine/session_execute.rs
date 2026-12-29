@@ -219,6 +219,267 @@ impl Session {
         result
     }
 
+    fn dispatch_early_command(
+        &mut self,
+        preparsed: &mut crate::sql::PreparsedSql<'_>,
+        params: &[Cell],
+        prepare: bool,
+        save_decision: &query_result::SaveDecision<'_>,
+        catalog_source: &str,
+        column_sink: &mut Option<&mut dyn ColumnResultSink>,
+    ) -> Result<Option<Reply>> {
+        let sql = preparsed.sql();
+        match preparsed.route() {
+            crate::sql::EarlyRoute::Standard => Ok(None),
+            crate::sql::EarlyRoute::Set => {
+                if let Some(reply) = password_policy::execute(self, preparsed, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) = query_result::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) = protected_databases::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                if !prepare
+                    && params.is_empty()
+                    && let Some(reply) =
+                        session_prepare::execute(self, sql, save_decision, column_sink)?
+                {
+                    return Ok(Some(Reply {
+                        in_transaction: self.transaction.is_some(),
+                        ..reply
+                    }));
+                }
+                Ok(None)
+            }
+            crate::sql::EarlyRoute::Show => {
+                if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) =
+                    publication_sql::execute(self, sql, params, prepare, catalog_source)?
+                {
+                    return Ok(Some(reply));
+                }
+                let snapshot_show = crate::sql::is_snapshot_show(sql);
+                if !snapshot_show
+                    && let Some(reply) = query_result::execute(self, sql, params, prepare)?
+                {
+                    return Ok(Some(reply));
+                }
+                if !snapshot_show
+                    && let Some(reply) = protected_databases::execute(self, sql, params, prepare)?
+                {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                role_sql::execute(self, sql, params, prepare)
+            }
+            crate::sql::EarlyRoute::AdminDdl => {
+                if let Some(reply) = pitr_sql::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) =
+                    publication_sql::execute(self, sql, params, prepare, catalog_source)?
+                {
+                    return Ok(Some(reply));
+                }
+                if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
+                    return Ok(Some(reply));
+                }
+                role_sql::execute(self, sql, params, prepare)
+            }
+            crate::sql::EarlyRoute::Restore => pitr_sql::execute(self, sql, params, prepare),
+            crate::sql::EarlyRoute::GrantRevoke => role_sql::execute(self, sql, params, prepare),
+            crate::sql::EarlyRoute::Prepare => {
+                if !prepare
+                    && params.is_empty()
+                    && let Some(reply) =
+                        session_prepare::execute(self, sql, save_decision, column_sink)?
+                {
+                    return Ok(Some(Reply {
+                        in_transaction: self.transaction.is_some(),
+                        ..reply
+                    }));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn execute_txn_command(
+        &mut self,
+        command: &crate::sql::Command,
+        prepare: bool,
+    ) -> Result<Reply> {
+        match command {
+            crate::sql::Command::Begin(access_mode) => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "transaction commands cannot be prepared",
+                    ));
+                }
+                self.finish_transaction(true).map_err(|error| {
+                    if self.engine.service
+                        && error.code == 20619
+                        && error.message == WRITE_WRITE_CONFLICT
+                    {
+                        Error::new(
+                            20101,
+                            "HY000",
+                            "internal error: Write conflicts detected. Previous transaction need to be aborted.",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                self.transaction_isolation_override = None;
+                self.begin_transaction(matches!(
+                    access_mode,
+                    sqlparser::ast::TransactionAccessMode::ReadOnly
+                ))?;
+                Ok(Reply::default())
+            }
+            crate::sql::Command::SetAutocommit(enabled) => {
+                if prepare {
+                    return Err(Error::unsupported("SET autocommit cannot be prepared"));
+                }
+                self.finish_transaction(true)?;
+                self.autocommit = *enabled;
+                Ok(Reply::default())
+            }
+            crate::sql::Command::Commit | crate::sql::Command::Rollback => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "transaction commands cannot be prepared",
+                    ));
+                }
+                self.finish_transaction(matches!(command, crate::sql::Command::Commit))?;
+                Ok(Reply::default())
+            }
+            crate::sql::Command::Savepoint(name) => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "transaction commands cannot be prepared",
+                    ));
+                }
+                if !self.pending_restore.is_empty() {
+                    return Err(Error::unsupported(
+                        "SAVEPOINT is not supported while a column snapshot restore is pending",
+                    ));
+                }
+                if self.transaction.is_some() {
+                    if self.temporary.is_some() || !self.dropped_databases.is_empty() {
+                        return Err(Error::unsupported(
+                            "column savepoints do not support temporary tables or database drops",
+                        ));
+                    }
+                    if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+                        let size = name
+                            .len()
+                            .checked_add(std::mem::size_of::<StagedSavepoint>())
+                            .ok_or_else(|| Error::resource("savepoint size overflow"))?;
+                        let charge = staged.writes.charge(size).map_err(storage)?;
+                        if let Some(index) = staged
+                            .savepoints
+                            .iter()
+                            .position(|point| point.name == *name)
+                        {
+                            staged.savepoints.truncate(index);
+                        }
+                        if staged.savepoints.len() >= 1024 {
+                            return Err(Error::resource("savepoint limit exceeded"));
+                        }
+                        staged.savepoints.push(StagedSavepoint {
+                            name: name.clone(),
+                            undo: staged.writes.checkpoint(),
+                            _charge: charge,
+                        });
+                        staged.compact_undo();
+                    } else if let Some(Transaction::Write(tx)) = &self.transaction {
+                        tx.end_statement(false).map_err(storage)?;
+                        tx.sql_savepoint(name.clone()).map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::OutOfMemory {
+                                Error::resource("savepoint limit exceeded")
+                            } else {
+                                storage(error)
+                            }
+                        })?;
+                    } else {
+                        if let Some(index) = self
+                            .logical_savepoints
+                            .iter()
+                            .position(|point| point == name)
+                        {
+                            self.logical_savepoints.truncate(index);
+                        }
+                        if self.logical_savepoints.len() >= 1024 {
+                            return Err(Error::resource("savepoint limit exceeded"));
+                        }
+                        self.logical_savepoints.push(name.clone());
+                    }
+                }
+                Ok(Reply::default())
+            }
+            crate::sql::Command::ReleaseSavepoint(name) | crate::sql::Command::RollbackTo(name) => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "transaction commands cannot be prepared",
+                    ));
+                }
+                let rollback = matches!(command, crate::sql::Command::RollbackTo(_));
+                let found = if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+                    if let Some(index) = staged
+                        .savepoints
+                        .iter()
+                        .rposition(|point| point.name == *name)
+                    {
+                        if rollback {
+                            staged.writes.rollback_to(staged.savepoints[index].undo);
+                        }
+                        staged.savepoints.truncate(index + usize::from(rollback));
+                        staged.compact_undo();
+                        true
+                    } else {
+                        false
+                    }
+                } else if let Some(Transaction::Write(tx)) = &self.transaction {
+                    if rollback {
+                        tx.sql_rollback_to(name)
+                    } else {
+                        tx.sql_release(name)
+                    }
+                    .map_err(storage)?
+                } else if self.transaction.is_some() {
+                    if let Some(index) = self
+                        .logical_savepoints
+                        .iter()
+                        .rposition(|point| point == name)
+                    {
+                        self.logical_savepoints
+                            .truncate(index + usize::from(rollback));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !found {
+                    return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
+                }
+                Ok(Reply::default())
+            }
+            _ => unreachable!("non-transaction command routed to execute_txn_command"),
+        }
+    }
+
     pub(super) fn execute_inner(
         &mut self,
         sql: &str,
@@ -230,7 +491,10 @@ impl Session {
     ) -> Result<Reply> {
         check_cancel(&self.cancel)?;
         self.refresh_read_committed_snapshot()?;
-        if let Some(reply) = session_roles::execute(self, sql, params, prepare)? {
+        let mut preparsed = crate::sql::PreparsedSql::inspect(sql);
+        if preparsed.route() == crate::sql::EarlyRoute::Set
+            && let Some(reply) = session_roles::execute(self, &mut preparsed, params, prepare)?
+        {
             return Ok(reply);
         }
         // A dropped tenant may still have an open wire connection. Recheck on
@@ -238,43 +502,16 @@ impl Session {
         if self.tenant != 0 || self.principal.is_some() {
             self.check_session_identity()?;
         }
-        if let Some(reply) = password_policy::execute(self, sql, params, prepare)? {
-            return Ok(reply);
-        }
-        if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
-            return Ok(reply);
-        }
-        if let Some(reply) = pitr_sql::execute(self, sql, params, prepare)? {
-            return Ok(reply);
-        }
-        if let Some(reply) = publication_sql::execute(self, sql, params, prepare, catalog_source)? {
-            return Ok(reply);
-        }
-        let snapshot_show = crate::sql::is_snapshot_show(sql);
-        if !snapshot_show && let Some(reply) = query_result::execute(self, sql, params, prepare)? {
-            return Ok(reply);
-        }
-        if !snapshot_show
-            && let Some(reply) = protected_databases::execute(self, sql, params, prepare)?
-        {
-            return Ok(reply);
-        }
-        if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
-            return Ok(reply);
-        }
-        if let Some(reply) = role_sql::execute(self, sql, params, prepare)? {
-            return Ok(reply);
-        }
         let mut column_sink = column_sink;
-        if !prepare
-            && params.is_empty()
-            && let Some(reply) =
-                session_prepare::execute(self, sql, save_decision, &mut column_sink)?
-        {
-            return Ok(Reply {
-                in_transaction: self.transaction.is_some(),
-                ..reply
-            });
+        if let Some(reply) = self.dispatch_early_command(
+            &mut preparsed,
+            params,
+            prepare,
+            save_decision,
+            catalog_source,
+            &mut column_sink,
+        )? {
+            return Ok(reply);
         }
         let (mut command, read_ctes, mut group_bindings) =
             if self.remap_hint && self.principal.is_some() {
@@ -840,164 +1077,13 @@ impl Session {
         // it here, which deletes only this statement's unpublished objects.
         let mut transaction_restore = None;
         let mut result = match command {
-            crate::sql::Command::Begin(access_mode) => {
-                if prepare {
-                    return Err(Error::unsupported(
-                        "transaction commands cannot be prepared",
-                    ));
-                }
-                self.finish_transaction(true).map_err(|error| {
-                    if self.engine.service
-                        && error.code == 20619
-                        && error.message == WRITE_WRITE_CONFLICT
-                    {
-                        Error::new(
-                            20101,
-                            "HY000",
-                            "internal error: Write conflicts detected. Previous transaction need to be aborted.",
-                        )
-                    } else {
-                        error
-                    }
-                })?;
-                self.transaction_isolation_override = None;
-                self.begin_transaction(matches!(
-                    access_mode,
-                    sqlparser::ast::TransactionAccessMode::ReadOnly
-                ))?;
-                Ok(Reply::default())
-            }
-            crate::sql::Command::SetAutocommit(enabled) => {
-                if prepare {
-                    return Err(Error::unsupported("SET autocommit cannot be prepared"));
-                }
-                self.finish_transaction(true)?;
-                self.autocommit = enabled;
-                Ok(Reply::default())
-            }
-            crate::sql::Command::Commit | crate::sql::Command::Rollback => {
-                if prepare {
-                    return Err(Error::unsupported(
-                        "transaction commands cannot be prepared",
-                    ));
-                }
-                self.finish_transaction(matches!(command, crate::sql::Command::Commit))?;
-                Ok(Reply::default())
-            }
-            crate::sql::Command::Savepoint(name) => {
-                if prepare {
-                    return Err(Error::unsupported(
-                        "transaction commands cannot be prepared",
-                    ));
-                }
-                if !self.pending_restore.is_empty() {
-                    return Err(Error::unsupported(
-                        "SAVEPOINT is not supported while a column snapshot restore is pending",
-                    ));
-                }
-                if self.transaction.is_some() {
-                    if self.temporary.is_some() || !self.dropped_databases.is_empty() {
-                        return Err(Error::unsupported(
-                            "column savepoints do not support temporary tables or database drops",
-                        ));
-                    }
-                    if let Some(Transaction::Staged(staged)) = &mut self.transaction {
-                        let size = name
-                            .len()
-                            .checked_add(std::mem::size_of::<StagedSavepoint>())
-                            .ok_or_else(|| Error::resource("savepoint size overflow"))?;
-                        let charge = staged.writes.charge(size).map_err(storage)?;
-                        if let Some(index) = staged
-                            .savepoints
-                            .iter()
-                            .position(|point| point.name == name)
-                        {
-                            staged.savepoints.truncate(index);
-                        }
-                        if staged.savepoints.len() >= 1024 {
-                            return Err(Error::resource("savepoint limit exceeded"));
-                        }
-                        staged.savepoints.push(StagedSavepoint {
-                            name,
-                            undo: staged.writes.checkpoint(),
-                            _charge: charge,
-                        });
-                        staged.compact_undo();
-                    } else if let Some(Transaction::Write(tx)) = &self.transaction {
-                        tx.end_statement(false).map_err(storage)?;
-                        tx.sql_savepoint(name).map_err(|error| {
-                            if error.kind() == std::io::ErrorKind::OutOfMemory {
-                                Error::resource("savepoint limit exceeded")
-                            } else {
-                                storage(error)
-                            }
-                        })?;
-                    } else {
-                        if let Some(index) = self
-                            .logical_savepoints
-                            .iter()
-                            .position(|point| point == &name)
-                        {
-                            self.logical_savepoints.truncate(index);
-                        }
-                        if self.logical_savepoints.len() >= 1024 {
-                            return Err(Error::resource("savepoint limit exceeded"));
-                        }
-                        self.logical_savepoints.push(name);
-                    }
-                }
-                Ok(Reply::default())
-            }
-            crate::sql::Command::ReleaseSavepoint(ref name)
-            | crate::sql::Command::RollbackTo(ref name) => {
-                if prepare {
-                    return Err(Error::unsupported(
-                        "transaction commands cannot be prepared",
-                    ));
-                }
-                let rollback = matches!(command, crate::sql::Command::RollbackTo(_));
-                let found = if let Some(Transaction::Staged(staged)) = &mut self.transaction {
-                    if let Some(index) = staged
-                        .savepoints
-                        .iter()
-                        .rposition(|point| point.name == *name)
-                    {
-                        if rollback {
-                            staged.writes.rollback_to(staged.savepoints[index].undo);
-                        }
-                        staged.savepoints.truncate(index + usize::from(rollback));
-                        staged.compact_undo();
-                        true
-                    } else {
-                        false
-                    }
-                } else if let Some(Transaction::Write(tx)) = &self.transaction {
-                    if rollback {
-                        tx.sql_rollback_to(name)
-                    } else {
-                        tx.sql_release(name)
-                    }
-                    .map_err(storage)?
-                } else if self.transaction.is_some() {
-                    if let Some(index) = self
-                        .logical_savepoints
-                        .iter()
-                        .rposition(|point| point == name)
-                    {
-                        self.logical_savepoints
-                            .truncate(index + usize::from(rollback));
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !found {
-                    return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
-                }
-                Ok(Reply::default())
-            }
+            crate::sql::Command::Begin(_)
+            | crate::sql::Command::SetAutocommit(_)
+            | crate::sql::Command::Commit
+            | crate::sql::Command::Rollback
+            | crate::sql::Command::Savepoint(_)
+            | crate::sql::Command::ReleaseSavepoint(_)
+            | crate::sql::Command::RollbackTo(_) => self.execute_txn_command(&command, prepare),
             crate::sql::Command::Use(name) => {
                 self.with_view(|view| {
                     if let Some(principal) = &self.principal {

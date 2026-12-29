@@ -270,11 +270,15 @@ pub(crate) struct ViewScope {
     pub(crate) identity: ViewIdentity,
 }
 
-pub(crate) type ViewBinder<'a> = dyn FnMut(
-        &Query,
-        &crate::storage::View<'_>,
-        EvalContext<'_>,
-    ) -> Result<Option<crate::execute::BoundView>>
+/// Type-erased bound view plan returned across the `context` -> `execute`
+/// boundary without introducing a module dependency cycle.
+pub(crate) struct BoundViewPlan {
+    pub(crate) plan: Box<dyn std::any::Any>,
+    pub(crate) schema: Schema,
+    pub(crate) rows: u64,
+}
+
+pub(crate) type ViewBinder<'a> = dyn FnMut(&Query, &crate::storage::View<'_>, EvalContext<'_>) -> Result<Option<BoundViewPlan>>
     + 'a;
 
 pub(crate) struct SubquerySchema {
@@ -290,7 +294,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         prepare: bool,
         bind: &mut ViewBinder<'_>,
-    ) -> Result<Option<(crate::execute::BoundView, ViewScope)>>;
+    ) -> Result<Option<(BoundViewPlan, ViewScope)>>;
     fn with_view_scope(
         &self,
         scope: &ViewScope,

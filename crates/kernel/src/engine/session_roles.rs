@@ -1,55 +1,28 @@
-use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, View, roles, storage};
+use super::{Error, Reply, Result, Session, View, roles, storage};
 use crate::kv::ReadableDatabase;
+use crate::sql::{EarlyRoute, PreparsedSql, TokenizedSql};
 use crate::types::Cell;
-use sqlparser::{
-    dialect::MySqlDialect,
-    tokenizer::{Token, Tokenizer, Whitespace},
-};
 
 // Role switching is checked separately from the current active role: MO allows
 // a user whose current membership was revoked to select another valid role.
 pub(super) fn execute(
     session: &mut Session,
-    sql: &str,
+    preparsed: &mut PreparsedSql<'_>,
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    if !sql
-        .trim_start()
-        .get(..3)
-        .is_some_and(|s| s.eq_ignore_ascii_case("set"))
-    {
+    if preparsed.route() != EarlyRoute::Set {
         return Ok(None);
     }
-    if sql.len() > MAX_SQL_REQUEST {
-        return Err(Error::resource("SQL exceeds 4 MiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let Some(tokenized) = preparsed.tokens()? else {
         return Ok(None);
     };
-    let comments = raw.iter().any(|t| {
-        matches!(
-            t,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
-    });
-    let mut tokens: Vec<_> = raw
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_)))
-        .collect();
-    if tokens.last() == Some(&Token::SemiColon) {
-        tokens.pop();
-    }
-    let keyword = |token: Option<&Token>, expected: &str| {
-        matches!(
-            token, Some(Token::Word(word)) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected)
-        )
-    };
-    let primary = keyword(tokens.get(1), "role");
-    let secondary = keyword(tokens.get(1), "secondary") && keyword(tokens.get(2), "role");
-    if !keyword(tokens.first(), "set") || (!primary && !secondary) {
+    let comments = tokenized.has_comments;
+    let tokens = &tokenized.tokens;
+    let primary = TokenizedSql::word(tokens.get(1), "role");
+    let secondary =
+        TokenizedSql::word(tokens.get(1), "secondary") && TokenizedSql::word(tokens.get(2), "role");
+    if !TokenizedSql::word(tokens.first(), "set") || (!primary && !secondary) {
         return Ok(None);
     }
     if prepare || !params.is_empty() || comments || session.transaction.is_some() {
@@ -84,14 +57,14 @@ pub(super) fn execute(
             Some(roles::select(&view, identity, &name, &session.cancel)?),
             false,
         )
-    } else if tokens.len() == 4 && keyword(tokens.get(3), "all") {
+    } else if tokens.len() == 4 && TokenizedSql::word(tokens.get(3), "all") {
         let public = roles::select(&view, identity, "public", &session.cancel)?;
         let selected = roles::direct_roles(&view, identity, &session.cancel)?
             .into_iter()
             .next()
             .unwrap_or(public);
         (Some(selected), true)
-    } else if tokens.len() == 4 && keyword(tokens.get(3), "none") {
+    } else if tokens.len() == 4 && TokenizedSql::word(tokens.get(3), "none") {
         roles::select(&view, identity, "public", &session.cancel)?;
         (None, false)
     } else {

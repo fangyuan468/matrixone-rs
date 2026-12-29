@@ -36,7 +36,7 @@ use crate::{
         expression::{BoundExpr, BoundPredicate},
         physical::{
             AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType,
-            LimitOp, PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode,
+            LimitOp, PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SpoolNode,
             TableFunctionOp, WindowOp,
         },
     },
@@ -49,29 +49,37 @@ pub(super) fn plain_select(query: &Query) -> Option<&Select> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
-    let mut remainder = select.as_ref().clone();
-    let empty = crate::sql::empty_select();
-    remainder.select_token = empty.select_token.clone();
-    remainder.distinct = None;
-    remainder.from.clear();
-    remainder.projection.clear();
-    remainder.selection = None;
-    remainder.group_by = empty.group_by.clone();
-    remainder.having = None;
-    let mut shell = query.clone();
-    *shell.body = SetExpr::Select(Box::new(remainder));
-    shell.order_by = None;
-    if crate::sql::select_lock_mode(query).ok()?.is_some() {
-        // The session owns lock acquisition. The physical plan only adds row
-        // identities when the caller requests a lock trace.
-        shell.locks.clear();
+    if query.with.is_some()
+        || query.fetch.is_some()
+        || query.for_clause.is_some()
+        || query.settings.is_some()
+        || query.format_clause.is_some()
+    {
+        return None;
     }
-    shell.limit = None;
-    if crate::sql::rank_mode(query).is_some() {
-        shell.limit_by.clear();
+    if !query.locks.is_empty() && crate::sql::select_lock_mode(query).ok()?.is_none() {
+        return None;
     }
-    shell.offset = None;
-    (shell == crate::sql::bare_query(SetExpr::Select(Box::new(empty)))).then_some(select)
+    if !query.limit_by.is_empty() && crate::sql::rank_mode(query).is_none() {
+        return None;
+    }
+    if select.top.is_some()
+        || select.top_before_distinct
+        || select.into.is_some()
+        || !select.lateral_views.is_empty()
+        || select.prewhere.is_some()
+        || !select.cluster_by.is_empty()
+        || !select.distribute_by.is_empty()
+        || !select.sort_by.is_empty()
+        || !select.named_window.is_empty()
+        || select.qualify.is_some()
+        || select.window_before_qualify
+        || select.value_table_mode.is_some()
+        || select.connect_by.is_some()
+    {
+        return None;
+    }
+    Some(select)
 }
 
 pub(super) enum JoinTree {
@@ -275,8 +283,8 @@ pub(super) fn compile_source_factor(
                         };
                         Ok(
                             compile_select_with_state(query, shared, view, context, cancel)?.map(
-                                |(plan, schema, _, rows, _)| super::super::BoundView {
-                                    plan,
+                                |(plan, schema, _, rows, _)| crate::context::BoundViewPlan {
+                                    plan: Box::new(plan),
                                     schema,
                                     rows,
                                 },
@@ -295,10 +303,14 @@ pub(super) fn compile_source_factor(
                 } else {
                     None
                 };
+                let plan = *bound
+                    .plan
+                    .downcast::<PhysicalPlan>()
+                    .map_err(|_| Error::unsupported("invalid bound view physical plan"))?;
                 derived_op = Some(PhysicalOp::Derived(Box::new(DerivedOp {
                     #[cfg(test)]
                     trace: None,
-                    plan: bound.plan,
+                    plan,
                     identity_schema,
                     view_scope: Some(scope),
                 })));
@@ -2367,13 +2379,13 @@ pub(super) fn build_output_pipeline(
                 direction,
             ));
         }
-        root_op = PhysicalOp::Sort(SortOp {
-            input: Box::new(root_op),
+        let mut logical = super::logical::LogicalPlan::Sort {
+            input: Box::new(super::logical::LogicalPlan::Physical(root_op)),
             keys: sort_keys,
             limit,
             offset,
             output_schema: crate::execute::schema(post_kinds.clone()),
-        });
+        };
         if has_extra_sort_cols {
             let trim_kinds = post_kinds[..select_ast.len()].to_vec();
             let trim_exprs = trim_kinds
@@ -2384,20 +2396,22 @@ pub(super) fn build_output_pipeline(
                     kind: k.clone(),
                 })
                 .collect();
-            root_op = PhysicalOp::Project(ProjectOp {
-                input: Box::new(root_op),
+            logical = super::logical::LogicalPlan::Project {
+                input: Box::new(logical),
                 exprs: trim_exprs,
                 output_schema: crate::execute::schema(trim_kinds.clone()),
                 split_count: None,
-            });
+            };
             post_kinds = trim_kinds;
         }
+        root_op = logical.lower();
     } else if limit.is_some() || offset > 0 {
-        root_op = PhysicalOp::Limit(LimitOp {
-            input: Box::new(root_op),
+        root_op = super::logical::LogicalPlan::Limit {
+            input: Box::new(super::logical::LogicalPlan::Physical(root_op)),
             limit,
             offset,
-        });
+        }
+        .lower();
     }
 
     let mut out_schema = crate::execute::schema(post_kinds[..select_ast.len()].to_vec());
