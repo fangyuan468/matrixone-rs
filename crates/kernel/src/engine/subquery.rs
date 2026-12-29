@@ -324,7 +324,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             ..caller
         };
         let (_, output) = crate::execute::route::Route::describe_projection(
-            query,
+            crate::sql::SelectInput::plain(query),
             self.view,
             context,
             &self.session.cancel,
@@ -786,14 +786,9 @@ impl Subqueries for Execution<'_, '_> {
         let definition = crate::views::definition(&durable, table)?
             .ok_or_else(|| storage("view definition missing from bound snapshot"))?;
         let cancel = &self.session.cancel;
-        let crate::sql::Command::Select(query, 0) =
-            crate::sql::compile_stored(&definition.sql, false)
-                .map_err(|_| storage("invalid stored view query"))?
-        else {
-            return Err(storage("invalid stored view query"));
-        };
+        let query = definition.query()?;
         if prepare {
-            crate::sql::compile_stored(&definition.sql, true)?;
+            crate::views::parse_query(&definition.source, true)?;
         }
         if context.lock_trace.is_some() {
             crate::query::check_row_preserving_query(&query, false)?;
@@ -807,13 +802,8 @@ impl Subqueries for Execution<'_, '_> {
                 cancel,
             )?;
         }
-        let checked = definition
-            .source
-            .as_deref()
-            .map(|sql| crate::sql::cte_check_queries(sql, None))
-            .transpose()
-            .map_err(|_| storage("invalid stored view CTE declaration"))?
-            .unwrap_or_default();
+        let checked = crate::sql::cte_check_queries(&definition.source, None)
+            .map_err(|_| storage("invalid stored view CTE declaration"))?;
         let inner_context = EvalContext {
             database: &definition.database,
             outer: None,
@@ -858,7 +848,7 @@ impl Subqueries for Execution<'_, '_> {
                 return Ok(None);
             };
             let stored = durable.schema(table)?;
-            let current = if definition.bound {
+            let current = {
                 let mut schema = bound.schema.clone();
                 if inner_context.lock_trace.is_some() {
                     let keys = crate::sql::sources(&query)?.len();
@@ -868,8 +858,6 @@ impl Subqueries for Execution<'_, '_> {
                 }
                 crate::views::normalize_schema(&mut schema)?;
                 schema
-            } else {
-                crate::views::schema(&query, &durable, inner_context, cancel)?
             };
             if !view_binding::same_columns(&stored, &current) {
                 return Err(Error::unsupported(
@@ -907,7 +895,7 @@ impl Subqueries for Execution<'_, '_> {
         }
         candidates.extend(roles::direct_roles(self.view, identity, cancel)?);
         let name = ObjectName(table.split('.').map(Ident::new).collect());
-        let command = crate::sql::compile_stored(&format!("SELECT * FROM {name}"), false)?;
+        let command = crate::sql::compile(&format!("SELECT * FROM {name}"), &[], false)?;
         for candidate in &candidates {
             let result = roles::authorize(
                 self.view,

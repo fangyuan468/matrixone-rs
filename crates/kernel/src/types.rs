@@ -36,6 +36,8 @@ pub(crate) fn row_cell_payload(cell: &Cell) -> usize {
         | Cell::Json(v)
         | Cell::Text(v) => v.len(),
         Cell::Binary(v) => v.len(),
+        Cell::Vector(v) => std::mem::size_of_val(v.as_slice()),
+        Cell::Vector64(v) => std::mem::size_of_val(v.as_slice()),
         _ => 0,
     }
 }
@@ -240,7 +242,29 @@ pub(crate) struct ColumnDefault {
     pub timestamp_scale: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// Defaults are frozen schema metadata. Retain the sign of negative zero even
+// though ordinary SQL numeric comparisons treat both zeros as equal.
+impl PartialEq for ColumnDefault {
+    fn eq(&self, other: &Self) -> bool {
+        self.sql == other.sql
+            && self.display == other.display
+            && self.timestamp_scale == other.timestamp_scale
+            && match (&self.value, &other.value) {
+                (Cell::Float(a), Cell::Float(b)) => a.to_bits() == b.to_bits(),
+                (Cell::Vector(a), Cell::Vector(b)) => a
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(b.iter().map(|x| x.to_bits())),
+                (Cell::Vector64(a), Cell::Vector64(b)) => a
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .eq(b.iter().map(|x| x.to_bits())),
+                (a, b) => a == b,
+            }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct ColumnOnUpdate {
     pub sql: String,
     pub scale: Option<usize>,
@@ -253,7 +277,7 @@ pub(crate) struct FloatDisplay {
     pub scale: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Field {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,7 +288,7 @@ pub(crate) struct Field {
     pub float_display: Option<FloatDisplay>,
     #[serde(default)]
     pub auto_increment: bool,
-    // Legacy schemas use the column position as their sidecar counter key.
+    // Fixed when the counter object is allocated, independent of later column moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence_slot: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,13 +317,7 @@ pub(crate) struct Schema {
     pub database_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_id: Option<u64>,
-    // An empty key uses a storage-only row identity. Keep the legacy null/index
-    // JSON shapes for existing readers; a composite key uses an array and v65.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_primary",
-        serialize_with = "serialize_primary"
-    )]
+    // An empty list denotes the storage-only row identity.
     pub primary: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Index>,
@@ -326,8 +344,6 @@ pub(crate) struct IndexOptions {
     pub prefix_lengths: Vec<Option<u32>>,
 }
 
-// Struct variants cannot be decoded by readers expecting a string.
-// Keep the original JSON representation of legacy physical indexes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum IndexAlgorithm {
@@ -365,7 +381,7 @@ impl IndexAlgorithm {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Index {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
@@ -511,37 +527,6 @@ impl Schema {
                     )
                 })
             })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum PersistedPrimary {
-    One(usize),
-    Many(Vec<usize>),
-}
-
-fn deserialize_primary<'de, D>(deserializer: D) -> std::result::Result<Vec<usize>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(
-        match Option::<PersistedPrimary>::deserialize(deserializer)? {
-            None => vec![],
-            Some(PersistedPrimary::One(column)) => vec![column],
-            Some(PersistedPrimary::Many(columns)) => columns,
-        },
-    )
-}
-
-fn serialize_primary<S>(columns: &[usize], serializer: S) -> std::result::Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    match columns {
-        [] => serializer.serialize_none(),
-        [column] => serializer.serialize_some(column),
-        columns => columns.serialize(serializer),
     }
 }
 

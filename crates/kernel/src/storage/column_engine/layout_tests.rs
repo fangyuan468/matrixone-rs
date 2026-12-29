@@ -88,7 +88,13 @@ fn hot_stream_requires_current_index() {
         })
         .unwrap();
         assert_eq!(actual, vec![hot.row.clone().unwrap()]);
-        assert!(decode_hot(&encode(&hot).unwrap()).is_err());
+        let json = serde_json::to_vec(&serde_json::json!({
+            "row_id": hot.row_id, "begin_seq": hot.begin_seq, "sort_key": hot.sort_key, "row": hot.row,
+        })).unwrap();
+        let mut obsolete = b"MLAY\x02\x00".to_vec();
+        obsolete.extend_from_slice(&crc32fast::hash(&json).to_le_bytes());
+        obsolete.extend_from_slice(&json);
+        assert!(decode_hot(&obsolete).is_err());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -863,7 +869,7 @@ fn point_directory_get_is_constant_for_cold_blocks() {
         let tx = db.begin_write().unwrap();
         tx.column_put(
             format::row_position_key(1, 2, 1, seqs[0]),
-            encode(&Position::Block {
+            encode_position(&Position::Block {
                 block: 22,
                 offset: 0,
             })
@@ -1146,10 +1152,12 @@ fn historical_wide_hot_key_reserves_decode_and_physical_key() {
             .column_get(format::row_position_key(1, 2, 1, seq))
             .unwrap()
             .unwrap();
-        let Position::Hot { key: decoded } = decode(&raw).unwrap() else {
+        let Position::Hot { key: decoded } = decode_position(&raw).unwrap() else {
             panic!("expected hot")
         };
-        assert_eq!(decoded.capacity(), 65536);
+        assert_eq!(raw.len(), 13 + logical.len());
+        assert_eq!(decoded, logical);
+        assert_eq!(decoded.capacity(), logical.len());
         let cancel = AtomicBool::new(false);
         let mut used = 0;
         crate::rocks::column_copy_trace(true);
@@ -3138,15 +3146,9 @@ fn rocks_seal_statistics_reopen_prune_update_null_and_rollback() {
         assert_eq!(null_rows, vec![Cell::Int(1)]);
         assert_eq!(null_trace.blocks, vec![10]);
         assert!(!null_trace.columns.iter().any(|(id, _)| *id == 11));
-        let mut legacy = blocks[0].clone();
-        legacy.statistics = Some(legacy.column_statistics[0].payload.clone());
-        legacy.column_statistics.clear();
-        assert!(eq(100).may_match_block(&legacy, &directory.schema));
-        let json = serde_json::to_value(&legacy).unwrap();
-        let mut json = json.as_object().unwrap().clone();
-        json.remove("column_statistics");
-        let decoded: catalog::BlockMeta = serde_json::from_value(json.into()).unwrap();
-        assert!(eq(100).may_match_block(&decoded, &directory.schema));
+        let mut missing = blocks[0].clone();
+        missing.column_statistics.clear();
+        assert!(eq(100).may_match_block(&missing, &directory.schema));
         let mut damaged = blocks[0].clone();
         damaged
             .column_statistics
@@ -3255,11 +3257,9 @@ fn rocks_seal_statistics_reopen_prune_update_null_and_rollback() {
         });
         assert!(trace.blocks.is_empty());
         assert_eq!(result, vec![Cell::Int(999)]);
-        // A previously published candidate may have only the legacy,
-        // unbound field. Re-publish its real column references unchanged.
+        // Republishing a block without statistics must not prune any rows.
         let directory = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
         let mut blocks = directory.block_pages().next_page(10).unwrap();
-        blocks[0].statistics = Some(blocks[0].column_statistics[0].payload.clone());
         blocks[0].column_statistics.clear();
         committed(publisher.publish(11, None, None, |tx, _| {
             catalog::publish(tx, 1, 2, directory.generation, &directory.schema, &blocks)
@@ -3345,4 +3345,135 @@ fn rocks_no_primary_key_sorts_by_row_id_and_retains_duplicates() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn binary_head_and_position_validate_structure_even_with_correct_checksums() {
+    fn repair(bytes: &mut [u8]) {
+        let crc = crc32fast::hash(&bytes[8..]);
+        bytes[4..8].copy_from_slice(&crc.to_le_bytes());
+    }
+    let key = vec![0, 255, 0, 31];
+    let head = Head {
+        begin_seq: 71,
+        sort_key: key.clone(),
+        deleted: true,
+        blocks: vec![
+            BlockPosition {
+                block: 1,
+                offset: 0,
+                begin_seq: 3,
+            },
+            BlockPosition {
+                block: u64::MAX,
+                offset: u32::MAX,
+                begin_seq: 71,
+            },
+        ],
+    };
+    let bytes = encode_head(&head).unwrap();
+    assert_eq!(bytes.len(), 25 + 4 + 2 * 20);
+    assert_eq!(decode_head(&bytes).unwrap(), head);
+    assert!(hot_head_deleted(&bytes).unwrap());
+    assert!(decode_position(&bytes).is_err());
+    let empty = Head {
+        begin_seq: 1,
+        sort_key: vec![],
+        deleted: false,
+        blocks: vec![],
+    };
+    assert_eq!(decode_head(&encode_head(&empty).unwrap()).unwrap(), empty);
+    assert!(!hot_head_deleted(&encode_head(&empty).unwrap()).unwrap());
+    for limit in 0..bytes.len() {
+        assert!(decode_head(&bytes[..limit]).is_err());
+    }
+    for idx in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[idx] ^= 1;
+        assert!(decode_head(&changed).is_err());
+        assert!(hot_head_deleted(&changed).is_err());
+    }
+    for (at, n, byte) in [
+        (8, 8, 0),
+        (16, 1, 2),
+        (17, 4, 255),
+        (21, 4, 255),
+        (29, 8, 0),
+        (41, 8, 0),
+        (41, 8, 255),
+    ] {
+        let mut changed = bytes.clone();
+        changed[at..at + n].fill(byte);
+        repair(&mut changed);
+        assert!(decode_head(&changed).is_err(), "field {at}");
+    }
+    let mut tail = bytes.clone();
+    tail.push(1);
+    repair(&mut tail);
+    assert!(decode_head(&tail).is_err());
+    let obsolete = br#"{"begin_seq":71,"sort_key":[1,2],"deleted":false,"blocks":[]}"#;
+    let mut json = b"MLAY\x02\x00".to_vec();
+    json.extend_from_slice(&crc32fast::hash(obsolete).to_le_bytes());
+    json.extend_from_slice(obsolete);
+    assert!(
+        decode_head(&json)
+            .unwrap_err()
+            .to_string()
+            .contains("rebuild")
+    );
+    assert!(decode_position(&json).is_err());
+    for pos in [
+        Position::Block {
+            block: 42,
+            offset: u32::MAX,
+        },
+        Position::Hot {
+            key: format::row_key(0, 2, &key, 9, 71),
+        },
+    ] {
+        let bytes = encode_position(&pos).unwrap();
+        assert_eq!(decode_position(&bytes).unwrap(), pos);
+        assert!(decode_head(&bytes).is_err());
+        for n in 0..bytes.len() {
+            let mut damaged = bytes.clone();
+            damaged[n] ^= 1;
+            assert!(decode_position(&damaged).is_err());
+            assert!(decode_position(&bytes[..n]).is_err());
+        }
+        for (at, n, fill) in [(8, 1, 2), (9, 8, 0)] {
+            let mut changed = bytes.clone();
+            changed[at..at + n].fill(fill);
+            repair(&mut changed);
+            assert!(decode_position(&changed).is_err());
+        }
+        let mut extra = bytes;
+        extra.push(0);
+        repair(&mut extra);
+        assert!(decode_position(&extra).is_err());
+    }
+    assert!(
+        encode_position(&Position::Block {
+            block: 0,
+            offset: 1
+        })
+        .is_err()
+    );
+    assert!(encode_position(&Position::Hot { key: vec![0; 4096] }).is_err());
+}
+
+#[test]
+fn frozen_column_defaults_distinguish_negative_zero_without_serializing() {
+    let mut first = crate::types::ColumnDefault {
+        value: Cell::Float(-0.0),
+        sql: "0".into(),
+        display: "0".into(),
+        timestamp_scale: None,
+    };
+    let mut second = first.clone();
+    assert_eq!(first, second);
+    second.value = Cell::Float(0.0);
+    assert_ne!(first, second);
+    first.value = Cell::Vector(vec![1.0, -0.0]);
+    second.value = Cell::Vector(vec![1.0, 0.0]);
+    assert_ne!(first, second);
 }

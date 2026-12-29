@@ -180,8 +180,14 @@ fn uuid_codecs_dml_is_atomic_and_composes_with_filters_and_prepare() {
         .rows,
         vec![vec![text(UUID)]]
     );
-    for query in [
+    crate::common::check_view_row_error(
+        &mut s,
         "CREATE VIEW uuid_view AS SELECT UUID_TO_BIN(u) FROM uuid_values",
+        20203,
+        "HY000",
+        "invalid argument uuid_to_bin, bad value bad",
+    );
+    for query in [
         "SELECT IS_UUID()",
         "SELECT UUID_TO_BIN('bad',0,1)",
         "SELECT BIN_TO_UUID()",

@@ -8,6 +8,7 @@ use crate::batch::{
 use crate::decimal::{ArithmeticPlan, FixedDecimal};
 use crate::types::check_cancel;
 use crate::types::{Cell, Error, Kind, Result, Schema, bad};
+use crate::vector::VectorView;
 use sqlparser::ast::{BinaryOperator, Expr, Value};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -23,12 +24,15 @@ pub(super) enum KeyAtom {
     Text(String),
     Json(String),
     Binary(Vec<u8>),
+    Vector(Vec<u64>),
     Decimal(i128, usize),
     WideDecimal(String),
     DateDays(i32),
     Date(String),
     DateTime(String),
     Timestamp(String),
+    DateTimeMicros(i64),
+    TimestampMicros(i64),
     Time(i64),
 }
 
@@ -43,6 +47,7 @@ impl KeyAtom {
                 | Self::DateTime(s)
                 | Self::Timestamp(s) => s.len(),
                 Self::Binary(b) => b.len(),
+                Self::Vector(v) => v.capacity() * size_of::<u64>(),
                 _ => 0,
             }
     }
@@ -50,58 +55,7 @@ impl KeyAtom {
 
 impl Hash for KeyAtom {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self {
-            Self::Null => 0u8.hash(state),
-            Self::Int(v) => {
-                1u8.hash(state);
-                v.hash(state);
-            }
-            Self::Float(bits) => {
-                2u8.hash(state);
-                bits.hash(state);
-            }
-            Self::Text(s) => {
-                3u8.hash(state);
-                s.as_str().hash(state);
-            }
-            Self::Binary(b) => {
-                7u8.hash(state);
-                b.as_slice().hash(state);
-            }
-            Self::Decimal(c, s) => {
-                4u8.hash(state);
-                c.hash(state);
-                s.hash(state);
-            }
-            Self::WideDecimal(s) => {
-                5u8.hash(state);
-                s.as_str().hash(state);
-            }
-            Self::DateDays(days) => {
-                12u8.hash(state);
-                days.hash(state);
-            }
-            Self::Date(s) => {
-                6u8.hash(state);
-                s.as_str().hash(state);
-            }
-            Self::DateTime(s) => {
-                8u8.hash(state);
-                s.as_str().hash(state);
-            }
-            Self::Timestamp(s) => {
-                9u8.hash(state);
-                s.as_str().hash(state);
-            }
-            Self::Time(t) => {
-                10u8.hash(state);
-                t.hash(state);
-            }
-            Self::Json(s) => {
-                11u8.hash(state);
-                s.as_str().hash(state);
-            }
-        }
+        KeyRef::from_atom(self).hash(state);
     }
 }
 
@@ -112,12 +66,15 @@ pub(super) enum KeyRef<'a> {
     Text(&'a str),
     Json(Cow<'a, str>),
     Binary(&'a [u8]),
+    Vector(VectorView<'a>),
     Decimal(i128, usize),
     WideDecimal(&'a str),
     DateDays(i32),
     Date(Cow<'a, str>),
     DateTime(&'a str),
     Timestamp(&'a str),
+    DateTimeMicros(i64),
+    TimestampMicros(i64),
     Time(i64),
 }
 
@@ -166,9 +123,24 @@ impl Hash for KeyRef<'_> {
                 9u8.hash(state);
                 (*s).hash(state);
             }
+            Self::DateTimeMicros(t) => {
+                13u8.hash(state);
+                t.hash(state);
+            }
+            Self::TimestampMicros(t) => {
+                14u8.hash(state);
+                t.hash(state);
+            }
             Self::Time(t) => {
                 10u8.hash(state);
                 t.hash(state);
+            }
+            Self::Vector(v) => {
+                15u8.hash(state);
+                v.len().hash(state);
+                for bits in v.canonical_bits() {
+                    bits.hash(state);
+                }
             }
             Self::Json(s) => {
                 11u8.hash(state);
@@ -191,30 +163,7 @@ fn normalize_fixed_decimal(mut d: FixedDecimal) -> (i128, usize) {
 
 impl<'a> KeyRef<'a> {
     pub(super) fn from_cell(cell: &'a Cell) -> Result<Self> {
-        Ok(match cell {
-            Cell::Null => Self::Null,
-            Cell::Int(v) => Self::Int(i128::from(*v)),
-            Cell::UInt(v) => Self::Int(i128::from(*v)),
-            Cell::Float(v) => Self::Float(if *v == 0.0 { 0u64 } else { v.to_bits() }),
-            Cell::Text(s) => Self::Text(s.as_str()),
-            Cell::Binary(b) => Self::Binary(b.as_slice()),
-            Cell::Date(s) => match canonical_date_days(s) {
-                Some(days) => Self::DateDays(days),
-                None => Self::Date(Cow::Borrowed(s.as_str())),
-            },
-            Cell::DateTime(s) => Self::DateTime(s.as_str()),
-            Cell::Timestamp(s) => Self::Timestamp(s.as_str()),
-            Cell::Time(t) => Self::Time(*t),
-            Cell::Decimal(s) => {
-                if let Some(d) = FixedDecimal::parse(s) {
-                    let (c, sc) = normalize_fixed_decimal(d);
-                    Self::Decimal(c, sc)
-                } else {
-                    Self::WideDecimal(s.as_str())
-                }
-            }
-            _ => return Err(Error::unsupported("unsupported key atom type")),
-        })
+        Self::from_batch_value(BatchValue::from_cell(cell))
     }
 
     pub(super) fn from_batch_value(value: BatchValue<'a>) -> Result<Self> {
@@ -241,10 +190,20 @@ impl<'a> KeyRef<'a> {
                 None => Self::Date(Cow::Borrowed(s)),
             },
             BatchValue::DateDays(days) => Self::DateDays(days),
-            BatchValue::DateTime(s) => Self::DateTime(s),
-            BatchValue::Timestamp(s) => Self::Timestamp(s),
+            BatchValue::DateTime(s) => {
+                crate::timestamp::calendar_micros(s).map_or(Self::DateTime(s), Self::DateTimeMicros)
+            }
+            BatchValue::Timestamp(s) => crate::timestamp::calendar_micros(s)
+                .map_or(Self::Timestamp(s), Self::TimestampMicros),
+            BatchValue::DateTimeMicros(t) => Self::DateTimeMicros(t),
+            BatchValue::TimestampMicros(t) => Self::TimestampMicros(t),
+            BatchValue::Binary(b) => Self::Binary(b),
+            BatchValue::Vector(v) => Self::Vector(VectorView::Single(v).validated(true)?),
+            BatchValue::Vector64(v) => Self::Vector(VectorView::Double(v).validated(true)?),
+            BatchValue::Json(_) => {
+                return Err(Error::unsupported("unsupported key atom type"));
+            }
             BatchValue::Time(t) => Self::Time(t),
-            BatchValue::Cell(c) => Self::from_cell(c)?,
         })
     }
 
@@ -256,13 +215,16 @@ impl<'a> KeyRef<'a> {
             (Self::Text(a), KeyAtom::Text(b)) => *a == b.as_str(),
             (Self::Json(a), KeyAtom::Json(b)) => a.as_ref() == b.as_str(),
             (Self::Binary(a), KeyAtom::Binary(b)) => *a == b.as_slice(),
+            (Self::Vector(a), KeyAtom::Vector(b)) => a.canonical_bits().eq(b.iter().copied()),
             (Self::Decimal(c1, s1), KeyAtom::Decimal(c2, s2)) => c1 == c2 && s1 == s2,
             (Self::WideDecimal(a), KeyAtom::WideDecimal(b)) => *a == b.as_str(),
             (Self::DateDays(a), KeyAtom::DateDays(b)) => a == b,
             (Self::Date(a), KeyAtom::Date(b)) => a.as_ref() == b.as_str(),
             (Self::DateTime(a), KeyAtom::DateTime(b)) => *a == b.as_str(),
             (Self::Timestamp(a), KeyAtom::Timestamp(b)) => *a == b.as_str(),
-            (Self::Time(a), KeyAtom::Time(b)) => a == b,
+            (Self::Time(a), KeyAtom::Time(b))
+            | (Self::DateTimeMicros(a), KeyAtom::DateTimeMicros(b))
+            | (Self::TimestampMicros(a), KeyAtom::TimestampMicros(b)) => a == b,
             _ => false,
         }
     }
@@ -275,6 +237,7 @@ impl<'a> KeyRef<'a> {
             KeyAtom::Text(s) => Self::Text(s.as_str()),
             KeyAtom::Json(s) => Self::Json(Cow::Borrowed(s.as_str())),
             KeyAtom::Binary(b) => Self::Binary(b.as_slice()),
+            KeyAtom::Vector(b) => Self::Vector(VectorView::Key(b)),
             KeyAtom::Decimal(c, sc) => Self::Decimal(*c, *sc),
             KeyAtom::WideDecimal(s) => Self::WideDecimal(s.as_str()),
             KeyAtom::DateDays(days) => Self::DateDays(*days),
@@ -282,6 +245,8 @@ impl<'a> KeyRef<'a> {
             KeyAtom::DateTime(s) => Self::DateTime(s.as_str()),
             KeyAtom::Timestamp(s) => Self::Timestamp(s.as_str()),
             KeyAtom::Time(t) => Self::Time(*t),
+            KeyAtom::DateTimeMicros(t) => Self::DateTimeMicros(*t),
+            KeyAtom::TimestampMicros(t) => Self::TimestampMicros(*t),
         }
     }
 
@@ -293,6 +258,7 @@ impl<'a> KeyRef<'a> {
             Self::Text(s) => KeyAtom::Text((*s).to_owned()),
             Self::Json(s) => KeyAtom::Json(s.as_ref().to_owned()),
             Self::Binary(b) => KeyAtom::Binary((*b).to_vec()),
+            Self::Vector(v) => KeyAtom::Vector(v.canonical_bits().collect()),
             Self::Decimal(c, s) => KeyAtom::Decimal(*c, *s),
             Self::WideDecimal(s) => KeyAtom::WideDecimal((*s).to_owned()),
             Self::DateDays(days) => KeyAtom::DateDays(*days),
@@ -300,6 +266,8 @@ impl<'a> KeyRef<'a> {
             Self::DateTime(s) => KeyAtom::DateTime((*s).to_owned()),
             Self::Timestamp(s) => KeyAtom::Timestamp((*s).to_owned()),
             Self::Time(t) => KeyAtom::Time(*t),
+            Self::DateTimeMicros(t) => KeyAtom::DateTimeMicros(*t),
+            Self::TimestampMicros(t) => KeyAtom::TimestampMicros(*t),
         }
     }
 }
@@ -353,7 +321,6 @@ pub(super) fn select_fixed_like(
         let matched = match value {
             BatchValue::Null => false,
             BatchValue::Text(s) => program.matches(s, cancel)?,
-            BatchValue::Cell(Cell::Text(s)) => program.matches(s, cancel)?,
             _ => return Err(bad("fixed LIKE requires text")),
         };
         if matched {
@@ -423,7 +390,7 @@ impl FastRowValue {
             Self::UInt(v) => BatchValue::UInt(*v),
             Self::Float(v) => BatchValue::Float(*v),
             Self::Decimal(d) => BatchValue::Decimal(*d),
-            Self::Cell(c) => BatchValue::Cell(c),
+            Self::Cell(c) => BatchValue::borrow_cell(c),
         }
     }
 
@@ -446,28 +413,37 @@ impl FastRowValue {
 
 const MAX_BOUND_EXPR_DEPTH: usize = 128;
 
+// Isolate control and migrated expressions from other concurrently running tests.
 #[cfg(test)]
-static TEST_NATIVE_FUNC_EVALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(test)]
-static TEST_SCALAR_FALLBACK_EVALS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static TEST_NATIVE_FUNC_EVALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_SCALAR_FALLBACK_EVALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_VECTOR_ARITHMETIC_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_VECTOR_METRIC_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub(crate) fn reset_expr_eval_counters() {
-    TEST_NATIVE_FUNC_EVALS.store(0, std::sync::atomic::Ordering::Relaxed);
-    TEST_SCALAR_FALLBACK_EVALS.store(0, std::sync::atomic::Ordering::Relaxed);
+    TEST_NATIVE_FUNC_EVALS.set(0);
+    TEST_SCALAR_FALLBACK_EVALS.set(0);
+    TEST_VECTOR_METRIC_ROWS.set(0);
+    TEST_VECTOR_ARITHMETIC_ROWS.set(0);
 }
 
 #[cfg(test)]
 pub(crate) fn expr_eval_counters() -> (u64, u64) {
     (
-        TEST_NATIVE_FUNC_EVALS.load(std::sync::atomic::Ordering::Relaxed),
-        TEST_SCALAR_FALLBACK_EVALS.load(std::sync::atomic::Ordering::Relaxed),
+        TEST_NATIVE_FUNC_EVALS.get(),
+        TEST_SCALAR_FALLBACK_EVALS.get(),
     )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NativeScalarFunc {
+    VectorMetric {
+        metric: crate::vector_metrics::Metric,
+        wide: bool,
+    },
     Coalesce,
     NullIf,
     Lower,
@@ -630,21 +606,20 @@ impl BoundExpr {
             }
             (BatchValue::Date(s), Kind::Date) => s.len() <= 32,
             (BatchValue::DateDays(_), Kind::Date) => true,
-            (BatchValue::DateTime(_), Kind::DateTime(_)) => true,
-            (BatchValue::Timestamp(_), Kind::Timestamp(_)) => true,
+            (BatchValue::DateTime(_) | BatchValue::DateTimeMicros(_), Kind::DateTime(_)) => true,
+            (BatchValue::Timestamp(_) | BatchValue::TimestampMicros(_), Kind::Timestamp(_)) => true,
             (BatchValue::Time(_), Kind::Time(_)) => true,
             (BatchValue::Int(_), kind) => {
                 *kind == Kind::Bool || (kind.is_integer() && *kind != Kind::Uint64)
             }
             (BatchValue::UInt(_), Kind::Uint64) => true,
             (BatchValue::Float(_), Kind::Float | Kind::Float32) => true,
-            (BatchValue::Cell(Cell::Float(_)), Kind::Float | Kind::Float32) => true,
-            (BatchValue::Text(_), kind) => kind.is_text(),
-            (BatchValue::Cell(Cell::Json(_)), Kind::Json) => true,
-            (BatchValue::Cell(Cell::Binary(_)), kind) if kind.is_binary() || kind.is_text() => true,
-            (BatchValue::Cell(Cell::Text(_)), kind) if kind.is_text() || kind.is_binary() => true,
-            (BatchValue::Cell(Cell::Vector(_)), Kind::Vector(_)) => true,
-            (BatchValue::Cell(Cell::Vector64(_)), Kind::Vector64(_)) => true,
+            (BatchValue::Text(_) | BatchValue::Binary(_), kind) => {
+                kind.is_text() || kind.is_binary()
+            }
+            (BatchValue::Json(_), Kind::Json)
+            | (BatchValue::Vector(_), Kind::Vector(_))
+            | (BatchValue::Vector64(_), Kind::Vector64(_)) => true,
             _ => false,
         };
         if !valid {
@@ -1031,6 +1006,14 @@ impl BoundExpr {
                 left,
                 right,
                 kind,
+            } if crate::vector_ops::is_vector(kind) => {
+                Self::vector_arithmetic_at(op, left, right, chunk, physical)?
+            }
+            Self::ScalarBinary {
+                op,
+                left,
+                right,
+                kind,
             } => {
                 let a = left.row_with_env(chunk, physical, env, cancel, patterns)?;
                 let b = right.row_with_env(chunk, physical, env, cancel, patterns)?;
@@ -1145,7 +1128,7 @@ impl BoundExpr {
             )?,
             Self::ScalarFallback(fb) => {
                 #[cfg(test)]
-                TEST_SCALAR_FALLBACK_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                TEST_SCALAR_FALLBACK_EVALS.set(TEST_SCALAR_FALLBACK_EVALS.get() + 1);
                 let ctx = env
                     .context
                     .ok_or_else(|| Error::unsupported("scalar fallback requires EvalContext"))?;
@@ -1166,7 +1149,7 @@ impl BoundExpr {
                     };
                     row.push(cell);
                 }
-                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
+                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx.for_bound_slots());
             }
             Self::PredicateValue { predicate, .. } => {
                 return Ok(
@@ -1256,8 +1239,11 @@ impl BoundExpr {
         patterns: &crate::like::Patterns,
     ) -> Result<Cell> {
         #[cfg(test)]
-        TEST_NATIVE_FUNC_EVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        TEST_NATIVE_FUNC_EVALS.set(TEST_NATIVE_FUNC_EVALS.get() + 1);
         match func {
+            NativeScalarFunc::VectorMetric { metric, wide } => {
+                Self::metric_at(metric, wide, args, chunk, physical)
+            }
             NativeScalarFunc::Coalesce => {
                 for arg in args {
                     let val = arg.row_with_env(chunk, physical, env, cancel, patterns)?;
@@ -1403,6 +1389,68 @@ impl BoundExpr {
                 Self::apply_native_unary(unary, val, kind)
             }
         }
+    }
+
+    fn vector_argument<'a>(
+        &'a self,
+        chunk: &'a DataChunk,
+        physical: usize,
+    ) -> Result<BatchValue<'a>> {
+        match self {
+            Self::Slot { slot, .. } => chunk
+                .columns()
+                .get(slot.0 as usize)
+                .ok_or_else(|| bad("invalid vector slot"))?
+                .value(physical),
+            Self::Const(s) => Ok(s.batch_value()),
+            _ => Err(bad("invalid vector input")),
+        }
+    }
+
+    fn vector_arithmetic_at(
+        op: &BinaryOperator,
+        left: &Self,
+        right: &Self,
+        chunk: &DataChunk,
+        physical: usize,
+    ) -> Result<Cell> {
+        #[cfg(test)]
+        TEST_VECTOR_ARITHMETIC_ROWS.set(TEST_VECTOR_ARITHMETIC_ROWS.get() + 1);
+        crate::vector_ops::arithmetic(
+            left.vector_argument(chunk, physical)?,
+            right.vector_argument(chunk, physical)?,
+            op,
+        )
+    }
+
+    fn metric_at(
+        metric: crate::vector_metrics::Metric,
+        wide: bool,
+        args: &[Self],
+        chunk: &DataChunk,
+        physical: usize,
+    ) -> Result<Cell> {
+        fn view(v: BatchValue<'_>, wide: bool) -> Result<VectorView<'_>> {
+            match v {
+                BatchValue::Vector(v) => VectorView::Single(v),
+                BatchValue::Vector64(v) => VectorView::Double(v),
+                _ => return Err(bad("invalid vector metric type")),
+            }
+            .validated(wide)
+        }
+        let left = args[0].vector_argument(chunk, physical)?;
+        let right = args
+            .get(1)
+            .map(|arg| arg.vector_argument(chunk, physical))
+            .transpose()?;
+        if left.is_null() || right.is_some_and(BatchValue::is_null) {
+            return Ok(Cell::Null);
+        }
+        metric.evaluate(
+            view(left, wide)?,
+            right.map(|v| view(v, wide)).transpose()?,
+            wide,
+        )
     }
 
     #[inline(never)]
@@ -1564,6 +1612,24 @@ impl BoundExpr {
                         BatchValue::Text(s) if kind.is_text() => {
                             batch.push_projected_text(col_idx, Some(s))?;
                         }
+                        BatchValue::DateTimeMicros(_) if matches!(kind, Kind::DateTime(_)) => {
+                            batch.push_projected_fixed(col_idx, val)?
+                        }
+                        BatchValue::TimestampMicros(_) if matches!(kind, Kind::Timestamp(_)) => {
+                            batch.push_projected_fixed(col_idx, val)?
+                        }
+                        BatchValue::Binary(_) if kind.is_binary() => {
+                            batch.push_projected_fixed(col_idx, val)?
+                        }
+                        BatchValue::Json(_) if *kind == Kind::Json => {
+                            batch.push_projected_fixed(col_idx, val)?
+                        }
+                        BatchValue::Vector(_) if matches!(kind, Kind::Vector(_)) => {
+                            batch.push_projected_fixed(col_idx, val)?
+                        }
+                        BatchValue::Vector64(_) if matches!(kind, Kind::Vector64(_)) => {
+                            batch.push_projected_fixed(col_idx, val)?
+                        }
                         BatchValue::DateDays(d) if *kind == Kind::Date => {
                             batch.push_projected_fixed(col_idx, BatchValue::DateDays(d))?;
                         }
@@ -1589,7 +1655,35 @@ impl BoundExpr {
                 }
                 return Ok(());
             }
+            Self::ScalarBinary {
+                op,
+                left,
+                right,
+                kind,
+            } if crate::vector_ops::is_vector(kind) => {
+                for row in start..end {
+                    check_cancel(cancel)?;
+                    let result =
+                        Self::vector_arithmetic_at(op, left, right, chunk, sel.get(row)? as usize)?;
+                    batch.push_projected_exec_value(col_idx, &result)?;
+                }
+                return Ok(());
+            }
             Self::ScalarFunc { func, args, kind } => {
+                if let NativeScalarFunc::VectorMetric { metric, wide } = *func {
+                    for row in start..end {
+                        check_cancel(cancel)?;
+                        let result =
+                            Self::metric_at(metric, wide, args, chunk, sel.get(row)? as usize)?;
+                        batch.push_projected_value(col_idx, &result)?;
+                        #[cfg(test)]
+                        {
+                            TEST_NATIVE_FUNC_EVALS.set(TEST_NATIVE_FUNC_EVALS.get() + 1);
+                            TEST_VECTOR_METRIC_ROWS.set(TEST_VECTOR_METRIC_ROWS.get() + 1);
+                        }
+                    }
+                    return Ok(());
+                }
                 if let [Self::Slot { slot, .. }] = args.as_slice()
                     && let Some(col) = chunk.columns().get(slot.0 as usize)
                 {
@@ -1599,10 +1693,8 @@ impl BoundExpr {
                                 col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1629,10 +1721,8 @@ impl BoundExpr {
                                 col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1654,10 +1744,8 @@ impl BoundExpr {
                         }
                         NativeScalarFunc::OctetLength => {
                             #[cfg(test)]
-                            TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                (end - start) as u64,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
+                            TEST_NATIVE_FUNC_EVALS
+                                .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                             for row in start..end {
                                 check_cancel(cancel)?;
                                 let phys = sel.get(row)? as usize;
@@ -1667,7 +1755,6 @@ impl BoundExpr {
                                         continue;
                                     }
                                     BatchValue::Text(s) => s,
-                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
                                     _ => return Err(bad("LENGTH requires text")),
                                 };
                                 let len = i64::try_from(text.len()).map_err(|_| {
@@ -1679,10 +1766,8 @@ impl BoundExpr {
                         }
                         NativeScalarFunc::CharLength => {
                             #[cfg(test)]
-                            TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                (end - start) as u64,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
+                            TEST_NATIVE_FUNC_EVALS
+                                .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                             let is_u64 = *kind == Kind::Uint64;
                             for row in start..end {
                                 check_cancel(cancel)?;
@@ -1697,7 +1782,6 @@ impl BoundExpr {
                                         continue;
                                     }
                                     BatchValue::Text(s) => s,
-                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
                                     _ => return Err(bad("CHAR_LENGTH requires text")),
                                 };
                                 let count = text.chars().count();
@@ -1717,10 +1801,8 @@ impl BoundExpr {
                         }
                         NativeScalarFunc::Lower | NativeScalarFunc::Upper => {
                             #[cfg(test)]
-                            TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                (end - start) as u64,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
+                            TEST_NATIVE_FUNC_EVALS
+                                .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                             let to_upper = matches!(func, NativeScalarFunc::Upper);
                             for row in start..end {
                                 check_cancel(cancel)?;
@@ -1731,7 +1813,6 @@ impl BoundExpr {
                                         continue;
                                     }
                                     BatchValue::Text(s) => s,
-                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
                                     _ => {
                                         return Err(bad(if to_upper {
                                             "UPPER requires text"
@@ -1750,10 +1831,8 @@ impl BoundExpr {
                         | NativeScalarFunc::Trim
                         | NativeScalarFunc::Reverse => {
                             #[cfg(test)]
-                            TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                (end - start) as u64,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
+                            TEST_NATIVE_FUNC_EVALS
+                                .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                             for row in start..end {
                                 check_cancel(cancel)?;
                                 let phys = sel.get(row)? as usize;
@@ -1763,7 +1842,6 @@ impl BoundExpr {
                                         continue;
                                     }
                                     BatchValue::Text(s) => s,
-                                    BatchValue::Cell(Cell::Text(s)) => s.as_str(),
                                     _ => return Err(bad("string function requires text")),
                                 };
                                 match func {
@@ -1801,10 +1879,8 @@ impl BoundExpr {
                                     col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1830,10 +1906,8 @@ impl BoundExpr {
                                     col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1856,10 +1930,8 @@ impl BoundExpr {
                                     col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1888,10 +1960,8 @@ impl BoundExpr {
                                     col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1922,10 +1992,8 @@ impl BoundExpr {
                                     col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1949,10 +2017,8 @@ impl BoundExpr {
                                     col.flat_fixed_slice()
                             {
                                 #[cfg(test)]
-                                TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                    (end - start) as u64,
-                                    std::sync::atomic::Ordering::Relaxed,
-                                );
+                                TEST_NATIVE_FUNC_EVALS
+                                    .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                                 for row in start..end {
                                     check_cancel(cancel)?;
                                     let phys = sel.get(row)? as usize;
@@ -1974,19 +2040,14 @@ impl BoundExpr {
                         }
                         NativeScalarFunc::Empty => {
                             #[cfg(test)]
-                            TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                (end - start) as u64,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
+                            TEST_NATIVE_FUNC_EVALS
+                                .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                             for row in start..end {
                                 check_cancel(cancel)?;
                                 let phys = sel.get(row)? as usize;
                                 let val = match col.value(phys)? {
                                     BatchValue::Null => Cell::Null,
                                     BatchValue::Text(s) => Cell::Int(i64::from(s.is_empty())),
-                                    BatchValue::Cell(Cell::Text(s)) => {
-                                        Cell::Int(i64::from(s.is_empty()))
-                                    }
                                     _ => return Err(bad("EMPTY requires text")),
                                 };
                                 batch.push_projected_exec_value(col_idx, &val)?;
@@ -1995,10 +2056,8 @@ impl BoundExpr {
                         }
                         NativeScalarFunc::Ascii => {
                             #[cfg(test)]
-                            TEST_NATIVE_FUNC_EVALS.fetch_add(
-                                (end - start) as u64,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
+                            TEST_NATIVE_FUNC_EVALS
+                                .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                             for row in start..end {
                                 check_cancel(cancel)?;
                                 let phys = sel.get(row)? as usize;
@@ -2007,16 +2066,14 @@ impl BoundExpr {
                                     BatchValue::Text(s) => Cell::Int(i64::from(
                                         s.as_bytes().first().copied().unwrap_or(0),
                                     )),
-                                    BatchValue::Cell(Cell::Text(s)) => Cell::Int(i64::from(
-                                        s.as_bytes().first().copied().unwrap_or(0),
-                                    )),
                                     _ => return Err(bad("ASCII requires text")),
                                 };
                                 batch.push_projected_exec_value(col_idx, &val)?;
                             }
                             return Ok(());
                         }
-                        NativeScalarFunc::Coalesce
+                        NativeScalarFunc::VectorMetric { .. }
+                        | NativeScalarFunc::Coalesce
                         | NativeScalarFunc::NullIf
                         | NativeScalarFunc::Concat
                         | NativeScalarFunc::ConcatWs
@@ -2036,7 +2093,7 @@ impl BoundExpr {
                     {
                         #[cfg(test)]
                         TEST_NATIVE_FUNC_EVALS
-                            .fetch_add((end - start) as u64, std::sync::atomic::Ordering::Relaxed);
+                            .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                         let dv = *default_val;
                         for row in start..end {
                             check_cancel(cancel)?;
@@ -2057,14 +2114,13 @@ impl BoundExpr {
                     {
                         #[cfg(test)]
                         TEST_NATIVE_FUNC_EVALS
-                            .fetch_add((end - start) as u64, std::sync::atomic::Ordering::Relaxed);
+                            .set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
                         for row in start..end {
                             check_cancel(cancel)?;
                             let phys = sel.get(row)? as usize;
                             let out = match col.value(phys)? {
                                 BatchValue::Null => default_text.as_str(),
                                 BatchValue::Text(s) => s,
-                                BatchValue::Cell(Cell::Text(s)) => s.as_str(),
                                 _ => return Err(bad("COALESCE text mismatch")),
                             };
                             batch.push_projected_text(col_idx, Some(out))?;
@@ -3863,6 +3919,7 @@ mod differential_tests {
             evaluation_cache: None,
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,
+            bound_slots_only: false,
             join_reorder_forbidden: false,
             binding_only: false,
             group_bindings: None,

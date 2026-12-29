@@ -2,7 +2,9 @@
 //! belonging to the SQL transaction owner; this module never commits it.
 
 use super::column_format::{KeyKind, block_key, column_key, table_prefix};
+use super::column_objects::ObjectRange;
 use crate::kv::{ReadTransaction, ReadableTable, WriteTransaction};
+use crate::rocks::{ScanIo, scan_io};
 use crate::types::{Field, Index};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -69,12 +71,6 @@ fn charge_read(
         used.set(used.get() + bytes.len() * expansion);
     }
     Ok(value)
-}
-fn is_false(value: &bool) -> bool {
-    !value
-}
-fn is_zero(value: &u64) -> bool {
-    *value == 0
 }
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let payload = serde_json::to_vec(value).map_err(|error| invalid(error.to_string()))?;
@@ -309,16 +305,6 @@ fn binary_block_payload_len(block: &BlockMeta) -> Result<usize> {
             },
         )?;
     }
-    len = add(len, if block.coverage_token.is_some() { 9 } else { 1 })?;
-    for opt in [block.statistics.as_deref(), block.filter.as_deref()] {
-        len = add(
-            len,
-            match opt {
-                Some(b) => add(5, b.len())?,
-                None => 1,
-            },
-        )?;
-    }
     len = add(len, 4)?;
     for stats in &block.column_statistics {
         // column_id(4) + schema_version(8) + payload_len(4) + payload
@@ -330,9 +316,6 @@ fn binary_block_payload_len(block: &BlockMeta) -> Result<usize> {
 }
 
 fn encode_block(block: &BlockMeta) -> Result<Vec<u8>> {
-    if !block.block_indexed {
-        return encode(block);
-    }
     let payload_len = binary_block_payload_len(block)?;
     let mut payload = Vec::with_capacity(payload_len);
     payload.extend_from_slice(&block.block_id.to_le_bytes());
@@ -348,9 +331,6 @@ fn encode_block(block: &BlockMeta) -> Result<Vec<u8>> {
     push_opt_u64(&mut payload, block.max_row_id);
     push_opt_bytes(&mut payload, block.min_sort_key.as_deref())?;
     push_opt_bytes(&mut payload, block.max_sort_key.as_deref())?;
-    push_opt_u64(&mut payload, block.coverage_token);
-    push_opt_bytes(&mut payload, block.statistics.as_deref())?;
-    push_opt_bytes(&mut payload, block.filter.as_deref())?;
     push_len(&mut payload, block.column_statistics.len())?;
     for stats in &block.column_statistics {
         payload.extend_from_slice(&stats.column_id.to_le_bytes());
@@ -380,91 +360,80 @@ fn decode_block(bytes: &[u8]) -> Result<BlockMeta> {
     if crc32fast::hash(&bytes[HEADER..]) != u32::from_le_bytes(bytes[6..10].try_into().unwrap()) {
         return Err(invalid("catalog record checksum mismatch"));
     }
-    match version {
-        VERSION => {
-            serde_json::from_slice(&bytes[HEADER..]).map_err(|error| invalid(error.to_string()))
-        }
-        BLOCK_BINARY_VERSION => {
-            let mut input = &bytes[HEADER..];
-            let block_id = read_u64(&mut input)?;
-            let schema_version = read_u64(&mut input)?;
-            let rows = read_u32(&mut input)?;
-            let encoded_bytes = read_u64(&mut input)?;
-            let block_indexed = match read_u8(&mut input)? {
-                0 => false,
-                1 => true,
-                _ => return Err(invalid("invalid boolean in binary catalog record")),
-            };
-            let pk_len = read_u32(&mut input)? as usize;
-            if input.len() < pk_len.saturating_mul(4) {
-                return Err(invalid(
-                    "truncated primary_columns in binary catalog record",
-                ));
-            }
-            let mut primary_columns = Vec::with_capacity(pk_len);
-            for _ in 0..pk_len {
-                primary_columns.push(read_u32(&mut input)?);
-            }
-            let min_row_id = read_opt_u64(&mut input)?;
-            let max_row_id = read_opt_u64(&mut input)?;
-            let min_sort_key = read_opt_bytes(&mut input)?;
-            let max_sort_key = read_opt_bytes(&mut input)?;
-            let coverage_token = read_opt_u64(&mut input)?;
-            let statistics = read_opt_bytes(&mut input)?;
-            let filter = read_opt_bytes(&mut input)?;
-            let stats_len = read_u32(&mut input)? as usize;
-            if input.len() < stats_len.saturating_mul(16) {
-                return Err(invalid(
-                    "truncated column_statistics in binary catalog record",
-                ));
-            }
-            let mut column_statistics = Vec::with_capacity(stats_len);
-            for _ in 0..stats_len {
-                let column_id = read_u32(&mut input)?;
-                let col_schema = read_u64(&mut input)?;
-                let payload_len = read_u32(&mut input)? as usize;
-                let payload = read_bytes(&mut input, payload_len)?.to_vec();
-                column_statistics.push(ColumnStatistics {
-                    column_id,
-                    schema_version: col_schema,
-                    payload,
-                });
-            }
-            let cols_len = read_u32(&mut input)? as usize;
-            if input.len() != cols_len.saturating_mul(16) {
-                return Err(invalid("invalid columns tail in binary catalog record"));
-            }
-            let mut columns = Vec::with_capacity(cols_len);
-            for _ in 0..cols_len {
-                let column_id = read_u32(&mut input)?;
-                let col_bytes = read_u64(&mut input)?;
-                let checksum = read_u32(&mut input)?;
-                columns.push(ColumnRef {
-                    column_id,
-                    bytes: col_bytes,
-                    checksum,
-                });
-            }
-            Ok(BlockMeta {
-                block_id,
-                schema_version,
-                rows,
-                encoded_bytes,
-                block_indexed,
-                primary_columns,
-                min_row_id,
-                max_row_id,
-                min_sort_key,
-                max_sort_key,
-                coverage_token,
-                statistics,
-                filter,
-                column_statistics,
-                columns,
-            })
-        }
-        _ => Err(invalid("unsupported catalog record version")),
+    if version != BLOCK_BINARY_VERSION {
+        return Err(invalid("unsupported block directory encoding"));
     }
+    let mut input = &bytes[HEADER..];
+    let block_id = read_u64(&mut input)?;
+    let schema_version = read_u64(&mut input)?;
+    let rows = read_u32(&mut input)?;
+    let encoded_bytes = read_u64(&mut input)?;
+    let block_indexed = match read_u8(&mut input)? {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid("invalid boolean in binary catalog record")),
+    };
+    let pk_len = read_u32(&mut input)? as usize;
+    if input.len() < pk_len.saturating_mul(4) {
+        return Err(invalid(
+            "truncated primary_columns in binary catalog record",
+        ));
+    }
+    let mut primary_columns = Vec::with_capacity(pk_len);
+    for _ in 0..pk_len {
+        primary_columns.push(read_u32(&mut input)?);
+    }
+    let min_row_id = read_opt_u64(&mut input)?;
+    let max_row_id = read_opt_u64(&mut input)?;
+    let min_sort_key = read_opt_bytes(&mut input)?;
+    let max_sort_key = read_opt_bytes(&mut input)?;
+    let stats_len = read_u32(&mut input)? as usize;
+    if input.len() < stats_len.saturating_mul(16) {
+        return Err(invalid(
+            "truncated column_statistics in binary catalog record",
+        ));
+    }
+    let mut column_statistics = Vec::with_capacity(stats_len);
+    for _ in 0..stats_len {
+        let column_id = read_u32(&mut input)?;
+        let col_schema = read_u64(&mut input)?;
+        let payload_len = read_u32(&mut input)? as usize;
+        let payload = read_bytes(&mut input, payload_len)?.to_vec();
+        column_statistics.push(ColumnStatistics {
+            column_id,
+            schema_version: col_schema,
+            payload,
+        });
+    }
+    let cols_len = read_u32(&mut input)? as usize;
+    if input.len() != cols_len.saturating_mul(16) {
+        return Err(invalid("invalid columns tail in binary catalog record"));
+    }
+    let mut columns = Vec::with_capacity(cols_len);
+    for _ in 0..cols_len {
+        let column_id = read_u32(&mut input)?;
+        let col_bytes = read_u64(&mut input)?;
+        let checksum = read_u32(&mut input)?;
+        columns.push(ColumnRef {
+            column_id,
+            bytes: col_bytes,
+            checksum,
+        });
+    }
+    Ok(BlockMeta {
+        block_id,
+        schema_version,
+        rows,
+        encoded_bytes,
+        block_indexed,
+        primary_columns,
+        min_row_id,
+        max_row_id,
+        min_sort_key,
+        max_sort_key,
+        column_statistics,
+        columns,
+    })
 }
 fn head_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
@@ -477,8 +446,7 @@ pub(crate) fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
     key
 }
 
-// This marker is published with the block. It prevents a damaged object
-// reference from being interpreted as an older inline MCOL value.
+// Claim the block identity atomically with all of its column references.
 fn object_block_key(tenant: u64, table: u64, block: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(8);
@@ -551,10 +519,8 @@ pub(crate) fn table_layout<'a>(
 }
 
 /// Stage the first layout of a new identity in the caller's publication.
-/// Existing SQL relations are deliberately refused: their data and indexes
-/// need a migration validator, which does not yet exist. The caller must hold
-/// exclusive SQL write admission and abort the transaction on any error.
-/// Do not expose this to SQL before all read and write routes are integrated.
+/// Each SQL table owns a unique identity. The caller must hold exclusive
+/// SQL write admission and abort the transaction on any error.
 pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<()> {
     if table == 0 {
         return Err(invalid("invalid table identity"));
@@ -565,10 +531,10 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
         let schema: crate::types::Schema = serde_json::from_slice(value.value())
             .map_err(|error| invalid(format!("invalid SQL catalog: {error}")))?;
         if schema.id.is_none() {
-            return Err(invalid("SQL catalog identity migration required"));
+            return Err(invalid("missing SQL table identity"));
         }
         if schema.id == Some(table) {
-            return Err(invalid("existing SQL table requires validated migration"));
+            return Err(invalid("SQL table identity already in use"));
         }
     }
     let marker = layout_key(tenant, table);
@@ -697,55 +663,74 @@ fn validate_index_definitions(indexes: &[Index], columns: usize) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct ColumnRef {
     pub column_id: u32,
     pub bytes: u64,
     pub checksum: u32,
 }
 
-/// Versioned location record stored at the existing column key. Legacy MCOL
-/// values are distinguishable and continue to use the old read path.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct ObjectLocation {
-    pub object_id: u64,
-    pub block_id: u64,
-    pub column_id: u32,
-    pub offset: u64,
-    pub len: u64,
-    pub checksum: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory_index: Option<u32>,
+// Only the column reference lives in RocksDB. MCOL bytes reside in MOBJ.
+const OBJECT_REFERENCE: &[u8; 4] = b"MREF";
+const LOCATION_BYTES: usize = 52;
+
+pub(crate) fn encode_object_location(range: &ObjectRange) -> Vec<u8> {
+    let mut out = Vec::with_capacity(LOCATION_BYTES);
+    out.extend_from_slice(OBJECT_REFERENCE);
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&range.object_id.to_le_bytes());
+    out.extend_from_slice(&range.block_id.to_le_bytes());
+    out.extend_from_slice(&range.column_id.to_le_bytes());
+    out.extend_from_slice(&range.offset.to_le_bytes());
+    out.extend_from_slice(&range.len.to_le_bytes());
+    out.extend_from_slice(&range.checksum.to_le_bytes());
+    out.extend_from_slice(&range.directory_index.to_le_bytes());
+    let checksum = crc32fast::hash(&out[8..]);
+    out[4..8].copy_from_slice(&checksum.to_le_bytes());
+    out
 }
 
-const OBJECT_REFERENCE: &[u8; 4] = b"MREF";
-
-pub(crate) fn encode_object_location(location: &ObjectLocation) -> Result<Vec<u8>> {
-    let mut bytes = OBJECT_REFERENCE.to_vec();
-    bytes.extend_from_slice(&encode(location)?);
-    Ok(bytes)
+fn decode_object_location(bytes: &[u8]) -> Result<ObjectRange> {
+    if bytes.len() != LOCATION_BYTES
+        || !bytes.starts_with(OBJECT_REFERENCE)
+        || crc32fast::hash(&bytes[8..]) != slice_u32_le(bytes, 4)?
+    {
+        return Err(invalid("invalid object reference"));
+    }
+    let mut input = &bytes[8..];
+    let range = ObjectRange {
+        object_id: read_u64(&mut input)?,
+        block_id: read_u64(&mut input)?,
+        column_id: read_u32(&mut input)?,
+        offset: read_u64(&mut input)?,
+        len: read_u64(&mut input)?,
+        checksum: read_u32(&mut input)?,
+        directory_index: read_u32(&mut input)?,
+    };
+    if range.object_id == 0
+        || range.block_id == 0
+        || range.len == 0
+        || range.offset.checked_add(range.len).is_none()
+    {
+        return Err(invalid("invalid object range"));
+    }
+    Ok(range)
 }
 
 pub(super) fn object_location(
     bytes: &[u8],
     block: u64,
     reference: &ColumnRef,
-) -> Result<Option<ObjectLocation>> {
-    if !bytes.starts_with(OBJECT_REFERENCE) {
-        return Ok(None);
-    }
-    let record = &bytes[OBJECT_REFERENCE.len()..];
-    let location: ObjectLocation = decode(record)?;
-    if location.object_id == 0
-        || location.block_id != block
+) -> Result<ObjectRange> {
+    let location = decode_object_location(bytes)?;
+    if location.block_id != block
         || location.column_id != reference.column_id
         || location.len != reference.bytes
         || location.checksum != reference.checksum
-        || location.offset.checked_add(location.len).is_none()
     {
         return Err(invalid("invalid published object location"));
     }
-    Ok(Some(location))
+    Ok(location)
 }
 
 fn resolve_location(
@@ -753,46 +738,34 @@ fn resolve_location(
     bytes: &[u8],
     block: u64,
     reference: &ColumnRef,
-) -> Result<Option<ObjectLocation>> {
-    match marker {
-        None => Ok(None),
-        Some([1]) => object_location(bytes, block, reference)?
-            .map(Some)
-            .ok_or_else(|| invalid("object block has no object reference")),
-        Some(_) => Err(invalid("unknown object block format")),
+) -> Result<ObjectRange> {
+    if marker != Some(&[1]) {
+        return Err(invalid("missing or invalid object block marker"));
     }
+    object_location(bytes, block, reference)
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+
+#[derive(Debug, Clone)]
 pub(crate) struct ColumnStatistics {
     pub column_id: u32,
     pub schema_version: u64,
     pub payload: Vec<u8>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct BlockMeta {
     pub block_id: u64,
     pub schema_version: u64,
     pub rows: u32,
     pub encoded_bytes: u64,
-    /// Block-level primary index metadata, absent in legacy directory entries.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Whether this block participates in the block-level primary index.
     pub block_indexed: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub primary_columns: Vec<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_row_id: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_row_id: Option<u64>,
     /// Canonical SQL sort keys; absent bounds mean selection must be conservative.
     pub min_sort_key: Option<Vec<u8>>,
     pub max_sort_key: Option<Vec<u8>>,
-    /// Token must be obtained and checked by D with the coverage owner.
-    pub coverage_token: Option<u64>,
-    /// Persisted A-owned statistics and filter bytes; absence means no pruning.
-    pub statistics: Option<Vec<u8>>,
-    pub filter: Option<Vec<u8>>,
-    /// Identity-bound statistics; absent in older directory records.
-    #[serde(default)]
+    /// Only statistics bound to a column identity can prune this block.
     pub column_statistics: Vec<ColumnStatistics>,
     pub columns: Vec<ColumnRef>,
 }
@@ -801,7 +774,6 @@ struct Head {
     schema_version: u64,
     generation: u64,
     block_count: u64,
-    #[serde(default, skip_serializing_if = "is_zero")]
     block_indexed_count: u64,
 }
 
@@ -828,7 +800,6 @@ struct PinnedSegment {
     generation: u64,
     segment: u32,
     block: u64,
-    // Hash references rather than duplicating inline user payloads.
     references: Vec<PinnedReference>,
 }
 
@@ -837,7 +808,7 @@ struct PinnedReference {
     key: Vec<u8>,
     len: u64,
     digest: [u8; 32],
-    metadata: Option<Vec<u8>>,
+    metadata: Vec<u8>,
 }
 
 /// Optimizer estimates only. They are never a substitute for block pruning data.
@@ -1390,38 +1361,7 @@ fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
     }
     Ok(())
 }
-fn check_payload(bytes: Option<Vec<u8>>, reference: &ColumnRef) -> Result<Vec<u8>> {
-    let bytes = bytes.ok_or_else(|| invalid("missing published column payload"))?;
-    if u64::try_from(bytes.len()).ok() != Some(reference.bytes)
-        || crc32fast::hash(&bytes) != reference.checksum
-    {
-        return Err(invalid(
-            "published column payload checksum or length mismatch",
-        ));
-    }
-    Ok(bytes)
-}
-
-#[cfg(test)]
-pub(crate) static FAIL_INLINE_CHECK_ONCE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-fn check_inline_payload(bytes: Vec<u8>, reference: &ColumnRef) -> Result<Vec<u8>> {
-    #[cfg(test)]
-    let bytes = {
-        let mut bytes = bytes;
-        if FAIL_INLINE_CHECK_ONCE.swap(false, std::sync::atomic::Ordering::AcqRel)
-            && let Some(byte) = bytes.first_mut()
-        {
-            *byte ^= 1;
-        }
-        bytes
-    };
-    check_payload(Some(bytes), reference)
-}
-
-/// Create a catalog without touching the legacy SQL catalog. The caller must
-/// migrate and validate old data before publishing this record with D.
+/// Initialize the column catalog in the caller's publication transaction.
 pub(crate) fn create(
     tx: &WriteTransaction,
     tenant: u64,
@@ -1463,7 +1403,7 @@ pub(crate) fn publish(
     let key = head_key(tenant, table);
     let bytes = tx
         .column_lock(&key)?
-        .ok_or_else(|| invalid("missing column catalog; explicit migration required"))?;
+        .ok_or_else(|| invalid("missing column catalog"))?;
     let head: Head = decode(&bytes)?;
     if head.generation != expected {
         return Err(invalid("layout generation conflict"));
@@ -1538,20 +1478,14 @@ pub(crate) fn publish(
                 reference.column_id,
             ))?;
             let payload = payload.ok_or_else(|| invalid("missing published column location"))?;
-            let object = resolve_location(marker.as_deref(), &payload, block.block_id, reference)?;
-            match object {
-                None => {
-                    check_payload(Some(payload), reference)?;
-                }
-                Some(location) => {
-                    read_object_column(
-                        tx.column_read_snapshot(),
-                        &location,
-                        reference,
-                        crate::types::MAX_SCAN,
-                    )?;
-                }
-            }
+            let location =
+                resolve_location(marker.as_deref(), &payload, block.block_id, reference)?;
+            read_object_column(
+                tx.column_read_snapshot(),
+                &location,
+                crate::types::MAX_SCAN,
+                None,
+            )?;
         }
     }
     if schema.version != previous.version {
@@ -1630,9 +1564,6 @@ pub(crate) fn hidden_key_replacement(
             || last.checked_sub(first) != Some(u64::from(block.rows - 1))
             || block.hidden_key()
             || block.schema_version != 1
-            || block.coverage_token.is_some()
-            || block.statistics.is_some()
-            || block.filter.is_some()
             || snapshot
                 .column_get(object_block_key(tenant, table, block.block_id))
                 .map_err(storage)?
@@ -1692,17 +1623,19 @@ pub(crate) fn share_block_locations(
     target: u64,
     block: &BlockMeta,
 ) -> Result<()> {
+    let marker = tx
+        .column_read_snapshot()
+        .column_get_bounded(object_block_key(tenant, source, block.block_id), 1)?;
     mark_object_block(tx, tenant, target, block.block_id)?;
     for reference in &block.columns {
         let from = column_key(tenant, source, block.block_id, reference.column_id);
         let to = column_key(tenant, target, block.block_id, reference.column_id);
         let record = tx
             .column_read_snapshot()
-            .column_get_bounded(&from, 1024)?
+            .column_get_bounded(&from, LOCATION_BYTES)?
             .ok_or_else(|| invalid("missing shared column location"))?;
-        if resolve_location(Some(&[1]), &record, block.block_id, reference)?.is_none()
-            || tx.column_lock(&to)?.is_some()
-        {
+        resolve_location(marker.as_deref(), &record, block.block_id, reference)?;
+        if tx.column_lock(&to)?.is_some() {
             return Err(invalid("invalid shared column location"));
         }
         tx.column_put(to, record)?;
@@ -1879,12 +1812,8 @@ fn read_column_from_writer(
         .column_get(column_key(tenant, table, block, reference.column_id))?
         .ok_or_else(|| invalid("missing published column location"))?;
     let marker = tx.column_get(object_block_key(tenant, table, block))?;
-    match resolve_location(marker.as_deref(), &bytes, block, reference)? {
-        None => check_inline_payload(bytes, reference),
-        Some(location) => {
-            read_object_column(tx.column_read_snapshot(), &location, reference, usize::MAX)
-        }
-    }
+    let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    read_object_column(tx.column_read_snapshot(), &location, usize::MAX, None)
 }
 
 /// Resolve the table root and schema. Block metadata and column data are read on demand.
@@ -2038,39 +1967,30 @@ fn validate_pin(
         ];
         let marker_key = object_block_key(tenant, table, item.block);
         let marker = get(&marker_key)?;
-        if marker.is_some() {
-            expected.push(marker_key);
-        }
+        expected.push(marker_key);
         for column in &block.columns {
             expected.push(column_key(tenant, table, item.block, column.column_id));
         }
         if item.references.len() != expected.len() {
             return Err(invalid("pinned reference count mismatch"));
         }
-        for (index, (reference, expected_key)) in item.references.iter().zip(expected).enumerate() {
+        for (reference, expected_key) in item.references.iter().zip(expected) {
             let value = get(&reference.key)?.ok_or_else(|| invalid("missing pinned reference"))?;
             let digest: [u8; 32] = Sha256::digest(&value).into();
-            let metadata_required = index < 2 || marker.is_some();
             if reference.key != expected_key
                 || reference.len != value.len() as u64
                 || reference.digest != digest
-                || reference.metadata.as_deref() != metadata_required.then_some(value.as_slice())
+                || reference.metadata != value
             {
                 return Err(invalid("pinned reference mismatch"));
             }
         }
         let first_column = item.references.len() - block.columns.len();
         for (column, reference) in block.columns.iter().zip(&item.references[first_column..]) {
-            let value = get(&reference.key)?.ok_or_else(|| invalid("missing pinned column"))?;
-            match resolve_location(marker.as_deref(), &value, item.block, column)? {
-                None => {
-                    check_payload(Some(value), column)?;
-                }
-                Some(location) => {
-                    if let Some(view) = objects_view {
-                        read_object_column(view, &location, column, crate::types::MAX_SCAN)?;
-                    }
-                }
+            let location =
+                resolve_location(marker.as_deref(), &reference.metadata, item.block, column)?;
+            if let Some(view) = objects_view {
+                read_object_column(view, &location, crate::types::MAX_SCAN, None)?;
             }
         }
     }
@@ -2108,7 +2028,7 @@ pub(crate) fn pin_generation(
                 .filter(|root| root.kind == RootKind::NamedSnapshot)
                 .count()
     {
-        return Err(invalid("legacy named root cannot be pinned"));
+        return Err(invalid("unmatched named snapshot root cannot be pinned"));
     }
     if snapshot_seq < retention.floor {
         return Err(invalid("snapshot predates retention floor"));
@@ -2174,11 +2094,7 @@ pub(crate) fn pin_generation(
                     block_key(tenant, table, head.generation, block.block_id),
                     schema_key(tenant, table, block.schema_version),
                 ];
-                let marker = object_block_key(tenant, table, block.block_id);
-                let object_backed = tx.column_get(&marker)?.is_some();
-                if object_backed {
-                    keys.push(marker);
-                }
+                keys.push(object_block_key(tenant, table, block.block_id));
                 keys.extend(
                     block
                         .columns
@@ -2186,7 +2102,7 @@ pub(crate) fn pin_generation(
                         .map(|column| column_key(tenant, table, block.block_id, column.column_id)),
                 );
                 let mut references = Vec::with_capacity(keys.len());
-                for (index, key) in keys.into_iter().enumerate() {
+                for key in keys {
                     let value = tx
                         .column_get(&key)?
                         .ok_or_else(|| invalid("missing pinned reference"))?;
@@ -2194,7 +2110,7 @@ pub(crate) fn pin_generation(
                         key,
                         len: value.len() as u64,
                         digest: Sha256::digest(&value).into(),
-                        metadata: (index < 2 || object_backed).then_some(value),
+                        metadata: value,
                     });
                 }
                 let item = PinnedSegment {
@@ -2276,15 +2192,12 @@ pub(crate) fn validate_frozen_sql_schema(
     schema: &SchemaVersion,
     sql: &crate::types::Schema,
 ) -> Result<()> {
-    let fields: Vec<_> = schema.columns.iter().map(|column| &column.field).collect();
-    if serde_json::to_vec(&fields).map_err(|e| invalid(e.to_string()))?
-        != serde_json::to_vec(&sql.fields).map_err(|e| invalid(e.to_string()))?
-    {
+    if !schema.columns.iter().map(|c| &c.field).eq(&sql.fields) {
         return Err(invalid("frozen SQL and column fields differ"));
     }
     // The pinned generation describes row storage. The digested SQL member
     // owns the index definitions that restore uses to rebuild index entries.
-    validate_index_definitions(&sql.indexes, fields.len())
+    validate_index_definitions(&sql.indexes, sql.fields.len())
 }
 
 fn catalog_snapshot_at_checked<'a>(
@@ -2425,27 +2338,9 @@ pub(crate) fn block_schema(
 }
 
 pub(crate) fn encoded_block_bytes(block: &BlockMeta) -> Result<usize> {
-    if block.block_indexed {
-        return HEADER
-            .checked_add(binary_block_payload_len(block)?)
-            .ok_or_else(|| invalid("catalog record size overflow"));
-    }
-    struct Counter(usize);
-    impl io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len())
-                .ok_or_else(|| io::Error::other("catalog record size overflow"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(HEADER);
-    serde_json::to_writer(&mut counter, block).map_err(|error| invalid(error.to_string()))?;
-    Ok(counter.0)
+    HEADER
+        .checked_add(binary_block_payload_len(block)?)
+        .ok_or_else(|| invalid("catalog record size overflow"))
 }
 
 pub(crate) fn validate_block_meta(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
@@ -2471,7 +2366,7 @@ pub(crate) fn read_column_with_io(
     block: u64,
     reference: &ColumnRef,
     budget: usize,
-    io: Option<&super::column_engine_read::ScanIo<'_>>,
+    io: Option<&ScanIo<'_>>,
 ) -> Result<Vec<u8>> {
     read_column_with_io_observed(view, tenant, table, block, reference, budget, io)
 }
@@ -2483,7 +2378,7 @@ pub(crate) fn read_column_with_io_observed(
     block: u64,
     reference: &ColumnRef,
     budget: usize,
-    io: Option<&super::column_engine_read::ScanIo<'_>>,
+    io: Option<&ScanIo<'_>>,
 ) -> Result<Vec<u8>> {
     let size = usize::try_from(reference.bytes)
         .map_err(|_| invalid("column payload length exceeds address space"))?;
@@ -2494,17 +2389,12 @@ pub(crate) fn read_column_with_io_observed(
         ));
     }
     let key = column_key(tenant, table, block, reference.column_id);
-    // The small location record may be larger than a tiny MCOL payload.
     let bytes = view
-        .column_get_bounded_with_io(key, size.max(1024), io)?
+        .column_get_bounded_with_io(key, LOCATION_BYTES, io)?
         .ok_or_else(|| invalid("missing published column location"))?;
     let marker = view.column_get_bounded_with_io(object_block_key(tenant, table, block), 1, io)?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
-    let payload = match location {
-        None => check_inline_payload(bytes, reference),
-        Some(location) => read_object_column_with_io(view, &location, reference, budget, io),
-    }?;
-    Ok(payload)
+    read_object_column(view, &location, budget, io)
 }
 
 /// Bound and charge location metadata as well as the encoded payload.
@@ -2516,21 +2406,7 @@ pub(crate) fn read_column_accounted(
     reference: &ColumnRef,
     budget: usize,
 ) -> Result<(Vec<u8>, usize)> {
-    read_column_accounted_observed(view, tenant, table, block, reference, budget)
-}
-
-pub(crate) fn read_column_accounted_observed(
-    view: &ReadTransaction,
-    tenant: u64,
-    table: u64,
-    block: u64,
-    reference: &ColumnRef,
-    budget: usize,
-) -> Result<(Vec<u8>, usize)> {
     let exhausted = || io::Error::new(io::ErrorKind::InvalidInput, "column payload exceeds budget");
-    if reference.bytes > budget as u64 {
-        return Err(exhausted());
-    }
     let get = |key: Vec<u8>, limit| {
         view.column_get_bounded(key, limit).map_err(|error| {
             if error.kind() == io::ErrorKind::InvalidData
@@ -2542,78 +2418,35 @@ pub(crate) fn read_column_accounted_observed(
             }
         })
     };
+    let overhead = LOCATION_BYTES + 1;
+    let payload_budget = budget.checked_sub(overhead).ok_or_else(exhausted)?;
+    if reference.bytes > payload_budget as u64 {
+        return Err(exhausted());
+    }
     let bytes = get(
         column_key(tenant, table, block, reference.column_id),
-        budget,
+        LOCATION_BYTES,
     )?
     .ok_or_else(|| invalid("missing published column location"))?;
-    let marker = get(object_block_key(tenant, table, block), budget - bytes.len())?;
-    let marker_len = marker.as_ref().map_or(0, Vec::len);
+    let marker = get(object_block_key(tenant, table, block), 1)?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
-    let (payload, overhead) = match location {
-        None => (check_inline_payload(bytes, reference)?, marker_len),
-        Some(location) => {
-            let overhead = bytes.len() + marker_len;
-            if reference.bytes > (budget - overhead) as u64 {
-                return Err(exhausted());
-            }
-            let (payload, directory_used) =
-                read_object_column_accounted(view, &location, reference, budget - overhead)?;
-            (payload, overhead + directory_used)
-        }
-    };
-    Ok((payload, overhead))
+    let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+    let (payload, used) = objects.read_accounted(&location, payload_budget)?;
+    Ok((payload, overhead + used))
 }
 
+// object_location binds the reference to the block; ColumnObjects checks the
+// directory, exact length and payload CRC on the actual read.
 fn read_object_column(
     view: &ReadTransaction,
-    location: &ObjectLocation,
-    reference: &ColumnRef,
+    location: &ObjectRange,
     budget: usize,
+    io: Option<&ScanIo<'_>>,
 ) -> Result<Vec<u8>> {
-    read_object_column_with_io(view, location, reference, budget, None)
-}
-
-fn read_object_column_with_io(
-    view: &ReadTransaction,
-    location: &ObjectLocation,
-    reference: &ColumnRef,
-    budget: usize,
-    io: Option<&super::column_engine_read::ScanIo<'_>>,
-) -> Result<Vec<u8>> {
-    let objects = super::column_engine_read::scan_io(io, || {
+    let objects = scan_io(io, || {
         super::column_objects::ColumnObjects::open(view.column_object_root()?)
     })?;
-    let range = super::column_objects::ObjectRange {
-        object_id: location.object_id,
-        block_id: location.block_id,
-        column_id: location.column_id,
-        offset: location.offset,
-        len: location.len,
-        checksum: location.checksum,
-        directory_index: location.directory_index,
-    };
-    check_payload(Some(objects.read_with_io(&range, budget, io)?), reference)
-}
-
-fn read_object_column_accounted(
-    view: &ReadTransaction,
-    location: &ObjectLocation,
-    reference: &ColumnRef,
-    budget: usize,
-) -> Result<(Vec<u8>, usize)> {
-    let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
-    let range = super::column_objects::ObjectRange {
-        object_id: location.object_id,
-        block_id: location.block_id,
-        column_id: location.column_id,
-        offset: location.offset,
-        len: location.len,
-        checksum: location.checksum,
-        directory_index: location.directory_index,
-    };
-    let (payload, used) = objects.read_accounted(&range, budget)?;
-    Ok((check_payload(Some(payload), reference)?, used))
+    objects.read_with_io(location, budget, io)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2648,34 +2481,17 @@ fn verify_column_metadata(
         ));
     }
     let bytes = view
-        .column_get_bounded_with_io(key, size.max(1024), None)?
+        .column_get_bounded_with_io(key, LOCATION_BYTES, None)?
         .ok_or_else(|| invalid("missing published column location"))?;
-    match resolve_location(marker, &bytes, block, reference)? {
+    let location = resolve_location(marker, &bytes, block, reference)?;
+    let objects = match objects {
+        Some(open) => open,
         None => {
-            check_inline_payload(bytes, reference)?;
+            let opened = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+            objects.insert(opened)
         }
-        Some(location) => {
-            let objects = match objects {
-                Some(open) => open,
-                None => {
-                    let opened =
-                        super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
-                    objects.insert(opened)
-                }
-            };
-            let range = super::column_objects::ObjectRange {
-                object_id: location.object_id,
-                block_id: location.block_id,
-                column_id: location.column_id,
-                offset: location.offset,
-                len: location.len,
-                checksum: location.checksum,
-                directory_index: location.directory_index,
-            };
-            objects.verify_range_metadata(&range, column_budget)?;
-        }
-    }
-    Ok(())
+    };
+    objects.verify_range_metadata(&location, column_budget)
 }
 
 /// Validate every persistent SQL relation against the same pre-start snapshot.
@@ -3706,30 +3522,19 @@ fn lock_retention(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<Rete
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PositionBeforeNeed {
-    None,
-    Required { legacy_named_root: bool },
-}
-
 pub(crate) fn has_older_pin_for_version(
     tx: &WriteTransaction,
     tenant: u64,
     table: u64,
     begin_seq: u64,
     next_gen: u64,
-) -> Result<PositionBeforeNeed> {
+) -> Result<bool> {
     let retention = lock_retention(tx, tenant, table)?;
     let count = retention
         .roots
         .values()
         .filter(|root| root.kind == RootKind::NamedSnapshot)
         .count();
-    if count > retention.named.len() {
-        return Ok(PositionBeforeNeed::Required {
-            legacy_named_root: true,
-        });
-    }
     if count != retention.named.len()
         || retention.named.iter().any(|(id, root)| {
             retention
@@ -3751,20 +3556,13 @@ pub(crate) fn has_older_pin_for_version(
             .named
             .values()
             .any(|root| root.read_seq >= begin_seq && root.pinned.generation < next_gen);
-    Ok(if needed {
-        PositionBeforeNeed::Required {
-            legacy_named_root: false,
-        }
-    } else {
-        PositionBeforeNeed::None
-    })
+    Ok(needed)
 }
 
 pub(crate) fn put_position_before(
     tx: &WriteTransaction,
     key: Vec<u8>,
     position: Position,
-    _legacy_named_root: bool,
 ) -> Result<()> {
     let encoded = encode_position_before(&key, position)?;
     if tx.column_lock(&key)?.is_some_and(|old| old != encoded) {
@@ -3804,15 +3602,13 @@ pub(crate) fn retain(
     {
         return Err(invalid("retention root exceeds committed watermark"));
     }
-    // Legacy named roots have no manifest and deliberately block GC until release.
     if !history_available(
         tx.column_read_snapshot(),
         tenant,
         table,
         root.read_seq,
         &retention,
-    )? && root.kind != RootKind::NamedSnapshot
-    {
+    )? {
         return Err(invalid("root predates pruned history"));
     }
     retention.roots.insert(key, root);
@@ -4526,15 +4322,9 @@ fn mark_block(
                 reference.column_id,
             ))?
             .ok_or_else(|| invalid("missing published column location"))?;
-        match resolve_location(marker.as_deref(), &bytes, block.block_id, reference)? {
-            Some(location) => {
-                read_object_column(view, &location, reference, crate::types::MAX_SCAN)?;
-                reachable.objects.insert(location.object_id);
-            }
-            None => {
-                check_payload(Some(bytes), reference)?;
-            }
-        }
+        let location = resolve_location(marker.as_deref(), &bytes, block.block_id, reference)?;
+        read_object_column(view, &location, crate::types::MAX_SCAN, None)?;
+        reachable.objects.insert(location.object_id);
     }
     Ok(())
 }
@@ -4570,7 +4360,7 @@ fn mark_live_and_named(view: &ReadTransaction, budget: usize) -> Result<Reachabi
     }
     let watermark = super::column_mvcc::gc_watermark(view)?
         .ok_or_else(|| invalid("missing column watermark"))?;
-    // Legacy named roots have no frozen directory and cannot be proved safe.
+    // Do not reclaim a single object unless every durable root has a frozen directory.
     for (tenant, table) in gc_tables(view)? {
         let retention = retention_snapshot(view, tenant, table)?;
         if retention
@@ -4582,7 +4372,7 @@ fn mark_live_and_named(view: &ReadTransaction, budget: usize) -> Result<Reachabi
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "legacy named root prevents GC",
+                "unmatched named snapshot root prevents GC",
             ));
         }
     }
@@ -4900,13 +4690,7 @@ fn reclaim_unreachable_objects_between(
                 let bytes = view
                     .column_get(&key)?
                     .ok_or_else(|| invalid("missing column"))?;
-                if let Some(record) = bytes.strip_prefix(OBJECT_REFERENCE) {
-                    let location: ObjectLocation = decode(record)?;
-                    if location.object_id == 0 {
-                        return Err(invalid("invalid object reference"));
-                    }
-                    protected.insert(location.object_id);
-                }
+                protected.insert(decode_object_location(&bytes)?.object_id);
                 start = key;
                 start.push(0);
             }
@@ -5036,6 +4820,9 @@ pub(crate) fn retirements(
     }
     Ok(entries)
 }
+
+#[cfg(test)]
+pub(super) use tests::stage_columns;
 
 #[cfg(test)]
 #[path = "catalog_tests.rs"]

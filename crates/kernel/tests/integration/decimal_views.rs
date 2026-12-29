@@ -45,11 +45,7 @@ fn decimal_views_bind_exact_types_and_reopen() {
         )
         .is_err()
     );
-    // The unrelated legacy guard must still reject scalar floating division.
-    assert!(
-        s.execute("CREATE VIEW float_v AS SELECT 1e0/2e0 AS n", &[], false)
-            .is_err()
-    );
+    crate::common::check_view(&mut s, "CREATE VIEW float_v AS SELECT 1e0/2e0 AS n");
     let check = |s: &mut mors_kernel::engine::Session| {
         let reply = sql(s, "SELECT a,b,c FROM v WHERE id=1");
         assert_eq!(

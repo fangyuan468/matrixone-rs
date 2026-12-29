@@ -357,7 +357,7 @@ fn like_resets_stable_sequence_slots_and_starts_a_fresh_counter() {
         .find(|field| field["auto_increment"] == true)
         .unwrap();
     assert_eq!(source_auto["sequence_slot"], 1);
-    assert!(target_auto.get("sequence_slot").is_none());
+    assert_eq!(target_auto["sequence_slot"], 2);
     assert_ne!(
         schemas["default.origin"]["sequence"],
         schemas["default.copy"]["sequence"]

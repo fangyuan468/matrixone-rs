@@ -635,6 +635,9 @@ fn budget_failure_and_rerun(
 
 #[test]
 fn c08_multilane_audit_scenarios() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     assert!(
         std::thread::available_parallelism().unwrap().get() >= 2,
         "C08 audit requires at least two host CPUs"
@@ -1021,6 +1024,9 @@ fn c08_multilane_audit_scenarios() {
 
 #[test]
 fn c08_multilane_concurrent_fairness() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     assert!(
         std::thread::available_parallelism().unwrap().get() >= 2,
         "C08 fairness requires at least two host CPUs"

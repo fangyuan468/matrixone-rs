@@ -120,7 +120,6 @@ pub(crate) fn create_database(tx: &WriteTransaction, key: &str) -> Result<u64> {
 }
 
 pub(crate) fn record_database_sql(tx: &WriteTransaction, id: u64, sql: &str) -> Result<()> {
-    tx.enable_database_create_sql().map_err(storage)?;
     tx.open_table(DATABASE_CREATE_SQL)
         .map_err(storage)?
         .insert(id, sql)
@@ -220,50 +219,43 @@ pub(crate) fn validate_identities(tx: &WriteTransaction) -> Result<()> {
             }
             Ok(key.value().to_owned())
         })
-        .collect::<Result<Vec<_>>>()?;
-    let ids_present = tables.contains(DATABASE_IDS.name());
-    if !databases.is_empty() && !ids_present {
+        .collect::<Result<BTreeSet<_>>>()?;
+    if !tables.contains(DATABASE_IDS.name()) {
         return Err(storage("missing persistent database identity"));
+    }
+    if !tables.contains(DATABASE_CREATE_SQL.name()) {
+        return Err(storage("missing database creation SQL catalog"));
     }
     let mut relations = BTreeSet::new();
     let mut indexes = BTreeSet::new();
     let mut relation_high_water = FIRST_USER_ID;
     let mut index_high_water = FIRST_USER_ID;
     let mut database_ids = BTreeSet::new();
-    if ids_present {
-        let stored = tx.open_table(DATABASE_IDS).map_err(storage)?;
-        for key in &databases {
-            let id = stored
-                .get(key.as_str())
-                .map_err(storage)?
-                .map(|value| value.value())
-                .ok_or_else(|| storage("missing persistent database identity"))?;
-            if id <= FIRST_USER_ID || !relations.insert(id) {
-                return Err(storage("invalid or duplicate persistent database identity"));
-            }
-            database_ids.insert(key.clone());
-            relation_high_water = relation_high_water.max(id);
+    let stored = tx.open_table(DATABASE_IDS).map_err(storage)?;
+    for entry in stored.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let id = value.value();
+        if id <= FIRST_USER_ID || !relations.insert(id) {
+            return Err(storage("invalid or duplicate persistent database identity"));
         }
+        database_ids.insert(key.value().to_owned());
+        relation_high_water = relation_high_water.max(id);
     }
-    let enabled = tx.database_create_sql_enabled().map_err(storage)?;
-    let sql_present = tables.contains(DATABASE_CREATE_SQL.name());
-    if enabled && !sql_present {
-        return Err(storage("missing database creation SQL catalog"));
+    if databases != database_ids {
+        return Err(storage(
+            "missing persistent database identity or orphaned database identity",
+        ));
     }
-    if sql_present {
-        for entry in tx
-            .open_table(DATABASE_CREATE_SQL)
-            .map_err(storage)?
-            .iter()
-            .map_err(storage)?
+    for entry in tx
+        .open_table(DATABASE_CREATE_SQL)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        let (id, source) = entry.map_err(storage)?;
+        if !relations.contains(&id.value()) || source.value().len() > crate::types::MAX_SQL_REQUEST
         {
-            let (id, source) = entry.map_err(storage)?;
-            if !enabled
-                || !relations.contains(&id.value())
-                || source.value().len() > crate::types::MAX_SQL_REQUEST
-            {
-                return Err(storage("invalid database creation SQL catalog"));
-            }
+            return Err(storage("invalid database creation SQL catalog"));
         }
     }
     for entry in tx
@@ -288,9 +280,7 @@ pub(crate) fn validate_identities(tx: &WriteTransaction) -> Result<()> {
             return Err(storage("invalid or duplicate persistent relation identity"));
         }
         relation_high_water = relation_high_water.max(id);
-        let database_id = tx
-            .open_table(DATABASE_IDS)
-            .map_err(storage)?
+        let database_id = stored
             .get(database)
             .map_err(storage)?
             .map(|value| value.value());

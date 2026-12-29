@@ -196,13 +196,13 @@ fn division_supports_rows_parameters_and_atomic_writes() {
     let insert = "INSERT INTO dst VALUES(8 DIV 2),(CAST('-9223372036854775808' AS SIGNED) DIV -1)";
     assert!(session.execute(insert, &[], false).is_err());
     assert!(sql(&mut session, "SELECT a FROM dst").rows.is_empty());
-    for invalid in [
+    for ddl in [
         "CREATE VIEW v1 AS SELECT a DIV b AS n FROM t",
         "CREATE VIEW v2 AS SELECT MOD(a,b) AS n FROM t",
         "CREATE VIEW v3 AS SELECT a/b AS n FROM t",
         "CREATE VIEW v4 AS SELECT id FROM t WHERE a%b=0",
     ] {
-        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+        crate::common::check_view(&mut session, ddl);
     }
     sql(&mut session, "CREATE TABLE vectors(v VECF32(2))");
     sql(&mut session, "INSERT INTO vectors VALUES('[4,8]')");

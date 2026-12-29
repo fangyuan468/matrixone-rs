@@ -70,6 +70,7 @@ fn conv_bases_are_constant_int64_and_errors_precede_null_input() {
         "invalid input: conv base must be between 2 and 36, got from_base=1, to_base=10"
     );
     sql(&mut s, "CREATE TABLE conv_empty(b BIGINT,n VARCHAR(10))");
+    crate::common::check_view(&mut s, "CREATE VIEW conv_v AS SELECT CONV('10',10,2)");
     for q in [
         "SELECT CONV(n,b,10) FROM conv_empty",
         "SELECT CONV('1',10,NULL)",
@@ -84,7 +85,6 @@ fn conv_bases_are_constant_int64_and_errors_precede_null_input() {
         "SELECT CONV('1',10,37)",
         "SELECT CONV('1',-10,16)",
         "SELECT CONV('1',10)",
-        "CREATE VIEW conv_v AS SELECT CONV('10',10,2)",
     ] {
         assert!(s.execute(q, &[], false).is_err(), "{q}");
     }

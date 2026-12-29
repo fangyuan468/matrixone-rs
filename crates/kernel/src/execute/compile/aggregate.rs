@@ -5,68 +5,16 @@ use sqlparser::ast::{
     FunctionArguments, Query, Value, VisitMut, VisitorMut,
 };
 
-use super::expr::{CompileEnv, compile_bound_expr};
+use super::{
+    expr::{CompileEnv, compile_bound_expr},
+    syntax::{contains_aggregate, is_aggregate_call},
+};
 use crate::{
-    aggregate::core::{self, Operation},
+    aggregate::core,
     batch::{SlotId, TypedScalar},
     execute::{expression::BoundExpr, physical::AggregateSpec},
     types::{Error, Kind, Result},
 };
-
-pub(super) fn simple_function_args(
-    expr: &Expr,
-) -> Option<(&sqlparser::ast::Function, &[FunctionArg])> {
-    let Expr::Function(f) = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    if f.over.is_some()
-        || f.filter.is_some()
-        || f.null_treatment.is_some()
-        || !f.within_group.is_empty()
-        || !matches!(f.parameters, FunctionArguments::None)
-    {
-        return None;
-    }
-    let FunctionArguments::List(args) = &f.args else {
-        return None;
-    };
-    if !args.clauses.is_empty() {
-        return None;
-    }
-    Some((f, args.args.as_slice()))
-}
-
-pub(super) fn is_distinct_function(f: &sqlparser::ast::Function) -> Option<bool> {
-    let FunctionArguments::List(args) = &f.args else {
-        return None;
-    };
-    match args.duplicate_treatment {
-        None => Some(false),
-        Some(DuplicateTreatment::Distinct) => Some(true),
-        Some(DuplicateTreatment::All) => None,
-    }
-}
-
-pub(super) fn is_aggregate_name(name: &str) -> bool {
-    Operation::named(&name.to_ascii_lowercase()).is_some()
-}
-
-pub(super) fn is_aggregate_call(expr: &Expr) -> Option<&sqlparser::ast::Function> {
-    let Expr::Function(f) = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    if f.over.is_none()
-        && f.filter.is_none()
-        && f.null_treatment.is_none()
-        && f.within_group.is_empty()
-        && matches!(f.parameters, FunctionArguments::None)
-        && is_aggregate_name(&f.name.to_string())
-    {
-        Some(f)
-    } else {
-        None
-    }
-}
 
 fn nested_aggregate(name: &str) -> Error {
     Error::new(
@@ -74,10 +22,6 @@ fn nested_aggregate(name: &str) -> Error {
         "42000",
         format!("SQL syntax error: aggregate function {name} calls cannot be nested"),
     )
-}
-
-pub(super) fn contains_aggregate(expr: &Expr) -> bool {
-    core::find_aggregate(expr).is_some()
 }
 
 pub(super) fn is_null_literal(expr: &Expr) -> bool {
@@ -240,7 +184,7 @@ pub(super) fn parse_aggregate(
     match name.as_str() {
         "count" => {
             if distinct {
-                crate::aggregate::core::scalar_key(&kind)?;
+                crate::aggregate::core::group_key(&kind)?;
                 Ok(Some((AggregateSpec::CountDistinct(bound), Kind::Int)))
             } else {
                 Ok(Some((AggregateSpec::Count(bound), Kind::Int)))

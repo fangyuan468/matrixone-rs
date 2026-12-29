@@ -418,7 +418,7 @@ fn information_relation_rows(
                 budget.charge(
                     database.len()
                         + table.len()
-                        + definition.source.as_ref().map_or(0, String::len)
+                        + definition.source.len()
                         + definer.as_ref().map_or(0, String::len)
                         + 128,
                 )?;
@@ -428,7 +428,7 @@ fn information_relation_rows(
                         Cell::Text("def".into()),
                         Cell::Text(database.into()),
                         Cell::Text(table.into()),
-                        definition.source.map_or(Cell::Null, Cell::Text),
+                        Cell::Text(definition.source),
                         Cell::Text("NONE".into()),
                         Cell::Text("YES".into()),
                         definer.map_or(Cell::Null, Cell::Text),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Physical source line inventory and checks for language and production-code boundaries."""
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -54,14 +55,6 @@ BENCHMARK_STRING_RE = re.compile(
     r"(?<![a-z0-9])(?:" + "|".join(BENCHMARK_IDENT_TERMS) + r"|q(?:[1-9]|1[0-9]|2[0-2]))(?![a-z0-9])",
     re.IGNORECASE,
 )
-
-
-# Module-level `#![allow(dead_code)]` / `#![allow(unused)]` has no remaining
-# baseline. Never add a path.
-LEGACY_MODULE_ALLOW_FILES = frozenset()
-
-# Cross-module upward cycle baseline is now zero. Never add an edge.
-LEGACY_KERNEL_CYCLE_EDGES = frozenset()
 
 
 def is_kernel_production_rs(name: str) -> bool:
@@ -410,38 +403,19 @@ def _module_blanket_allow_hits(tokens):
     return hits
 
 
-def check_production_module_allows(sources, allowlist=None):
-    """Reject new module-level dead_code/unused allows. The allowlist only shrinks."""
-    allowed = LEGACY_MODULE_ALLOW_FILES if allowlist is None else frozenset(allowlist)
+def check_production_module_allows(sources):
+    """Forbid module-level dead_code and unused allows in production Rust."""
     failures = []
-    carrying = set()
     for name in sorted(sources):
         if not is_boundary_production_rs(name):
             continue
         tokens = _lex_rust(sources[name])
         if _crate_level_cfg_test(tokens):
             continue
-        hits = _module_blanket_allow_hits(tokens)
-        if not hits:
-            continue
-        carrying.add(name)
-        if name in allowed:
-            continue
-        for line, lints in hits:
+        for line, lints in _module_blanket_allow_hits(tokens):
             failures.append(
                 f"{name}:{line}: forbidden module-level allow({', '.join(lints)}) in production Rust; "
                 "delete the unused item or gate test-only helpers with #[cfg(test)]"
-            )
-    for name in sorted(allowed - carrying):
-        if name in sources and is_boundary_production_rs(name):
-            failures.append(
-                f"{name}: shrinking module-allow allowlist entry no longer has "
-                "#![allow(dead_code)] or #![allow(unused)]; remove it"
-            )
-        else:
-            failures.append(
-                f"{name}: shrinking module-allow allowlist entry is not a current "
-                "production source; remove it"
             )
     return failures
 
@@ -517,26 +491,28 @@ def _skip_rust_item_or_stmt(tokens, start: int) -> int:
             i += 1
         return i
 
-    # General item / block / macro / statement.
-    paren = bracket = 0
+    # A field or enum variant ends at a comma or its enclosing delimiter,
+    # not at the end of the next method. Keep commas inside generic types.
+    angles = 0
+    closing = {"(": ")", "[": "]", "{": "}"}
     while i < n:
         kind, text, _ = tokens[i]
         if kind == "PUNCT":
-            if text == "(":
-                paren += 1
-            elif text == ")":
-                paren = max(0, paren - 1)
-            elif text == "[":
-                bracket += 1
-            elif text == "]":
-                bracket = max(0, bracket - 1)
-            elif text == "{" and paren == 0 and bracket == 0:
-                i = _match_delimited(tokens, i, "{", "}")
-                if i < n and tokens[i][0] == "PUNCT" and tokens[i][1] == ";":
-                    i += 1
+            if text in closing:
+                i = _match_delimited(tokens, i, text, closing[text])
+                if text == "{":
+                    if i < n and tokens[i][:2] == ("PUNCT", ";"):
+                        i += 1
+                    return i
+                continue
+            if text in (")", "}", "]"):
                 return i
-            elif text == ";" and paren == 0 and bracket == 0:
+            if text == ";" or (text == "," and angles == 0):
                 return i + 1
+            if text == "<":
+                angles += 1
+            elif text == ">" and tokens[i - 1][:2] != ("PUNCT", "-"):
+                angles = max(0, angles - 1)
         i += 1
     return n
 
@@ -670,6 +646,77 @@ def dependency_cycles(graph):
     return failures
 
 
+def _dependency_paths(source):
+    """Yield explicit paths, expanding grouped Rust use trees before classifying roots."""
+    tokens = _strip_cfg_test_tokens(_lex_rust(source))
+    i = 0
+    while i < len(tokens):
+        kind, text, _ = tokens[i]
+        if kind != "IDENT":
+            i += 1
+            continue
+        if text == "use" and i + 1 < len(tokens) and tokens[i + 1][:2] != ("PUNCT", "<"):
+            # Each group inherits the path to its left. An alias names the
+            # binding in this scope, not another dependency.
+            parents = []
+            path = []
+            i += 1
+            while i < len(tokens):
+                kind, text, _ = tokens[i]
+                i += 1
+                if kind == "IDENT":
+                    if text == "as":
+                        i += 1
+                    else:
+                        path.append(text)
+                elif kind == "PUNCT" and text == "{":
+                    parents.append(len(path))
+                elif kind == "PUNCT" and text == "*":
+                    path.append("*")
+                elif kind == "PUNCT" and text in (",", "}", ";"):
+                    prefix = parents[-1] if parents else 0
+                    if len(path) > prefix:
+                        yield tuple(path)
+                    del path[prefix:]
+                    if text == ";":
+                        break
+                    if text == "}" and parents:
+                        parents.pop()
+                        del path[parents[-1] if parents else 0:]
+            continue
+        path = [text]
+        i += 1
+        while (i + 2 < len(tokens)
+               and tokens[i][:2] == ("PUNCT", ":")
+               and tokens[i + 1][:2] == ("PUNCT", ":")
+               and tokens[i + 2][0] == "IDENT"):
+            path.append(tokens[i + 2][1])
+            i += 3
+        if len(path) > 1:
+            yield tuple(path)
+
+
+def _uses_kernel_abi(source):
+    """Recognize explicit bridge imports and C calling conventions in production code."""
+    if "mors_bridge" in source and any(
+        path[0] == "mors_bridge" for path in _dependency_paths(source)
+    ):
+        return True
+    if "extern" not in source:
+        return False
+    tokens = _strip_cfg_test_tokens(_lex_rust(source))
+    for i, token in enumerate(tokens):
+        if token[:2] != ("IDENT", "extern") or i + 1 == len(tokens):
+            continue
+        following = tokens[i + 1][:2]
+        if following in (("STR", "C"), ("STR", "C-unwind"), ("IDENT", "fn"), ("PUNCT", "{")):
+            return True
+        if (following == ("IDENT", "crate") and i + 2 < len(tokens)
+                and tokens[i + 2][:2] == ("IDENT", "mors_bridge")):
+            return True
+    return False
+
+
 def build_kernel_dependency_graph(sources):
     """Build top-level module dependency graph across all kernel production files."""
     graph = {}
@@ -679,16 +726,9 @@ def build_kernel_dependency_graph(sources):
         rel = Path(name).relative_to("crates/kernel/src")
         module = rel.stem if len(rel.parts) == 1 else rel.parts[0]
         deps = graph.setdefault(module, set())
-        tokens = _strip_cfg_test_tokens(_lex_rust(source))
-        for i in range(len(tokens) - 4):
-            if (tokens[i][:2] == ("IDENT", "crate")
-                    and tokens[i + 1][:2] == ("PUNCT", ":")
-                    and tokens[i + 2][:2] == ("PUNCT", ":")
-                    and tokens[i + 3][0] == "IDENT"
-                    and tokens[i + 4][:2] == ("PUNCT", ":")):
-                dep = tokens[i + 3][1]
-                if dep != module:
-                    deps.add(dep)
+        for path in _dependency_paths(source):
+            if len(path) >= 2 and path[0] == "crate" and path[1] not in (module, "self"):
+                deps.add(path[1])
     return graph
 
 
@@ -719,41 +759,104 @@ FORBIDDEN_SUBMODULE_EDGES = (
     ("engine", "password_policy", "bootstrap"),
 )
 
-# Submodule directories that must remain strictly acyclic across sibling files.
-ACYCLIC_SUBMODULE_DIRS = ("sql", "execute/physical", "rocks", "storage", "storage/column_engine", "write")
+# Require acyclic dependencies between sibling modules, including nested files.
+ACYCLIC_SUBMODULE_DIRS = (
+    "engine", "execute", "execute/compile", "execute/physical", "rocks",
+    "snapshots", "sql", "storage", "storage/column_engine", "write",
+)
+
+
+def _path_modules(source):
+    """External modules with literal #[path] attributes and optional visibility."""
+    if not re.search(r"\bpath\s*=", source):
+        return
+    tokens = _strip_cfg_test_tokens(_lex_rust(source))
+    for index, token in enumerate(tokens):
+        if token[:2] != ("PUNCT", "#"):
+            continue
+        attr = _parse_cfg_attribute(tokens, index)
+        if not attr or attr[2] != index + 6:
+            continue
+        if (tokens[index + 2][1] != "path" or tokens[index + 3][1] != "="
+                or tokens[index + 4][0] != "STR"):
+            continue
+        pos = attr[2]
+        while (extra := _parse_cfg_attribute(tokens, pos)) is not None:
+            pos = extra[2]
+        if pos < len(tokens) and tokens[pos][1] == "pub":
+            pos += 1
+            if pos < len(tokens) and tokens[pos][1] == "(":
+                pos = _match_delimited(tokens, pos, "(", ")")
+        if pos + 2 < len(tokens) and tokens[pos][1] == "mod" and tokens[pos + 2][1] == ";":
+            yield tokens[index + 4][1], tokens[pos + 1][1]
+
+
+class ModulePathCycle(ValueError):
+    """An external module loads one of its own ancestors."""
+
+
+def _module_paths(sources, directory):
+    # A physical subdirectory may contain a group of #[path] modules whose
+    # parent is outside it. Resolve their Rust names before counting super hops.
+    root = Path("crates/kernel/src")
+    top = Path(directory).parts[0]
+    parents = {}
+    files = {}
+    for name, source in sources.items():
+        if not is_kernel_production_rs(name):
+            continue
+        path = Path(name).relative_to(root)
+        if path.with_suffix("").parts[0] != top:
+            continue
+        if path.is_relative_to(directory):
+            files[path] = source
+        for child, module in _path_modules(source):
+            target = Path(os.path.normpath(path.parent / child))
+            parents.setdefault(target, []).append((path, module))
+
+    def resolve(path, ancestors=()):
+        if path in ancestors:
+            cycle = (*ancestors[ancestors.index(path):], path)
+            raise ModulePathCycle("#[path] cycle: " + " -> ".join(map(str, cycle)))
+        if path not in parents:
+            parts = path.with_suffix("").parts
+            yield parts[:-1] if parts[-1] == "mod" else parts
+            return
+        # The same source can be compiled under several module names.
+        for parent, module in parents[path]:
+            for prefix in resolve(parent, (*ancestors, path)):
+                yield (*prefix, module)
+
+    return [(parts, source) for path, source in files.items() for parts in resolve(path)]
 
 
 def build_submodule_dependency_graph(sources, directory: str):
     """Build sibling-module dependency graph inside crates/kernel/src/<directory>."""
-    prefix = f"crates/kernel/src/{directory}/"
+    files = _module_paths(sources, directory)
+    root = Path(directory).parts
+    for parts, _ in files:
+        while parts[:len(root)] != root:
+            root = root[:-1]
+    absolute_root = ("crate", *root)
     submods = {}
-    for name, source in sources.items():
-        if not is_kernel_production_rs(name) or not name.startswith(prefix):
-            continue
-        rel = Path(name).relative_to(prefix)
-        if len(rel.parts) == 1:
-            if rel.stem == "mod":
-                continue
-            mod = rel.stem
-        else:
-            mod = rel.parts[0]
-        submods.setdefault(mod, []).append(source)
+    for parts, source in files:
+        parts = parts[len(root):]
+        if parts:
+            submods.setdefault(parts[0], []).append((len(parts), source))
     graph = {mod: set() for mod in submods}
-    for mod, mod_sources in submods.items():
-        for source in mod_sources:
-            tokens = _strip_cfg_test_tokens(_lex_rust(source))
-            for i in range(len(tokens) - 2):
-                if tokens[i][0] == "IDENT" and tokens[i][1] in submods and tokens[i][1] != mod:
-                    if tokens[i + 1][:2] == ("PUNCT", ":") and tokens[i + 2][:2] == ("PUNCT", ":"):
-                        if (
-                            i >= 3
-                            and tokens[i - 3][:2] == ("IDENT", "crate")
-                            and tokens[i - 2][:2] == ("PUNCT", ":")
-                            and tokens[i - 1][:2] == ("PUNCT", ":")
-                        ):
-                            continue
-                        if i == 0 or tokens[i - 1][:2] != ("PUNCT", "."):
-                            graph[mod].add(tokens[i][1])
+    for mod, files in submods.items():
+        for depth, source in files:
+            for path in _dependency_paths(source):
+                if path[0] == "crate":
+                    if path[:len(absolute_root)] != absolute_root:
+                        continue
+                    path = path[len(absolute_root):]
+                elif path[0] == "super":
+                    if path[:depth] != ("super",) * depth:
+                        continue
+                    path = path[depth:]
+                if path and path[0] in submods and path[0] != mod:
+                    graph[mod].add(path[0])
     return graph
 
 
@@ -762,7 +865,12 @@ def check_submodule_boundaries(sources):
     failures = []
     graphs = {}
     for directory in ACYCLIC_SUBMODULE_DIRS:
-        graph = build_submodule_dependency_graph(sources, directory)
+        try:
+            graph = build_submodule_dependency_graph(sources, directory)
+        except ModulePathCycle as error:
+            failures.append(f"submodule ({directory}) {error}")
+            graphs[directory] = {}
+            continue
         graphs[directory] = graph
         for cycle in dependency_cycles(graph):
             failures.append(f"submodule ({directory}) {cycle}")
@@ -775,28 +883,6 @@ def check_submodule_boundaries(sources):
             failures.append(
                 f"forbidden submodule dependency in {directory}: {src} -> {dst}"
             )
-    return failures
-
-
-def check_kernel_dependency_cycles(graph, allowed_edges=None):
-    """Enforce acyclic kernel module graph modulo the shrinking legacy edge baseline."""
-    allowed = LEGACY_KERNEL_CYCLE_EDGES if allowed_edges is None else frozenset(allowed_edges)
-    failures = []
-    filtered = {}
-    present_edges = set()
-    for module, deps in graph.items():
-        kept = set()
-        for dep in deps:
-            edge = (module, dep)
-            present_edges.add(edge)
-            if edge not in allowed:
-                kept.add(dep)
-        filtered[module] = kept
-    failures.extend(dependency_cycles(filtered))
-    for src, dst in sorted(allowed - present_edges):
-        failures.append(
-            f"shrinking kernel cycle edge ({src!r}, {dst!r}) no longer exists; remove it"
-        )
     return failures
 
 
@@ -820,7 +906,6 @@ def main():
     args = parser.parse_args()
     sources = read_tracked_sources()
     failures = []
-    graph = {}
     for name, source in sources.items():
         if name.endswith(".go") and re.search(r'^import "C"', source, re.M):
             if Path(name).parent.as_posix() != "internal/kernel":
@@ -828,14 +913,13 @@ def main():
         if name.endswith(".rs") and "#[unsafe(no_mangle)]" in source:
             if not name.startswith("crates/bridge/src/"):
                 failures.append(f"{name}: C exports belong to crates/bridge")
-        if is_kernel_production_rs(name):
-            if re.search(r'extern "C"|mors_bridge::', source):
-                failures.append(f"{name}: kernel must not depend on the ABI")
+        if is_kernel_production_rs(name) and _uses_kernel_abi(source):
+            failures.append(f"{name}: kernel must not depend on the ABI")
         failures.extend(check_benchmark_special_cases(name, source))
 
     # Full top-level module graph across all kernel production sources (including subdirs).
     graph = build_kernel_dependency_graph(sources)
-    failures.extend(check_kernel_dependency_cycles(graph))
+    failures.extend(dependency_cycles(graph))
     failures.extend(check_submodule_boundaries(sources))
     failures.extend(check_production_module_allows(sources))
     for failure in failures:
@@ -850,7 +934,7 @@ def main():
         count = len(source.splitlines())
         lines.append(f"| [{name}](../{name}) | {count} |")
     lines.extend(["", f"合计 {len(sources)} 个代码文件，{sum(len(s.splitlines()) for s in sources.values())} 行。", "",
-                  "边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。", ""])
+                  "边界检查通过。cgo 仅在 internal/kernel，C 导出仅在 bridge。Rust 内核顶层模块及纳入检查的子目录未发现显式依赖环。未发现列出的 benchmark 标识及表名分支。生产 Rust 无模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。", ""])
     report = "\n".join(lines)
     if args.write:
         (ROOT / args.write).write_text(report)

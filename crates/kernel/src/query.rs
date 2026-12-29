@@ -166,7 +166,7 @@ pub(crate) fn explain_scalar(
 fn count_description(query: &Query, schema: &Schema) -> Result<String> {
     // The statement classifier has checked that this is one direct COUNT
     // over a single stored table, with no grouping or result modifiers.
-    let bound = crate::relation_bind::query(query, false)?;
+    let bound = crate::relation_bind::query(query)?;
     let SetExpr::Select(select) = bound.body.as_ref() else {
         unreachable!()
     };

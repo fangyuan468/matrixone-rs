@@ -1,8 +1,8 @@
 //! Helpers for reading a versioned column block.
 //!
 //! The SQL owner must supply committed overlays from the *same* leased read
-//! view and the transaction owner's final private state. SQL routing is not
-//! yet connected to this internal entry point.
+//! view and the transaction owner's final private state.
+use crate::lock_order::{LockLevel, OrderedMutex};
 use crate::types::{Result, check_cancel, storage};
 use std::sync::atomic::AtomicBool;
 
@@ -166,7 +166,7 @@ struct CachedColumn {
 
 struct ColdBlock {
     meta: super::column_catalog::BlockMeta,
-    state: std::sync::Mutex<ColdState>,
+    state: OrderedMutex<ColdState>,
     _meta_ticket: crate::batch::lease::Reservation,
 }
 
@@ -202,7 +202,7 @@ pub(crate) struct Morsel<'a> {
     source_id: u64,
     domain: MorselDomain,
     kind: MorselKind<'a>,
-    hot_bytes: std::sync::Mutex<ReadBytes>,
+    hot_bytes: OrderedMutex<ReadBytes>,
 }
 
 impl Morsel<'_> {
@@ -296,7 +296,7 @@ pub(crate) struct ScanSource<'a> {
     batch_rows: usize,
     prune_predicates: Vec<PrunePredicate>,
     budget: crate::batch::lease::Budget,
-    metrics: std::sync::Mutex<ScanMetricsState>,
+    metrics: OrderedMutex<ScanMetricsState>,
 }
 
 struct ChargedInput {
@@ -304,7 +304,7 @@ struct ChargedInput {
     _ticket: crate::batch::lease::Reservation,
 }
 
-pub(crate) use crate::rocks::{ScanIo, scan_io};
+pub(crate) use crate::rocks::ScanIo;
 
 fn scan_read_error(error: std::io::Error) -> crate::types::Error {
     if error
@@ -435,13 +435,16 @@ impl<'a> ScanSource<'a> {
             batch_rows: spec.batch_rows,
             prune_predicates,
             budget: budget.clone(),
-            metrics: std::sync::Mutex::new(ScanMetricsState {
-                metrics: ScanMetrics::default(),
-                seen_columns: Vec::new(),
-                seen_ticket: budget.reserve(0)?,
-                #[cfg(test)]
-                scanned_blocks: Vec::new(),
-            }),
+            metrics: OrderedMutex::new(
+                LockLevel::ScanMetrics,
+                ScanMetricsState {
+                    metrics: ScanMetrics::default(),
+                    seen_columns: Vec::new(),
+                    seen_ticket: budget.reserve(0)?,
+                    #[cfg(test)]
+                    scanned_blocks: Vec::new(),
+                },
+            ),
         })
     }
 
@@ -528,13 +531,16 @@ impl<'a> ScanSource<'a> {
             batch_rows: self.batch_rows,
             prune_predicates: self.prune_predicates.clone(),
             budget: budget.clone(),
-            metrics: std::sync::Mutex::new(ScanMetricsState {
-                metrics: ScanMetrics::default(),
-                seen_columns: Vec::new(),
-                seen_ticket: budget.reserve(0)?,
-                #[cfg(test)]
-                scanned_blocks: Vec::new(),
-            }),
+            metrics: OrderedMutex::new(
+                LockLevel::ScanMetrics,
+                ScanMetricsState {
+                    metrics: ScanMetrics::default(),
+                    seen_columns: Vec::new(),
+                    seen_ticket: budget.reserve(0)?,
+                    #[cfg(test)]
+                    scanned_blocks: Vec::new(),
+                },
+            ),
         })
     }
 
@@ -659,12 +665,15 @@ impl<'a> ScanSource<'a> {
         let _cache_ticket = budget.reserve(cache_bytes)?;
         let block = ColdBlock {
             meta: block,
-            state: std::sync::Mutex::new(ColdState {
-                visibility_bytes,
-                columns: std::iter::repeat_with(|| None)
-                    .take(self.schema.fields.len())
-                    .collect(),
-            }),
+            state: OrderedMutex::new(
+                LockLevel::ScanBlock,
+                ColdState {
+                    visibility_bytes,
+                    columns: std::iter::repeat_with(|| None)
+                        .take(self.schema.fields.len())
+                        .collect(),
+                },
+            ),
             _meta_ticket: _block_ticket,
         };
         for visible_offsets in visible.chunks(self.batch_rows) {
@@ -703,7 +712,7 @@ impl<'a> ScanSource<'a> {
         let _hot = crate::c08_multilane_audit_tests::phases::scan_phase("hot");
         layout::visit_hot_rows_with_io(view, tenant, table, budget, cancel, io, |row, bytes| {
             let decoded = row.iter().try_fold(0usize, |sum, cell| {
-                sum.checked_add(cell_decoded_bytes(cell)?)
+                sum.checked_add(cell_decoded_bytes(cell))
                     .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
             })?;
             {
@@ -744,7 +753,7 @@ impl<'a> ScanSource<'a> {
             source_id: self.id,
             domain: MorselDomain::new(len)?,
             kind,
-            hot_bytes: std::sync::Mutex::new(hot_bytes),
+            hot_bytes: OrderedMutex::new(LockLevel::ScanBlock, hot_bytes),
         };
         {
             let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -872,7 +881,7 @@ impl<'a> ScanSource<'a> {
                     .ok_or_else(|| Error::resource("decode metric overflow"))
             })?,
             ColdValues::Cells(cells) => cells.iter().try_fold(0usize, |sum, cell| {
-                sum.checked_add(cell_decoded_bytes(cell)?)
+                sum.checked_add(cell_decoded_bytes(cell))
                     .ok_or_else(|| Error::resource("decode metric overflow"))
             })?,
             ColdValues::Fixed(_) => unreachable!(),
@@ -1100,7 +1109,8 @@ impl<'a> ScanSource<'a> {
                                 let cell = col
                                     .get(offset as usize)
                                     .ok_or_else(|| corrupt("column offset out of bounds"))?;
-                                col_bytes = col_bytes.saturating_add(cell_payload(cell)?);
+                                col_bytes =
+                                    col_bytes.saturating_add(crate::types::row_cell_payload(cell));
                             }
                             if col_bytes > 0 {
                                 reserve_payload(col_bytes)?;
@@ -1135,7 +1145,7 @@ impl<'a> ScanSource<'a> {
                                 batch.push_projected_value(col_idx, &crate::types::Cell::Null)?;
                                 continue;
                             }
-                            let size = cell_payload(&row[col_idx])?;
+                            let size = crate::types::row_cell_payload(&row[col_idx]);
                             reserve_payload(size)?;
                             batch.push_projected_value(col_idx, &row[col_idx])?;
                         }
@@ -1158,15 +1168,7 @@ impl<'a> ScanSource<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BaseVersion {
-    pub(crate) row_id: u64,
-    pub(crate) begin_seq: u64,
-}
-
-/// A committed replacement or tombstone. Records are ordered by offset and
-/// then descending commit sequence, as in the persistent coverage index.
-pub(crate) use super::column_layout::{Coverage, DeltaRow, ScanInputs};
+pub(crate) use super::column_layout::{BaseVersion, Coverage, DeltaRow, RowIdentity, ScanInputs};
 
 /// A transaction's final effective replacement or deletion for a block row.
 /// Rolled-back and superseded private writes must already have been removed by
@@ -1380,8 +1382,7 @@ impl PrunePredicate {
     }
 
     /// `encoded_stats` must be for this exact block, column, schema and kind,
-    /// atomically published with the column. Existing BlockMeta.statistics has
-    /// no column identity and must not be passed here without such a contract.
+    /// atomically published with the column.
     /// Missing, invalid, wrong-row-count or unsupported statistics retain the block.
     /// Column identity and kind cannot be inferred from the encoded bytes.
     pub(crate) fn may_match(&self, rows: u32, encoded_stats: Option<&[u8]>) -> bool {
@@ -1423,13 +1424,6 @@ impl PrunePredicate {
     }
 }
 
-/// A committed base version, or a transaction-local insertion with no base.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RowIdentity {
-    pub(crate) row_id: u64,
-    pub(crate) begin_seq: Option<u64>,
-}
-
 /// Final transaction-local state, sorted strictly by row_id. `None` row is a
 /// tombstone; `begin_seq` is the committed base used by the transaction owner.
 pub(crate) struct PrivateRow {
@@ -1440,49 +1434,11 @@ pub(crate) struct PrivateRow {
 
 // Reserve conservative space for vector growth and cloned variable-size cells.
 // The caller separately accounts for its borrowed input and allocator overhead.
-fn cell_payload(cell: &crate::types::Cell) -> Result<usize> {
-    use crate::types::Cell;
-    Ok(match cell {
-        Cell::Decimal(v)
-        | Cell::Date(v)
-        | Cell::DateTime(v)
-        | Cell::Timestamp(v)
-        | Cell::Json(v)
-        | Cell::Text(v) => v.len(),
-        Cell::Binary(v) => v.len(),
-        Cell::Vector(v) => v
-            .len()
-            .checked_mul(std::mem::size_of::<f32>())
-            .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
-        Cell::Vector64(v) => v
-            .len()
-            .checked_mul(std::mem::size_of::<f64>())
-            .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
-        _ => 0,
-    })
-}
-
-fn cell_decoded_bytes(cell: &crate::types::Cell) -> Result<usize> {
+fn cell_decoded_bytes(cell: &crate::types::Cell) -> usize {
     use crate::types::Cell;
     match cell {
-        Cell::Int(_) | Cell::UInt(_) | Cell::Float(_) | Cell::Time(_) => Ok(8),
-        _ => cell_payload(cell),
-    }
-}
-
-fn cell_retained_payload(cell: &crate::types::Cell) -> Option<usize> {
-    use crate::types::Cell;
-    match cell {
-        Cell::Decimal(v)
-        | Cell::Date(v)
-        | Cell::DateTime(v)
-        | Cell::Timestamp(v)
-        | Cell::Json(v)
-        | Cell::Text(v) => Some(v.capacity()),
-        Cell::Binary(v) => Some(v.capacity()),
-        Cell::Vector(v) => v.capacity().checked_mul(std::mem::size_of::<f32>()),
-        Cell::Vector64(v) => v.capacity().checked_mul(std::mem::size_of::<f64>()),
-        _ => Some(0),
+        Cell::Int(_) | Cell::UInt(_) | Cell::Float(_) | Cell::Time(_) => 8,
+        _ => crate::types::row_cell_payload(cell),
     }
 }
 
@@ -1561,7 +1517,11 @@ fn charge_batch<'a>(
     budget: usize,
     values: impl Iterator<Item = &'a crate::types::Cell>,
 ) -> Result<()> {
-    charge_batch_sizes(used, budget, values.map(cell_payload))
+    charge_batch_sizes(
+        used,
+        budget,
+        values.map(|cell| Ok(crate::types::row_cell_payload(cell))),
+    )
 }
 
 enum ScanColumn {
@@ -1623,7 +1583,7 @@ impl ScanColumn {
 
     fn payload(&self, offset: usize) -> Result<usize> {
         match self {
-            Self::Cells(values) => cell_payload(&values[offset]),
+            Self::Cells(values) => Ok(crate::types::row_cell_payload(&values[offset])),
             Self::Text(values) => Ok(values.get(offset)?.map_or(0, str::len)),
             Self::Fixed(values) => match values.value(offset)? {
                 crate::batch::BatchValue::Decimal(value) => {
@@ -1644,13 +1604,9 @@ impl ScanColumn {
                         })
                 }
                 crate::batch::BatchValue::DateDays(_) => Ok(10),
-                crate::batch::BatchValue::DecimalText(text)
-                | crate::batch::BatchValue::Date(text)
-                | crate::batch::BatchValue::DateTime(text)
-                | crate::batch::BatchValue::Timestamp(text)
-                | crate::batch::BatchValue::Text(text) => Ok(text.len()),
-                crate::batch::BatchValue::Cell(cell) => cell_payload(cell),
-                _ => Ok(0),
+                crate::batch::BatchValue::DateTimeMicros(_)
+                | crate::batch::BatchValue::TimestampMicros(_) => Ok(26),
+                value => Ok(value.payload_bytes()),
             },
         }
     }
@@ -1922,11 +1878,7 @@ fn scan_named_rows_bounded(
                     })?;
                 for cell in cells {
                     *used = used
-                        .checked_add(cell_retained_payload(cell).ok_or_else(|| {
-                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
-                                "historical scan budget overflow",
-                            ))
-                        })?)
+                        .checked_add(crate::types::cell_heap_capacity(cell))
                         .ok_or_else(|| {
                             std::io::Error::other(crate::types::GenerationBudgetExceeded(
                                 "historical scan budget overflow",
@@ -2157,7 +2109,7 @@ fn scan_rows_impl(
             let remaining = budget
                 .checked_sub(used)
                 .ok_or_else(|| crate::types::Error::resource("column scan budget exceeded"))?;
-            let column_result = catalog::read_column_accounted_observed(
+            let column_result = catalog::read_column_accounted(
                 view.snapshot(),
                 tenant,
                 table,
@@ -2697,8 +2649,8 @@ fn parallel_count_cold_attempt(
     budget: &crate::batch::lease::Budget,
     retry: &mut bool,
 ) -> Result<Option<Vec<i64>>> {
+    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
-    use std::sync::{Mutex, atomic::AtomicUsize};
     let catalog =
         super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
     if catalog.block_count < 8 {
@@ -2772,13 +2724,14 @@ fn parallel_count_cold_attempt(
         }
         let next = AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
-        let results = Mutex::new(
+        let results = OrderedMutex::new(
+            LockLevel::ScanResults,
             std::iter::repeat_with(|| None)
                 .take(blocks.len())
                 .collect::<Vec<_>>(),
         );
         #[cfg(test)]
-        let worker_stats = Mutex::new(Vec::new());
+        let worker_stats = OrderedMutex::new(LockLevel::ScanResults, Vec::new());
         std::thread::scope(|scope| {
             let spawned_workers = workers.min(blocks.len());
             #[cfg(test)]
@@ -3018,10 +2971,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
     reducer: &R,
     retry: &mut bool,
 ) -> Result<Option<R::State>> {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let catalog =
         super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
     if catalog.block_count < 8 {
@@ -3078,13 +3028,14 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
         }
         let next = AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
-        let results = Mutex::new(
+        let results = OrderedMutex::new(
+            LockLevel::ScanResults,
             std::iter::repeat_with(|| None)
                 .take(blocks.len())
                 .collect::<Vec<_>>(),
         );
         #[cfg(test)]
-        let worker_stats = Mutex::new(Vec::new());
+        let worker_stats = OrderedMutex::new(LockLevel::ScanResults, Vec::new());
         std::thread::scope(|scope| {
             for _ in 0..workers.min(blocks.len()) {
                 let (blocks, next, stop, results, projection, predicate_columns, catalog) = (
@@ -3289,7 +3240,7 @@ fn parallel_aggregate_cold_attempt<
     retry: &mut bool,
 ) -> Result<Option<R::State>> {
     #[cfg(test)]
-    use std::sync::{Mutex, atomic::AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::{atomic::Ordering, mpsc};
     let catalog_result =
         { super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table) };
@@ -3352,7 +3303,7 @@ fn parallel_aggregate_cold_attempt<
     // attempt; dropping the senders on any return wakes them before scope joins.
     let stop = AtomicBool::new(false);
     #[cfg(test)]
-    let worker_stats = Mutex::new(Vec::new());
+    let worker_stats = OrderedMutex::new(LockLevel::ScanResults, Vec::new());
     #[cfg(test)]
     let spawned = AtomicUsize::new(0);
     #[cfg(test)]

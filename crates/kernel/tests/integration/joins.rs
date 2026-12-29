@@ -1329,7 +1329,7 @@ fn join_enforces_work_budget_even_when_no_pairs_match() {
 }
 
 #[test]
-fn multi_source_stored_view_is_rejected_on_reopen() {
+fn second_sql_definition_cannot_replace_a_view_source_on_reopen() {
     use mors_kernel::engine::Engine;
 
     let mut fixture = Fixture::new();

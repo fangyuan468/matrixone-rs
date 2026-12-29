@@ -131,7 +131,7 @@ fn check_distinct_atom(
     if set.contains(&atom) {
         return Ok(false);
     }
-    *bytes = bytes.saturating_add(128 + crate::aggregate::core::payload(val));
+    *bytes = bytes.saturating_add(128 + crate::aggregate::core::key_payload(val));
     if *bytes > crate::types::MAX_RESULT {
         return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
     }
@@ -151,7 +151,7 @@ fn check_distinct_charged(
     if set.contains(&atom) {
         return Ok(false);
     }
-    crate::aggregate::core::charge(bytes, 128 + crate::aggregate::core::payload(val))?;
+    crate::aggregate::core::charge(bytes, 128 + crate::aggregate::core::key_payload(val))?;
     set.insert(atom);
     Ok(true)
 }
@@ -441,7 +441,7 @@ impl AggState {
                 if *val != Cell::Null && *value == Cell::Null {
                     crate::aggregate::core::charge(
                         bytes,
-                        128 + crate::aggregate::core::payload(val),
+                        128 + crate::aggregate::core::key_payload(val),
                     )?;
                     *value = val.clone();
                 }
@@ -470,7 +470,7 @@ impl AggState {
                         bytes,
                         128 + vals
                             .iter()
-                            .map(|v| 64 + crate::aggregate::core::payload(v))
+                            .map(|v| 64 + crate::aggregate::core::key_payload(v))
                             .sum::<usize>(),
                     )?;
                     set.insert(keys);
@@ -603,15 +603,23 @@ impl<'a> DistinctCounts<'a> {
         if *value == Cell::Null {
             return Ok(());
         }
+        // A non-resident vector still needs its full canonical form for
+        // probing the hash set and the on-disk collision chain.
+        let payload = crate::aggregate::core::key_payload(value);
+        let probe = (self.depth == 0 && matches!(value, Cell::Vector(_) | Cell::Vector64(_)))
+            .then(|| self.budget.reserve(payload))
+            .transpose()?;
         let key = (slot, canonical_atom(value)?);
         if self.keys.contains(&key) {
             return Ok(());
         }
         // Freeze admission after the first spill. A later increase in available
         // memory must never put a previously spilled key in the resident set.
-        let charge = 128 + crate::aggregate::core::payload(value);
+        let charge = 128 + payload;
         let next = self.bytes.saturating_add(charge);
-        if self.parts.is_none() && next <= self.limit && self.budget.available() >= charge {
+        let extra = if probe.is_some() { 128 } else { charge };
+        if self.parts.is_none() && next <= self.limit && self.budget.available() >= extra {
+            drop(probe);
             self.ticket.resize(next)?;
             self.bytes = next;
             self.keys.insert(key);
@@ -625,9 +633,10 @@ impl<'a> DistinctCounts<'a> {
                 "COUNT DISTINCT partition exceeds memory budget",
             ));
         }
+        // Charge the bucket directory here. The file owns its writer reservation.
         if charge > self.max_record {
             self.ticket
-                .resize(self.bytes + PARTITIONS * spill::PARTITION_BUFFER_BYTES + charge)?;
+                .resize(self.bytes + PARTITIONS * COUNT_BUFFER + charge)?;
             self.record.reserve_exact(charge - self.record.len());
             self.max_record = charge;
         }
@@ -636,7 +645,11 @@ impl<'a> DistinctCounts<'a> {
 
     fn spill_key(&mut self, key: (usize, KeyAtom), value: &Cell) -> Result<()> {
         if self.parts.is_none() {
-            self.parts = Some(HashPartitions::new("mors-exec-count", PARTITIONS)?);
+            self.parts = Some(HashPartitions::new(
+                "mors-exec-count",
+                PARTITIONS,
+                self.budget,
+            )?);
             self.buckets
                 .resize(PARTITIONS * BUCKETS_PER_PART, SpillBucket::default());
         }
@@ -716,23 +729,20 @@ impl<'a> DistinctCounts<'a> {
             check_cancel(exec.cancel)?;
             if let Some(mut reader) = parts.open_partition(p)? {
                 let mut child = Self::new(self.budget, self.cancel, self.depth + 1)?;
-                // Reader, encoded record, decoded value and canonical key.
-                let buffer = self
-                    .budget
-                    .reserve(spill::PARTITION_BUFFER_BYTES + self.max_record * 3)?;
-                let mut record = Vec::with_capacity(self.max_record);
-                let mut remaining = parts.partition_rows(p);
-                while read_group_record(&mut reader, &mut record, &mut remaining, exec.cancel)? {
-                    let mut cur = spill::Cursor::new(&record);
+                // The reader owns the record. Charge the decoded value and canonical key.
+                let buffer = self.budget.reserve(self.max_record * 2)?;
+                while let Some(record) = read_group_record(&mut reader, exec.cancel)? {
+                    let mut cur = spill::Cursor::new(record);
                     let _previous = cur.u32()?;
                     let slot = cur.u32()? as usize;
                     let Some(AggState::Count(count)) = states.get_mut(slot) else {
                         return Err(bad("invalid COUNT DISTINCT spill slot"));
                     };
-                    child.add(slot, &cur.decode_cell()?, count)?;
+                    let value = cur.decode_cell()?;
+                    cur.finish()?;
+                    child.add(slot, &value, count)?;
                 }
                 drop(reader);
-                drop(record);
                 drop(buffer);
                 parts.remove_partition(p);
                 child.finish(states, exec)?;
@@ -742,29 +752,19 @@ impl<'a> DistinctCounts<'a> {
     }
 }
 
-fn read_group_record(
-    reader: &mut std::io::BufReader<std::fs::File>,
-    record: &mut Vec<u8>,
-    remaining: &mut usize,
+fn read_group_record<'a>(
+    reader: &'a mut spill::PartitionReader,
     cancel: &AtomicBool,
-) -> Result<bool> {
-    let present = read_record(reader, record)?;
-    if present != (*remaining > 0) {
-        return Err(Error::new(
-            1105,
-            "HY000",
-            "aggregate spill partition row count mismatch",
-        ));
-    }
-    if present {
-        *remaining -= 1;
+) -> Result<Option<&'a [u8]>> {
+    let record = read_record(reader)?;
+    if record.is_some() {
         #[cfg(test)]
         if CANCEL_AGG_SPILL_REPLAY.replace(false) {
             cancel.store(true, AtomicOrdering::Release);
         }
         check_cancel(cancel)?;
     }
-    Ok(present)
+    Ok(record)
 }
 
 struct GroupEntry {
@@ -920,6 +920,9 @@ impl<'a> AggTable<'a> {
                 && (self.approx_bytes >= agg_spill_threshold(self.budget)
                     || self.budget.available().saturating_sub(reserve_need) < AGG_HEADROOM_BYTES))
         {
+            // Never admit a spilled group into this table later, even if
+            // releasing an upstream batch restores the available budget.
+            self.spill_new_groups = true;
             return Ok(Err(inputs));
         }
 
@@ -983,10 +986,8 @@ impl<'a> AggTable<'a> {
         cells
             .iter()
             .zip(atoms)
-            .map(|(c, atom)| match c {
-                Cell::Text(s) | Cell::Decimal(s) | Cell::Date(s) => s.len() + 32,
-                Cell::Json(s) => s.len() + size_of::<Cell>() + atom.size_bytes(),
-                _ => 32,
+            .map(|(c, atom)| {
+                size_of::<Cell>() + crate::types::row_cell_payload(c) + atom.size_bytes()
             })
             .sum::<usize>()
             + self.aggregates.len() * 96
@@ -1084,7 +1085,7 @@ impl HashAggregateOp {
         key_memory: &mut Vec<Reservation>,
     ) -> Result<KeyRef<'a>> {
         if self.json_distinct
-            && let BatchValue::Cell(Cell::Json(text)) = value
+            && let BatchValue::Json(text) = value
         {
             let (key, ticket) = crate::json::distinct_key(text, exec.cancel, exec.budget)?;
             key_memory.push(ticket);
@@ -1217,7 +1218,7 @@ impl HashAggregateOp {
         let patterns = crate::like::Patterns::default();
         let agg_exec = exec.without_limit_stop();
         let total_agg_inputs: usize = self.aggregates.iter().map(AggregateSpec::input_count).sum();
-        let mut fallback_group: Vec<Option<(KeyAtom, Cell)>> =
+        let mut fallback_group: Vec<Option<Cell>> =
             (0..self.group_by.len()).map(|_| None).collect();
         let mut cells = Vec::with_capacity(self.group_by.len());
         let mut atoms = Vec::with_capacity(self.group_by.len());
@@ -1291,46 +1292,37 @@ impl HashAggregateOp {
                             exec.cancel,
                             &patterns,
                         )?;
-                        let atom = canonical_atom(&cell)?;
-                        fallback_group[i] = Some((atom, cell));
+                        fallback_group[i] = Some(cell);
                     }
                 }
+                let mut get_key = |i: usize| {
+                    let value = match &self.group_by[i] {
+                        BoundExpr::Slot { slot, .. } => chunk
+                            .columns()
+                            .get(slot.0 as usize)
+                            .ok_or_else(|| bad("invalid group slot"))?
+                            .value(physical)?,
+                        _ => BatchValue::from_cell(
+                            fallback_group[i]
+                                .as_ref()
+                                .ok_or_else(|| bad("missing group expression"))?,
+                        ),
+                    };
+                    self.group_key(value, exec, &mut key_memory)
+                };
                 let mut stack_refs: [KeyRef<'_>; 8] = std::array::from_fn(|_| KeyRef::Null);
-                let mut heap_refs = Vec::new();
-                let key_refs: &[KeyRef<'_>] = if self.group_by.len() <= stack_refs.len() {
-                    for (i, expr) in self.group_by.iter().enumerate() {
-                        stack_refs[i] = match expr {
-                            BoundExpr::Slot { slot, .. } => self.group_key(
-                                chunk
-                                    .columns()
-                                    .get(slot.0 as usize)
-                                    .ok_or_else(|| bad("invalid group slot"))?
-                                    .value(physical)?,
-                                exec,
-                                &mut key_memory,
-                            )?,
-                            _ => KeyRef::from_atom(&fallback_group[i].as_ref().unwrap().0),
-                        };
+                let heap_refs;
+                let key_refs = if self.group_by.len() <= stack_refs.len() {
+                    let keys = &mut stack_refs[..self.group_by.len()];
+                    for (i, key) in keys.iter_mut().enumerate() {
+                        *key = get_key(i)?;
                     }
-                    &stack_refs[..self.group_by.len()]
+                    &keys[..]
                 } else {
-                    heap_refs.reserve_exact(self.group_by.len());
-                    for (i, expr) in self.group_by.iter().enumerate() {
-                        let kr = match expr {
-                            BoundExpr::Slot { slot, .. } => self.group_key(
-                                chunk
-                                    .columns()
-                                    .get(slot.0 as usize)
-                                    .ok_or_else(|| bad("invalid group slot"))?
-                                    .value(physical)?,
-                                exec,
-                                &mut key_memory,
-                            )?,
-                            _ => KeyRef::from_atom(&fallback_group[i].as_ref().unwrap().0),
-                        };
-                        heap_refs.push(kr);
-                    }
-                    &heap_refs
+                    heap_refs = (0..self.group_by.len())
+                        .map(get_key)
+                        .collect::<Result<Vec<_>>>()?;
+                    &heap_refs[..]
                 };
                 let hash = key_hash_refs(&hash_state, key_refs);
                 if let Some(idx) = table.find_refs(hash, key_refs) {
@@ -1357,10 +1349,18 @@ impl HashAggregateOp {
                     )?;
                 }
                 for kr in key_refs {
+                    if let KeyRef::Vector(v) = kr {
+                        let elem = if matches!(v, crate::vector::VectorView::Single(_)) {
+                            4
+                        } else {
+                            8
+                        };
+                        key_memory.push(exec.budget.reserve(v.len() * (size_of::<u64>() + elem))?);
+                    }
                     atoms.push(kr.to_atom());
                 }
                 for (i, expr) in self.group_by.iter().enumerate() {
-                    if let Some((_, cell)) = fallback_group[i].take() {
+                    if let Some(cell) = fallback_group[i].take() {
                         cells.push(cell);
                     } else {
                         let BoundExpr::Slot { slot, .. } = expr else {
@@ -1385,13 +1385,11 @@ impl HashAggregateOp {
                     exec.cancel,
                 )? {
                     if allow_spill {
-                        partitions = Some(
-                            HashPartitions::new("mors-exec-agg", PARTITIONS)?
-                                .with_budget(exec.budget),
-                        );
-                        // A later batch may free memory. Keep new keys in the
-                        // partitions so a previously spilled key stays there.
-                        table.spill_new_groups = self.json_distinct;
+                        partitions = Some(HashPartitions::new(
+                            "mors-exec-agg",
+                            PARTITIONS,
+                            exec.budget,
+                        )?);
                     }
                     let parts = partitions.as_mut().unwrap();
                     spill_cells.clear();
@@ -1441,14 +1439,7 @@ impl HashAggregateOp {
             for p in 0..parts.partition_count() {
                 check_cancel(exec.cancel)?;
                 if let Some(reader) = parts.open_partition(p)? {
-                    self.execute_partition(
-                        reader,
-                        parts.partition_rows(p),
-                        0,
-                        exec,
-                        &mut gather,
-                        sink,
-                    )?;
+                    self.execute_partition(reader, 0, exec, &mut gather, sink)?;
                 }
                 parts.remove_partition(p);
             }
@@ -1458,8 +1449,7 @@ impl HashAggregateOp {
 
     fn execute_partition(
         &self,
-        mut reader: std::io::BufReader<std::fs::File>,
-        mut remaining: usize,
+        mut reader: spill::PartitionReader,
         depth: usize,
         exec: &ExecContext<'_, '_, '_>,
         gather: &mut ChunkGather<'_>,
@@ -1478,20 +1468,25 @@ impl HashAggregateOp {
         )?;
         let hash_state = table.hash_state.clone();
         let mut sub_parts: Option<HashPartitions> = None;
-        let mut rec = Vec::new();
         let mut cells = Vec::with_capacity(self.group_by.len());
         let mut atoms = Vec::with_capacity(self.group_by.len());
         let mut key_memory = Vec::new();
         let total_agg_inputs: usize = self.aggregates.iter().map(AggregateSpec::input_count).sum();
         let seed = 0xbf58_476d_1ce4_e5b9u64.wrapping_add(depth as u64);
 
-        while read_group_record(&mut reader, &mut rec, &mut remaining, exec.cancel)? {
-            let mut cur = spill::Cursor::new(&rec);
+        while let Some(rec) = read_group_record(&mut reader, exec.cancel)? {
+            let mut cur = spill::Cursor::new(rec);
             cells.clear();
             atoms.clear();
             key_memory.clear();
             for _ in 0..self.group_by.len() {
                 let c = cur.decode_cell()?;
+                if matches!(&c, Cell::Vector(_) | Cell::Vector64(_)) {
+                    key_memory.push(exec.budget.reserve(
+                        crate::types::row_cell_payload(&c)
+                            + crate::aggregate::core::key_payload(&c),
+                    )?);
+                }
                 atoms.push(
                     self.group_key(BatchValue::from_cell(&c), exec, &mut key_memory)?
                         .to_atom(),
@@ -1502,21 +1497,22 @@ impl HashAggregateOp {
             for _ in 0..total_agg_inputs {
                 agg_inputs.push(cur.decode_cell()?);
             }
+            cur.finish()?;
             let hash = key_hash(&hash_state, &atoms);
             let can_spill = depth < MAX_SPILL_DEPTH;
             if let Err(_unapplied) =
                 table.insert_or_update(hash, &atoms, &cells, agg_inputs, can_spill, exec.cancel)?
             {
                 if sub_parts.is_none() {
-                    sub_parts = Some(
-                        HashPartitions::new("mors-exec-agg-r", PARTITIONS)?
-                            .with_budget(exec.budget),
-                    );
-                    table.spill_new_groups = self.json_distinct;
+                    sub_parts = Some(HashPartitions::new(
+                        "mors-exec-agg-r",
+                        PARTITIONS,
+                        exec.budget,
+                    )?);
                 }
                 let parts = sub_parts.as_mut().unwrap();
                 let p = ((hash ^ seed) as usize) % parts.partition_count();
-                parts.write_record(p, &rec)?;
+                parts.write_record(p, rec)?;
             }
         }
         drop(reader);
@@ -1538,18 +1534,43 @@ impl HashAggregateOp {
             for p in 0..parts.partition_count() {
                 check_cancel(exec.cancel)?;
                 if let Some(sub_reader) = parts.open_partition(p)? {
-                    self.execute_partition(
-                        sub_reader,
-                        parts.partition_rows(p),
-                        depth + 1,
-                        exec,
-                        gather,
-                        sink,
-                    )?;
+                    self.execute_partition(sub_reader, depth + 1, exec, gather, sink)?;
                 }
                 parts.remove_partition(p);
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spilled_group_stays_partitioned_when_parent_credit_returns() {
+        let parent = Budget::new(2 * AGG_HEADROOM_BYTES);
+        let budget = Budget::with_parent(2 * AGG_HEADROOM_BYTES, &parent);
+        let cancel = AtomicBool::new(false);
+        let mut table =
+            AggTable::new(1, &[], &cancel, &budget, crate::time_zone::TimeZone::utc()).unwrap();
+        let mut insert = |n| {
+            let cells = [Cell::Int(n)];
+            let atoms = [canonical_atom(&cells[0]).unwrap()];
+            let hash = key_hash(&table.hash_state, &atoms);
+            table
+                .insert_or_update(hash, &atoms, &cells, vec![], true, &cancel)
+                .unwrap()
+                .is_ok()
+        };
+        assert!(insert(1));
+        let held = parent.reserve(AGG_HEADROOM_BYTES).unwrap();
+        assert!(!insert(2));
+        drop(held);
+        assert!(insert(1), "resident groups keep accepting rows");
+        assert!(!insert(2), "spilled group split by changing headroom");
+        assert_eq!(table.entries.len(), 1);
+        drop(table);
+        assert_eq!(parent.used(), 0);
     }
 }

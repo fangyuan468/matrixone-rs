@@ -109,14 +109,18 @@ fn editing_composes_in_dml_preparation_and_aggregates_with_atomic_budget_failure
         .is_err()
     );
     assert_eq!(sql(&mut s, "SELECT s FROM edits ORDER BY id").rows, before);
-    for query in [
-        "SELECT QUOTE()",
-        "SELECT STRCMP('a')",
-        "SELECT INSERT('a',1,1)",
+    for ddl in [
         "CREATE VIEW qv AS SELECT QUOTE(s) FROM edits",
         "CREATE VIEW sv AS SELECT STRCMP(s,'a') FROM edits",
         "CREATE VIEW iv AS SELECT INSERT(s,1,1,'b') FROM edits",
         "CREATE VIEW bv AS SELECT BINARY 'a'",
+    ] {
+        crate::common::check_view(&mut s, ddl);
+    }
+    for query in [
+        "SELECT QUOTE()",
+        "SELECT STRCMP('a')",
+        "SELECT INSERT('a',1,1)",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");
     }

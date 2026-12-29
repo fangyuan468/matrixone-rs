@@ -9,19 +9,20 @@ use sqlparser::ast::{
 };
 
 use super::{
-    SharedCompile, SharedSubqueryBuild,
-    aggregate::{PostAggregate, agg_slot_index, contains_aggregate, simple_function_args},
+    CompiledSelectPlan, SharedCompile, SharedSubqueryBuild,
+    aggregate::{PostAggregate, agg_slot_index},
     expr::{
         CompileEnv, collect_slots, collect_slots_with, combine_conjuncts,
         compile_bound_expr_with_custom, fold_constant_ast, outer_slot_index, slot_index,
         slot_lookup_map, split_conjuncts, supported_column_kind, supported_key_kind,
     },
     join::{assemble_join_pipeline, build_leaf_node, classify_inner_predicates, plan_join_order},
-    logical::InternalRef,
-    select::{
-        BoundClauses, CompiledSelectPlan, JoinTree, ParsedSource, compile_select_input,
-        compile_select_with_state, expand_select_wildcards, parse_select_inputs,
+    logical::{InternalRef, PARAMETER_ALIAS, detached_probe},
+    source::{
+        BoundClauses, CorrelatedEdge, CorrelatedJoinSpec, JoinTree, ParsedSource,
+        expand_select_wildcards, parse_select_inputs,
     },
+    syntax::{contains_aggregate, simple_function_args},
 };
 use crate::{
     batch::SlotId,
@@ -30,10 +31,12 @@ use crate::{
     execute::{
         expression::{BoundExpr, BoundPredicate, FallbackSource},
         join::KeyLayout,
-        physical::{AggregateSpec, HashAggregateOp, JoinType, PhysicalOp, PhysicalPlan, ProjectOp},
+        physical::{
+            AggregateSpec, DependentPlan, HashAggregateOp, JoinType, PhysicalOp, PhysicalPlan,
+            ProjectOp, SubqueryPlan,
+        },
         subquery::{
-            DependentPlan, PartitionSlice, PrefixProbe, RangeKey, SubqueryBinding, SubqueryMode,
-            SubqueryPlan, same_hash_domain,
+            PartitionSlice, PrefixProbe, RangeKey, SubqueryBinding, SubqueryMode, same_hash_domain,
         },
     },
     storage::{SystemTable, View},
@@ -83,7 +86,7 @@ impl SubqueryScope<'_> {
     fn bind_independent(
         &mut self,
         query: &sqlparser::ast::Query,
-    ) -> Result<Option<super::select::CompiledSelectPlan>> {
+    ) -> Result<Option<CompiledSelectPlan>> {
         // The scoped evaluator can validate unresolved names once the
         // containing row's columns are available.
         let previous = self.shared.bind_without_outer;
@@ -92,7 +95,9 @@ impl SubqueryScope<'_> {
             ..self.context
         };
         self.shared.bind_without_outer = true;
-        let plan = compile_select_with_state(query, self.shared, self.view, context, self.cancel);
+        let plan = self
+            .shared
+            .compile_query(query, self.view, context, self.cancel, None);
         self.shared.bind_without_outer = previous;
         plan
     }
@@ -170,19 +175,6 @@ pub(super) fn detach_subqueries(
         ControlFlow::Break(None) => Ok(None),
         ControlFlow::Break(Some(error)) => Err(error),
     }
-}
-
-pub(super) fn detached_probe(expr: &Expr) -> Option<(usize, &[Expr])> {
-    let Expr::InList { expr, list, .. } = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    let [marker] = list.as_slice() else {
-        return None;
-    };
-    let Expr::Tuple(args) = expr.as_ref() else {
-        return None;
-    };
-    Some((InternalRef::subquery_slot(marker)?, args))
 }
 
 fn detach_subquery(
@@ -346,7 +338,7 @@ fn detach_subquery(
         let builds = &mut scope.shared.subquery_builds;
         if let Some(entry) = builds.iter().find(|entry| {
             entry.database == database
-                && entry.query == *query
+                && scope.shared.query_meta.same_plan(&entry.query, query)
                 && entry.binding.same_build(&binding)
         }) {
             Some(entry.build.clone())
@@ -1252,7 +1244,7 @@ struct CandidateDependencies<'s, 'a> {
     reuse_partitions: bool,
 }
 
-fn nested_bindings_are_local(parsed: &super::select::ParsedSelect<'_>) -> bool {
+fn nested_bindings_are_local(parsed: &super::source::ParsedSelect<'_>) -> bool {
     let select = parsed.select;
     let (ranges, _) = compute_ranges_and_info(&parsed.inputs);
     let local = |expr: &Expr| {
@@ -1431,14 +1423,6 @@ impl VisitorMut for CandidateDependencies<'_, '_> {
         };
         ControlFlow::Continue(())
     }
-}
-
-pub(super) use super::logical::PARAMETER_ALIAS;
-
-pub(super) fn is_parameter_source(factor: &TableFactor) -> bool {
-    matches!(factor, TableFactor::Table { name, alias: None, args: None, .. }
-        if matches!(name.0.as_slice(), [id]
-            if id.quote_style == Some('[') && id.value == PARAMETER_ALIAS))
 }
 
 fn rewrite_set_branch(
@@ -2268,9 +2252,8 @@ fn dependent_correlation(
             })],
         });
     }
-    let compiled = compile_select_input(
+    let compiled = scope.shared.compile_query(
         &candidate,
-        scope.shared,
         scope.view,
         EvalContext {
             group_bindings: rewritten_bindings.as_ref(),
@@ -2318,7 +2301,7 @@ fn dependent_correlation(
             return None;
         }
         let first = slots.start + source.schema.primary[0];
-        super::select::trace_output_scan(&right.root, input_position(first), scope.view).map(
+        super::source::trace_output_scan(&right.root, input_position(first), scope.view).map(
             |target| PrefixProbe {
                 scan_id: target.scan_id,
                 fields,
@@ -2519,23 +2502,6 @@ pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, offset: usize) {
     }
 }
 
-pub(super) struct CorrelatedEdge {
-    pub(super) inner_global: usize,
-    pub(super) outer_global: usize,
-}
-
-pub(super) struct CorrelatedJoinSpec {
-    pub(super) join_type: JoinType,
-    pub(super) build_op: PhysicalOp,
-    pub(super) inner_globals: Vec<usize>,
-    pub(super) inner_info: Vec<(usize, usize, Kind)>,
-    pub(super) corr_edges: Vec<CorrelatedEdge>,
-    pub(super) corr_residuals: Vec<Expr>,
-    pub(super) req_outer_mask: super::TableMask,
-    pub(super) req_outer_globals: BTreeSet<usize>,
-    pub(super) syn_global: usize,
-}
-
 pub(super) enum CorrelatedSubqueryMode {
     Exists(bool),
     ScalarAgg,
@@ -2605,17 +2571,17 @@ pub(super) fn bind_correlated_expr(
                 resolve_in_scope(reference.qualifier, reference.column, inputs, ranges)
             };
             let reference = match resolve(inner_inputs, inner_ranges) {
-                ColumnLookup::Found { slot, .. } => InternalRef::join_slot_name(slot),
+                ColumnLookup::Found { slot, .. } => InternalRef::JoinSlot(slot),
                 ColumnLookup::NotFound => match resolve(outer_inputs, outer_ranges) {
                     ColumnLookup::Found { slot, .. } => {
                         *used_outer = true;
-                        InternalRef::outer_slot_name(slot)
+                        InternalRef::OuterSlot(slot)
                     }
                     _ => return false,
                 },
                 _ => return false,
             };
-            *expr = Expr::Identifier(Ident::new(reference));
+            *expr = reference.to_expr();
             true
         }
         Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) => true,

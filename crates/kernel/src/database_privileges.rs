@@ -77,10 +77,6 @@ impl Privilege {
             _ => None,
         }
     }
-
-    pub(crate) fn is_drop(self) -> bool {
-        matches!(self, Self::DropDatabase | Self::DropTable)
-    }
 }
 
 fn key(tenant: u64, scope: &str, role: u64) -> String {
@@ -123,12 +119,6 @@ pub(crate) fn marker(scope: &str, value: u8, view: bool) -> Result<u8> {
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(GRANTS).map_err(storage)?;
-
-    Ok(())
-}
-
-pub(crate) fn initialize_display(tx: &WriteTransaction) -> Result<()> {
-    initialize(tx)?;
 
     Ok(())
 }

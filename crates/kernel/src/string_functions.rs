@@ -1,7 +1,6 @@
 //! Bounded string operations shared by scalar expressions and predicates.
 use crate::types::*;
-use sqlparser::ast::{Expr, Query, TrimWhereField, Value, Visit, Visitor};
-use std::ops::ControlFlow;
+use sqlparser::ast::{Expr, TrimWhereField, Value};
 
 pub(crate) fn is_string_function(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -311,52 +310,6 @@ pub(crate) fn substring_args<'a>(
         values.push(length);
     }
     Ok(values)
-}
-
-// Views persist their SQL. Reject new functions until the storage format has a
-// reader gate for them, including functions nested in predicates and ordering.
-pub(crate) fn in_query(query: &Query) -> bool {
-    struct Find(bool);
-    impl Visitor for Find {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(
-                expr,
-                Expr::Substring { .. }
-                    | Expr::Trim { .. }
-                    | Expr::TypedString {
-                        data_type: sqlparser::ast::DataType::Binary(None),
-                        ..
-                    }
-                    | Expr::Value(
-                        Value::HexStringLiteral(_) | Value::SingleQuotedByteStringLiteral(_)
-                    )
-                    | Expr::Cast {
-                        data_type: sqlparser::ast::DataType::Char(_)
-                            | sqlparser::ast::DataType::Varchar(_)
-                            | sqlparser::ast::DataType::Text
-                            | sqlparser::ast::DataType::TinyText
-                            | sqlparser::ast::DataType::MediumText
-                            | sqlparser::ast::DataType::LongText
-                            | sqlparser::ast::DataType::Binary(_)
-                            | sqlparser::ast::DataType::Varbinary(_)
-                            | sqlparser::ast::DataType::Blob(_)
-                            | sqlparser::ast::DataType::TinyBlob
-                            | sqlparser::ast::DataType::MediumBlob
-                            | sqlparser::ast::DataType::LongBlob,
-                        ..
-                    }
-            ) || matches!(expr, Expr::Function(function) if is_string_function(&function.name.to_string()))
-            {
-                self.0 = true;
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    let mut find = Find(false);
-    let _ = query.visit(&mut find);
-    find.0
 }
 
 fn boolean_literal(expr: &Expr) -> bool {

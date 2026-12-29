@@ -124,7 +124,11 @@ pub(crate) fn normalized(expr: &Expr) -> Expr {
             while let Expr::Nested(inner) = expr {
                 *expr = *inner.clone();
             }
-            if let Expr::Identifier(name) = expr {
+            // SQL quoting is immaterial for name comparison. A compiler
+            // reference must remain distinct from every user identifier.
+            if let Expr::Identifier(name) = expr
+                && name.quote_style != Some('[')
+            {
                 *name = Ident::new(crate::schema::fold_name(&name.value));
             }
             ControlFlow::Continue(())
@@ -245,30 +249,28 @@ pub(crate) fn decimal_avg_result(kind: &Kind) -> Kind {
     numeric_result(Operation::Avg, kind)
 }
 
-pub(crate) fn scalar_key(kind: &Kind) -> Result<()> {
+pub(crate) fn group_key(kind: &Kind) -> Result<()> {
     if *kind == Kind::Json {
         return Err(Error::unsupported(
             "JSON grouping, DISTINCT and extrema are not implemented",
         ));
     }
-    if matches!(kind, Kind::Vector(_) | Kind::Vector64(_)) {
-        return Err(Error::unsupported(
-            "vector grouping, DISTINCT and extrema are not implemented",
-        ));
+    Ok(())
+}
+
+pub(crate) fn scalar_key(kind: &Kind) -> Result<()> {
+    group_key(kind)?;
+    if crate::vector_ops::is_vector(kind) {
+        return Err(Error::unsupported("a scalar key is required here"));
     }
     Ok(())
 }
 
-pub(crate) fn payload(value: &Cell) -> usize {
+// The equality representation widens f32 elements to exact f64 bits.
+pub(crate) fn key_payload(value: &Cell) -> usize {
     match value {
-        Cell::Binary(value) => value.len(),
-        Cell::Text(v)
-        | Cell::Decimal(v)
-        | Cell::Json(v)
-        | Cell::Date(v)
-        | Cell::DateTime(v)
-        | Cell::Timestamp(v) => v.len(),
-        _ => 0,
+        Cell::Vector(v) => v.len() * size_of::<u64>(),
+        _ => crate::types::row_cell_payload(value),
     }
 }
 

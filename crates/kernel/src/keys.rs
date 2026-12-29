@@ -29,6 +29,7 @@ pub(crate) enum EqualityKey {
     Time(i64),
     Text(String),
     Binary(Vec<u8>),
+    Vector(Vec<u64>),
     DateDays(i32),
 }
 pub(crate) fn equality_key(value: &Cell) -> Result<EqualityKey> {
@@ -46,6 +47,18 @@ pub(crate) fn equality_key(value: &Cell) -> Result<EqualityKey> {
         Cell::Time(v) => EqualityKey::Time(*v),
         Cell::Text(v) => EqualityKey::Text(v.clone()),
         Cell::Binary(v) => EqualityKey::Binary(v.clone()),
+        Cell::Vector(v) => EqualityKey::Vector(
+            crate::vector::VectorView::Single(v)
+                .validated(true)?
+                .canonical_bits()
+                .collect(),
+        ),
+        Cell::Vector64(v) => EqualityKey::Vector(
+            crate::vector::VectorView::Double(v)
+                .validated(true)?
+                .canonical_bits()
+                .collect(),
+        ),
         _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
     })
 }

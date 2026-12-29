@@ -62,21 +62,27 @@ pub fn delete_table(db: &rocksdb::DB, table: &str) {
     db.write(batch).unwrap();
 }
 
-pub fn table_keys<V>(path: &Path, table: &str) -> Vec<String> {
-    {
-        let db = open(path);
-        assert_eq!(
-            db.get([b"\0", table.as_bytes()].concat()).unwrap().unwrap(),
-            format!("&str:{}", std::any::type_name::<V>()).as_bytes()
-        );
-        keys_in(&db, table)
+fn check_table_marker<V>(db: &rocksdb::DB, table: &str) {
+    let mut expected = format!("&str:{}", std::any::type_name::<V>());
+    if table == "format" {
+        expected.push_str("/MHDRMPOS");
     }
+    assert_eq!(
+        db.get([b"\0", table.as_bytes()].concat()).unwrap().unwrap(),
+        expected.as_bytes()
+    );
+}
+
+pub fn table_keys<V>(path: &Path, table: &str) -> Vec<String> {
+    let db = open(path);
+    check_table_marker::<V>(&db, table);
+    keys_in(&db, table)
 }
 
 pub fn format_version(path: &Path) -> u64 {
     {
         let db = open(path);
-        assert_eq!(db.get(b"\0format").unwrap().unwrap(), b"&str:u64");
+        check_table_marker::<u64>(&db, "format");
         u64::from_le_bytes(
             db.get(key("format", b"version"))
                 .unwrap()

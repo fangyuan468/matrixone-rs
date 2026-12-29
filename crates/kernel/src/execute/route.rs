@@ -17,6 +17,7 @@ use crate::batch::{
 };
 use crate::context::{EvalContext, SubquerySchema};
 use crate::query::ParallelPredicate;
+use crate::sql::SelectInput;
 use crate::storage::{
     View,
     column_engine_read::{ColumnMask, ScanSpec},
@@ -322,10 +323,10 @@ impl PartialBatch {
 }
 
 pub(crate) struct BoundRowSubquery {
-    plan: super::subquery::SubqueryPlan,
+    plan: super::physical::SubqueryPlan,
     hash_mark: bool,
     slots: Vec<RowSlot>,
-    state: super::subquery::SubqueryState,
+    state: super::physical::SubqueryState,
 }
 
 pub(crate) struct RowSubqueryBudget {
@@ -382,7 +383,7 @@ impl BoundRowSubquery {
                 return Ok(None);
             }
         }
-        let state = super::subquery::SubqueryState::new(&budget.budget, 1)?;
+        let state = super::physical::SubqueryState::new(&budget.budget, 1)?;
         Ok(Some(Self {
             plan,
             hash_mark,
@@ -427,7 +428,7 @@ impl BoundRowSubquery {
         context: EvalContext<'_>,
         budget: &RowSubqueryBudget,
     ) -> Result<Cell> {
-        use super::subquery::SubqueryResults;
+        use super::expression::SubqueryResults;
         if matches!(
             self.plan.binding.mode,
             super::subquery::SubqueryMode::Compare { .. }
@@ -462,12 +463,12 @@ impl BoundRowSubquery {
         system_tables: super::SystemTableAccess<'_>,
         context: EvalContext<'_>,
         budget: &RowSubqueryBudget,
-        consume: impl FnOnce(&super::subquery::SubqueryRuntime<'_, '_, '_, '_>) -> Result<T>,
+        consume: impl FnOnce(&super::physical::SubqueryRuntime<'_, '_, '_, '_>) -> Result<T>,
     ) -> Result<T> {
         use super::{
             expression::EvalEnv,
+            physical::SubqueryRuntime,
             physical::{ExecContext, ExecutionStats, RuntimeFilterTable},
-            subquery::SubqueryRuntime,
         };
         CpuPool::shared().run_nested(context.cancel, |coordinator| {
             let coordinator = std::cell::RefCell::new(coordinator);
@@ -534,7 +535,7 @@ impl Route {
     ) -> Result<Option<Reply>> {
         check_cancel(cancel)?;
         let (plan, _, _, _, _) = match super::compile::compile_select(
-            query,
+            SelectInput::plain(query),
             view,
             context,
             cancel,
@@ -568,7 +569,7 @@ impl Route {
     #[allow(clippy::too_many_arguments)]
     fn select_general_inner(
         &self,
-        query: &Query,
+        input: SelectInput<'_>,
         view: &View<'_>,
         system_tables: Option<super::SystemTableAccess<'_>>,
         context: EvalContext<'_>,
@@ -577,6 +578,7 @@ impl Route {
         column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<Reply> {
         let cpu = self.cpu;
+        let query = input.query;
         check_cancel(cancel)?;
         let lock_root = context.lock_trace.filter(|_| !query.locks.is_empty());
         let (unbounded, lock_slice) = if lock_root.is_some() {
@@ -605,7 +607,10 @@ impl Route {
             (None, None)
         };
         let (plan, schema, columns, _, _) = match super::compile::compile_select(
-            unbounded.as_ref().unwrap_or(query),
+            SelectInput {
+                query: unbounded.as_ref().unwrap_or(query),
+                ..input
+            },
             view,
             context,
             cancel,
@@ -742,7 +747,7 @@ impl Route {
     ) -> Result<Schema> {
         check_cancel(cancel)?;
         super::compile::compile_select(
-            query,
+            SelectInput::plain(query),
             view,
             context,
             cancel,
@@ -762,24 +767,25 @@ impl Route {
     }
 
     pub(crate) fn describe_select(
-        query: &Query,
+        input: SelectInput<'_>,
         view: &View<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<(Reply, Schema)> {
-        Self::describe_projection(query, view, context, cancel)
+        Self::describe_projection(input, view, context, cancel)
             .map(|(reply, description)| (reply, description.schema))
     }
 
     pub(crate) fn describe_projection(
-        query: &Query,
+        input: SelectInput<'_>,
         view: &View<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<(Reply, SubquerySchema)> {
         check_cancel(cancel)?;
+        let query = input.query;
         let (_, schema, columns, _, projections) = super::compile::compile_select(
-            query,
+            input,
             view,
             context,
             cancel,
@@ -801,7 +807,7 @@ impl Route {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn select_general_for_caller(
-        query: &Query,
+        input: SelectInput<'_>,
         view: &View<'_>,
         system_tables: Option<super::SystemTableAccess<'_>>,
         context: EvalContext<'_>,
@@ -811,7 +817,7 @@ impl Route {
         column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<(Reply, Schema)> {
         if prepare {
-            return Self::describe_select(query, view, context, cancel);
+            return Self::describe_select(input, view, context, cancel);
         }
         check_cancel(cancel)?;
         let route = Route::new();
@@ -822,7 +828,7 @@ impl Route {
             (sink, None)
         };
         let mut reply = route.select_general_inner(
-            query,
+            input,
             view,
             system_tables,
             context,
@@ -846,7 +852,7 @@ impl Route {
 
     pub(crate) fn select(
         &self,
-        query: &Query,
+        input: SelectInput<'_>,
         view: &View<'_>,
         system_tables: super::SystemTableAccess<'_>,
         context: EvalContext<'_>,
@@ -854,7 +860,7 @@ impl Route {
         column_sink: Option<&mut dyn crate::batch::column_result::ColumnResultSink>,
     ) -> Result<Reply> {
         self.select_general_inner(
-            query,
+            input,
             view,
             Some(system_tables),
             context,
@@ -896,7 +902,7 @@ impl Route {
             Ok(None) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let bound = crate::relation_bind::query(query, false)?;
+        let bound = crate::relation_bind::query(query)?;
         let Some((_, filter, input)) = candidate(&bound) else {
             return Ok(None);
         };

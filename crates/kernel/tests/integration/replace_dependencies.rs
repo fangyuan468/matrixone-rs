@@ -553,10 +553,12 @@ fn text_division_reuses_double_conversion_nulls_and_atomic_writes() {
         sql(&mut s, "SELECT '3'/1.2").rows,
         vec![vec![Cell::Float(2.5)]]
     );
-    for q in [
-        "SELECT '3'/TRUE",
+    crate::common::check_view(
+        &mut s,
         "CREATE VIEW forbidden AS SELECT s/2 FROM division_values",
-    ] {
+    );
+    {
+        let q = "SELECT '3'/TRUE";
         assert!(s.execute(q, &[], false).is_err(), "{q}");
     }
 }
@@ -610,13 +612,16 @@ fn extract_preserves_overload_metadata_format_nulls_and_time_zone() {
         s.execute(q, &[text("2024-02-29")], false).unwrap().rows,
         vec![vec![text("02")]]
     );
+    crate::common::check_view(
+        &mut s,
+        "CREATE VIEW forbidden AS SELECT EXTRACT(YEAR FROM t) FROM extraction",
+    );
     for q in [
         "SELECT EXTRACT(YEAR FROM 'bad')",
         "SELECT EXTRACT(HOUR FROM DATE '2024-01-01')",
         "SELECT EXTRACT(YEAR FROM TIME '01:02:03')",
         "SELECT EXTRACT(EPOCH FROM '2024-01-01')",
         "SET @v=EXTRACT(EPOCH FROM '2024-01-01')",
-        "CREATE VIEW forbidden AS SELECT EXTRACT(YEAR FROM t) FROM extraction",
     ] {
         assert!(s.execute(q, &[], false).is_err(), "{q}");
     }

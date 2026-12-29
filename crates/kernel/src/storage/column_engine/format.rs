@@ -8,6 +8,7 @@ use crate::decimal::FixedDecimal;
 #[cfg(test)]
 use crate::types::Schema;
 use crate::types::{Cell, Error, Kind, Result, bad, storage};
+use crate::vector::MAX_DIMENSION;
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::str::FromStr;
@@ -394,8 +395,8 @@ fn type_code(kind: &Kind) -> Result<(u16, u8, usize)> {
         Kind::Timestamp(_) => (7, 1, 0),
         Kind::Time(_) => (8, 0, 8),
         Kind::Json => (12, 1, 0),
-        Kind::Vector(n) if (1..=4096).contains(n) => (13, 0, n * 4),
-        Kind::Vector64(n) if (1..=4096).contains(n) => (14, 0, n * 8),
+        Kind::Vector(n) if (1..=MAX_DIMENSION).contains(n) => (13, 0, n * 4),
+        Kind::Vector64(n) if (1..=MAX_DIMENSION).contains(n) => (14, 0, n * 8),
         k if k.is_text() => (9, 1, 0),
         k if k.is_binary() => (10, 1, 0),
         _ => {
@@ -478,7 +479,7 @@ fn append_sort_key_field(out: &mut Vec<u8>, kind: &Kind, value: &Cell) -> Result
             serde_json::from_str::<serde_json::Value>(v).map_err(storage)?;
             variable(out, v.as_bytes());
         }
-        (13, Cell::Vector(v)) if matches!(kind, Kind::Vector(n) if *n == v.len()) => {
+        (13, Cell::Vector(v)) if v.len() <= MAX_DIMENSION => {
             for n in v {
                 if !n.is_finite() {
                     return Err(bad("non-finite vector"));
@@ -494,7 +495,7 @@ fn append_sort_key_field(out: &mut Vec<u8>, kind: &Kind, value: &Cell) -> Result
                 );
             }
         }
-        (14, Cell::Vector64(v)) if matches!(kind, Kind::Vector64(n) if *n == v.len()) => {
+        (14, Cell::Vector64(v)) if v.len() <= MAX_DIMENSION => {
             for n in v {
                 if !n.is_finite() {
                     return Err(bad("non-finite vector"));
@@ -527,6 +528,11 @@ pub(crate) fn sort_key_fields<'a>(
     }
     let mut key = Vec::with_capacity(9);
     for (kind, value) in kinds.iter().zip(values) {
+        // Unlike a standalone zone-map bound, a field inside a composite
+        // sort key has no offsets. Keep the declared field boundaries.
+        if variable_vector(kind, value) {
+            return Err(bad("variable vector in composite sort key"));
+        }
         append_sort_key_field(&mut key, kind, value)?;
     }
     Ok(key)
@@ -894,13 +900,26 @@ pub(crate) fn encode_column(
     encode_column_with_bloom(kind, schema_version, values, true)
 }
 
+fn variable_vector(kind: &Kind, value: &Cell) -> bool {
+    match (kind, value) {
+        (Kind::Vector(n), Cell::Vector(v)) => *n != v.len(),
+        (Kind::Vector64(n), Cell::Vector64(v)) => *n != v.len(),
+        _ => false,
+    }
+}
+
 pub(crate) fn encode_column_with_bloom(
     kind: &Kind,
     schema_version: u64,
     values: &[impl Borrow<Cell>],
     include_bloom: bool,
 ) -> Result<EncodedColumn> {
-    let (code, encoding, width) = type_code(kind)?;
+    let (code, mut encoding, width) = type_code(kind)?;
+    // Typed slices need not have the declared width. Offsets preserve
+    // their actual length while the validity bitmap distinguishes [] and NULL.
+    if matches!(code, 13 | 14) && values.iter().any(|v| variable_vector(kind, v.borrow())) {
+        encoding = 1;
+    }
     let rows = u32::try_from(values.len()).map_err(storage)?;
     let bitmap_len = values.len().div_ceil(8);
     let mut validity = vec![0u8; bitmap_len];
@@ -1490,13 +1509,14 @@ pub(crate) fn decode_fixed_span(
     Ok((column, ticket))
 }
 
-fn visit_column_bounded(
-    kind: &Kind,
-    schema_version: u64,
-    bytes: &[u8],
-    max_uncompressed: usize,
-    mut visit: impl FnMut(usize, usize, Option<&[u8]>) -> Result<()>,
-) -> Result<()> {
+struct ColumnHeader {
+    code: u16,
+    rows: usize,
+    length: usize,
+    width: usize,
+}
+
+fn column_header(kind: &Kind, schema_version: u64, bytes: &[u8]) -> Result<ColumnHeader> {
     let (code, encoding, width) = type_code(kind)?;
     if bytes.len() < 32 || &bytes[..4] != b"MCOL" {
         return Err(storage("invalid column header"));
@@ -1506,7 +1526,7 @@ fn visit_column_bounded(
     let u64_at = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
     if u16_at(4) != FORMAT_V1
         || u16_at(6) != code
-        || bytes[8] != encoding
+        || (bytes[8] != encoding && !(matches!(code, 13 | 14) && bytes[8] == 1))
         || bytes[9] > 2
         || bytes[10..12] != [0, 0]
         || u64_at(12) != schema_version
@@ -1516,6 +1536,115 @@ fn visit_column_bounded(
     let rows = u32_at(20) as usize;
     let length = u32_at(24) as usize;
     check_column_crc(bytes)?;
+    Ok(ColumnHeader {
+        code,
+        rows,
+        length,
+        width: if bytes[8] == 0 { width } else { 0 },
+    })
+}
+
+/// Borrow validated offsets instead of allocating one usize per variable cell.
+/// A point read and a scan must reject the same invalid column layout.
+struct ColumnValues<'a> {
+    validity: &'a [u8],
+    data: &'a [u8],
+    offsets: &'a [[u8; 4]],
+    width: usize,
+}
+
+impl<'a> ColumnValues<'a> {
+    fn parse(header: &ColumnHeader, payload: &'a [u8]) -> Result<Self> {
+        let ColumnHeader {
+            code, rows, width, ..
+        } = *header;
+        let bitmap_len = rows.div_ceil(8);
+        if bitmap_len > payload.len() {
+            return Err(storage("invalid validity bitmap"));
+        }
+        let validity = &payload[..bitmap_len];
+        if !rows.is_multiple_of(8) && validity.last().is_some_and(|last| *last >> (rows % 8) != 0) {
+            return Err(storage("invalid validity padding"));
+        }
+        let rest = &payload[bitmap_len..];
+        let (offsets, data) = if width != 0 {
+            if rows.checked_mul(width) != Some(rest.len()) {
+                return Err(storage("invalid fixed column length"));
+            }
+            (&[][..], rest)
+        } else {
+            let bytes = rows
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| storage("column offset overflow"))?;
+            let (raw, data) = rest
+                .split_at_checked(bytes)
+                .ok_or_else(|| storage("invalid column offsets"))?;
+            let (offsets, _) = raw.as_chunks::<4>();
+            if u32::from_le_bytes(offsets[0]) != 0
+                || u32::from_le_bytes(offsets[rows]) as usize != data.len()
+            {
+                return Err(storage("invalid column offsets"));
+            }
+            let element = match code {
+                13 => size_of::<f32>(),
+                14 => size_of::<f64>(),
+                _ => 0,
+            };
+            for pair in offsets.windows(2) {
+                let start = u32::from_le_bytes(pair[0]) as usize;
+                let end = u32::from_le_bytes(pair[1]) as usize;
+                if start > end || end > data.len() {
+                    return Err(storage("invalid column offsets"));
+                }
+                if element != 0
+                    && (!(end - start).is_multiple_of(element)
+                        || (end - start) / element > MAX_DIMENSION)
+                {
+                    return Err(storage("invalid vector column length"));
+                }
+            }
+            (offsets, data)
+        };
+        let values = Self {
+            validity,
+            data,
+            offsets,
+            width,
+        };
+        for row in 0..rows {
+            if !values.present(row) {
+                let raw = values.raw(row);
+                if (width == 0 && !raw.is_empty()) || raw.iter().any(|b| *b != 0) {
+                    return Err(storage("noncanonical NULL column value"));
+                }
+            }
+        }
+        Ok(values)
+    }
+
+    fn present(&self, row: usize) -> bool {
+        self.validity[row / 8] & (1 << (row % 8)) != 0
+    }
+
+    fn raw(&self, row: usize) -> &'a [u8] {
+        if self.width != 0 {
+            return &self.data[row * self.width..(row + 1) * self.width];
+        }
+        let at = |i: usize| u32::from_le_bytes(self.offsets[i]) as usize;
+        &self.data[at(row)..at(row + 1)]
+    }
+}
+
+fn visit_column_bounded(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    max_uncompressed: usize,
+    mut visit: impl FnMut(usize, usize, Option<&[u8]>) -> Result<()>,
+) -> Result<()> {
+    let header = column_header(kind, schema_version, bytes)?;
+    let ColumnHeader { rows, length, .. } = header;
     let allocation = rows
         .checked_mul(std::mem::size_of::<Cell>())
         .and_then(|n| length.checked_mul(2).and_then(|bytes| n.checked_add(bytes)))
@@ -1524,64 +1653,21 @@ fn visit_column_bounded(
         return Err(Error::resource("column exceeds decode budget"));
     }
     let payload = column_payload(bytes, length, max_uncompressed)?;
-    let bitmap_len = rows.div_ceil(8);
-    if bitmap_len > payload.len() {
-        return Err(storage("invalid validity bitmap"));
-    }
-    let validity = &payload[..bitmap_len];
-    if !rows.is_multiple_of(8) && validity.last().is_some_and(|last| *last >> (rows % 8) != 0) {
-        return Err(storage("invalid validity padding"));
-    }
-    let rest = &payload[bitmap_len..];
-    let mut offsets = Vec::new();
-    let data = if encoding == 0 {
-        if rows.checked_mul(width) != Some(rest.len()) {
-            return Err(storage("invalid fixed column length"));
-        }
-        rest
-    } else {
-        let offset_bytes = rows
-            .checked_add(1)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| storage("column offset overflow"))?;
-        if rest.len() < offset_bytes {
-            return Err(storage("invalid column offsets"));
-        }
-        for chunk in rest[..offset_bytes].chunks_exact(4) {
-            offsets.push(u32::from_le_bytes(chunk.try_into().unwrap()) as usize);
-        }
-        let data = &rest[offset_bytes..];
-        if offsets.first() != Some(&0)
-            || offsets.last() != Some(&data.len())
-            || offsets.windows(2).any(|w| w[0] > w[1] || w[1] > data.len())
-        {
-            return Err(storage("invalid column offsets"));
-        }
-        data
-    };
+    let values = ColumnValues::parse(&header, &payload)?;
     let arena_bytes = if kind.is_text() {
-        offsets
-            .windows(2)
-            .map(|pair| pair[1] - pair[0])
+        (0..rows)
+            .map(|i| values.raw(i).len())
             .filter(|len| *len > 12)
             .sum()
     } else {
         0
     };
     for row in 0..rows {
-        let raw = if encoding == 0 {
-            &data[row * width..(row + 1) * width]
-        } else {
-            &data[offsets[row]..offsets[row + 1]]
-        };
-        if validity[row / 8] & (1 << (row % 8)) == 0 {
-            if raw.iter().any(|b| *b != 0) || (encoding == 1 && !raw.is_empty()) {
-                return Err(storage("noncanonical NULL column value"));
-            }
-            visit(rows, arena_bytes, None)?;
-            continue;
-        }
-        visit(rows, arena_bytes, Some(raw))?;
+        visit(
+            rows,
+            arena_bytes,
+            values.present(row).then(|| values.raw(row)),
+        )?;
     }
     Ok(())
 }
@@ -1734,74 +1820,14 @@ pub(crate) fn decode_column_cell_at(
     offset: u32,
     budget: usize,
 ) -> Result<Cell> {
-    let (code, encoding, width) = type_code(kind)?;
-    if bytes.len() < 32 || &bytes[..4] != b"MCOL" {
-        return Err(storage("invalid column header"));
-    }
-    let u16_at = |at| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
-    let u32_at = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let u64_at = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-    if u16_at(4) != FORMAT_V1
-        || u16_at(6) != code
-        || bytes[8] != encoding
-        || bytes[9] > 2
-        || bytes[10..12] != [0, 0]
-        || u64_at(12) != schema_version
-        || u32_at(20) != expected_rows
-        || offset >= expected_rows
-    {
+    let header = column_header(kind, schema_version, bytes)?;
+    if header.rows != expected_rows as usize || offset >= expected_rows {
         return Err(storage("unknown or mismatched column format or row offset"));
     }
-    let rows = expected_rows as usize;
-    let length = u32_at(24) as usize;
-    check_column_crc(bytes)?;
-    let payload = column_payload(bytes, length, budget)?;
-    let bitmap_len = rows.div_ceil(8);
-    if bitmap_len > payload.len() {
-        return Err(storage("invalid validity bitmap"));
-    }
-    let validity = &payload[..bitmap_len];
-    if !rows.is_multiple_of(8) && validity.last().is_some_and(|last| *last >> (rows % 8) != 0) {
-        return Err(storage("invalid validity padding"));
-    }
-    let rest = &payload[bitmap_len..];
+    let payload = column_payload(bytes, header.length, budget)?;
+    let values = ColumnValues::parse(&header, &payload)?;
     let row = offset as usize;
-    let raw = if encoding == 0 {
-        if rows.checked_mul(width) != Some(rest.len()) {
-            return Err(storage("invalid fixed column length"));
-        }
-        for (i, raw) in rest.chunks_exact(width).enumerate() {
-            if validity[i / 8] & (1 << (i % 8)) == 0 && raw.iter().any(|b| *b != 0) {
-                return Err(storage("noncanonical NULL column value"));
-            }
-        }
-        &rest[row * width..(row + 1) * width]
-    } else {
-        let offset_bytes = rows
-            .checked_add(1)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| storage("column offset overflow"))?;
-        if rest.len() < offset_bytes {
-            return Err(storage("invalid column offsets"));
-        }
-        let offsets = &rest[..offset_bytes];
-        let data = &rest[offset_bytes..];
-        let at =
-            |i: usize| u32::from_le_bytes(offsets[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
-        if at(0) != 0 || at(rows) != data.len() {
-            return Err(storage("invalid column offsets"));
-        }
-        for i in 0..rows {
-            let (start, end) = (at(i), at(i + 1));
-            if start > end || end > data.len() {
-                return Err(storage("invalid column offsets"));
-            }
-            if validity[i / 8] & (1 << (i % 8)) == 0 && start != end {
-                return Err(storage("noncanonical NULL column value"));
-            }
-        }
-        &data[at(row)..at(row + 1)]
-    };
+    let raw = values.raw(row);
     let allocation = std::mem::size_of::<Cell>()
         .checked_add(raw.len().saturating_mul(2))
         .and_then(|n| n.checked_add(if bytes[9] == 0 { 0 } else { payload.len() }))
@@ -1809,10 +1835,10 @@ pub(crate) fn decode_column_cell_at(
     if allocation > budget {
         return Err(Error::resource("column exceeds decode budget"));
     }
-    if validity[row / 8] & (1 << (row % 8)) == 0 {
+    if !values.present(row) {
         return Ok(Cell::Null);
     }
-    decode_cell_value(kind, code, raw)
+    decode_cell_value(kind, header.code, raw)
 }
 
 #[cfg(test)]
@@ -2809,7 +2835,8 @@ mod tests {
                 serde_json::json!({"name": format!("c{i}"), "kind": kind, "nullable": i != 0})
             })
             .collect();
-        let schema: Schema = serde_json::from_value(serde_json::json!({"fields": fields})).unwrap();
+        let schema: Schema =
+            serde_json::from_value(serde_json::json!({"fields": fields, "primary":[]})).unwrap();
         let mut batch = DataBatch::new(&schema, None).unwrap();
         for (i, (_, value)) in values.iter().enumerate() {
             batch.push_projected_value(i, value).unwrap();
@@ -2869,6 +2896,103 @@ mod tests {
         }
         std::fs::remove_dir_all(path).unwrap();
     }
+    // Recompute CRC to exercise structural checks independently of checksum.
+    fn fix_crc(b: &mut [u8]) {
+        let mut h = crc32fast::Hasher::new();
+        h.update(&b[..28]);
+        h.update(&b[32..]);
+        b[28..32].copy_from_slice(&h.finalize().to_le_bytes());
+    }
+
+    #[test]
+    fn vector_column_offsets_preserve_null_empty_and_actual_dimensions() {
+        for (kind, values) in [
+            (
+                Kind::Vector(2),
+                vec![
+                    Cell::Vector(vec![0., 1.]),
+                    Cell::Vector(vec![]),
+                    Cell::Null,
+                    Cell::Vector(vec![0.]),
+                    Cell::Vector(vec![0.; 256]),
+                ],
+            ),
+            (
+                Kind::Vector64(2),
+                vec![
+                    Cell::Vector64(vec![0., 1.]),
+                    Cell::Vector64(vec![]),
+                    Cell::Null,
+                    Cell::Vector64(vec![0.]),
+                    Cell::Vector64(vec![0.; 256]),
+                ],
+            ),
+        ] {
+            let fixed = encode_column(&kind, 3, &[values[0].clone(), Cell::Null]).unwrap();
+            assert_eq!(fixed.bytes[8], 0);
+            for col in [
+                encode_column(&kind, 3, &values).unwrap(),
+                encode_column_rle(&kind, 3, &values).unwrap(),
+                encode_column_compressed(&kind, 3, &values, true).unwrap(),
+            ] {
+                assert_eq!(col.bytes[8], 1);
+                assert_eq!(col.stats.null_count, 1);
+                assert_eq!(
+                    col.stats.min,
+                    Some(sort_key_field(&kind, &values[1]).unwrap())
+                );
+                assert_eq!(
+                    col.stats.max,
+                    Some(sort_key_field(&kind, &values[0]).unwrap())
+                );
+                assert_eq!(decode_column(&kind, 3, &col.bytes).unwrap(), values);
+                for (i, value) in values.iter().enumerate() {
+                    assert_eq!(
+                        decode_column_cell_at(&kind, 3, &col.bytes, 5, i as u32, 65536).unwrap(),
+                        *value
+                    );
+                    if *value != Cell::Null {
+                        assert!(
+                            col.stats
+                                .may_contain(&sort_key_field(&kind, value).unwrap())
+                        );
+                    }
+                }
+                assert!(decode_column_bounded(&kind, 3, &col.bytes, 1).is_err());
+                assert!(decode_column_cell_at(&kind, 3, &col.bytes, 5, 4, 1).is_err());
+            }
+            let mut bytes = encode_column(&kind, 3, &values).unwrap().bytes;
+            // Keep offsets increasing and CRC valid, but split a float.
+            bytes[37..41].copy_from_slice(&1u32.to_le_bytes());
+            fix_crc(&mut bytes);
+            assert!(decode_column(&kind, 3, &bytes).is_err());
+            assert!(decode_column_cell_at(&kind, 3, &bytes, 5, 4, 65536).is_err());
+            assert!(
+                sort_key(
+                    &[kind.clone(), Kind::Int],
+                    &[values[1].clone(), Cell::Int(1)]
+                )
+                .is_err()
+            );
+        }
+        let k = Kind::Vector(1);
+        assert!(encode_column(&k, 3, &[Cell::Vector(vec![0.; MAX_DIMENSION + 1])]).is_err());
+        let mut bytes = encode_column(
+            &k,
+            3,
+            &[
+                Cell::Vector(vec![0.; MAX_DIMENSION]),
+                Cell::Vector(vec![0.]),
+            ],
+        )
+        .unwrap()
+        .bytes;
+        bytes[37..41].copy_from_slice(&(((MAX_DIMENSION + 1) * 4) as u32).to_le_bytes());
+        fix_crc(&mut bytes);
+        assert!(decode_column(&k, 3, &bytes).is_err());
+        assert!(decode_column_cell_at(&k, 3, &bytes, 2, 1, 65536).is_err());
+    }
+
     #[test]
     fn reject_corruption_and_unknown_headers() {
         let col = encode_column(&Kind::Text, 3, &[Cell::Text("abc".into()), Cell::Null]).unwrap();
@@ -2882,13 +3006,6 @@ mod tests {
         }
         assert!(decode_column(&Kind::Text, 4, &col.bytes).is_err());
         assert!(decode_column(&Kind::Int, 3, &col.bytes).is_err());
-        // Recompute CRC to exercise structural checks independently of checksum.
-        let fix_crc = |b: &mut Vec<u8>| {
-            let mut h = crc32fast::Hasher::new();
-            h.update(&b[..28]);
-            h.update(&b[32..]);
-            b[28..32].copy_from_slice(&h.finalize().to_le_bytes());
-        };
         let mut invalid_offsets = col.bytes.clone();
         invalid_offsets[33..37].copy_from_slice(&1u32.to_le_bytes());
         fix_crc(&mut invalid_offsets);

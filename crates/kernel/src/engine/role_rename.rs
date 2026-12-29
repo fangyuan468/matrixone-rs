@@ -138,7 +138,7 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::AlterRole,
         )?;
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         if !valid_name(old) || !valid_name(new) {
             return Err(Error::unsupported("role name is not supported"));
         }
@@ -187,7 +187,7 @@ impl Engine {
             .is_some()
         {
             Some(format!("the role {new} already exists"))
-        } else if (tenant == 0 && super::super::bootstrap::matches_if_present(&tx, new)?)
+        } else if (tenant == 0 && account_tables::bootstrap_matches(&tx, new)?)
             || tx
                 .open_table(USERS)
                 .map_err(storage)?
@@ -195,7 +195,7 @@ impl Engine {
                 .map_err(storage)?
                 .is_some()
             || tx
-                .open_table(accounts::ADMINS)
+                .open_table(account_tables::ADMINS)
                 .map_err(storage)?
                 .get(new_key.as_str())
                 .map_err(storage)?

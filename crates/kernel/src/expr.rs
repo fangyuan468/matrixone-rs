@@ -2187,7 +2187,7 @@ fn eval_string_function(
             | "regexp_instr"
             | "regexp_replace"
     ) {
-        return crate::regexp::evaluate(name, &values, &kinds, context, recurse);
+        return crate::regexp::evaluate(name, &values, &kinds, context.regexp(), recurse);
     }
     if matches!(name, "aes_encrypt" | "aes_decrypt") {
         return crate::aes_functions::evaluate(name, &values, &kinds, context, recurse);
@@ -2235,6 +2235,7 @@ fn eval_uncached(
     let recurse = |e: &Expr| eval(e, schema, row, context);
     match expr {
         Expr::Identifier(name) => {
+            let schema = schema.filter(|_| context.can_read_local(name));
             if let Some(index) = schema.and_then(|schema| field_index(schema, &name.value).ok()) {
                 return row
                     .get(index)
@@ -2503,7 +2504,7 @@ fn eval_uncached(
                 "reg_match"
             };
             crate::string_functions::validate(name, &values, &kinds)?;
-            crate::regexp::evaluate(name, &values, &kinds, context, recurse)
+            crate::regexp::evaluate(name, &values, &kinds, context.regexp(), recurse)
         }
         Expr::Like {
             expr: value_expr,
@@ -2938,7 +2939,11 @@ fn eval_uncached(
                 if matches!(&a, Cell::Vector(_) | Cell::Vector64(_))
                     || matches!(&b, Cell::Vector(_) | Cell::Vector64(_))
                 {
-                    return crate::vector_ops::arithmetic(a, b, op);
+                    return crate::vector_ops::arithmetic(
+                        crate::batch::BatchValue::from_cell(&a),
+                        crate::batch::BatchValue::from_cell(&b),
+                        op,
+                    );
                 }
                 if *op == BinaryOperator::Divide {
                     return crate::arithmetic::evaluate(
@@ -3582,21 +3587,6 @@ fn eval_uncached(
                         crate::vector::sqrt(value)
                     }
                 }
-                name @ ("l2_distance" | "l2_distance_sq") => {
-                    let a = recurse(values[0])?;
-                    let b = recurse(values[1])?;
-                    if a == Cell::Null || b == Cell::Null {
-                        return Ok(Cell::Null);
-                    }
-                    crate::vector::distance(a, b, name == "l2_distance_sq").map(Cell::Float)
-                }
-                name @ ("summation" | "l1_norm" | "l2_norm") => {
-                    let value = recurse(values[0])?;
-                    if value == Cell::Null {
-                        return Ok(Cell::Null);
-                    }
-                    crate::vector_metrics::unary(name, value).map(Cell::Float)
-                }
                 "normalize_l2" => {
                     let value = recurse(values[0])?;
                     if value == Cell::Null {
@@ -3604,22 +3594,14 @@ fn eval_uncached(
                     }
                     crate::vector_metrics::normalize(value)
                 }
-                name @ ("inner_product" | "cosine_similarity" | "cosine_distance") => {
-                    let a = recurse(values[0])?;
-                    let b = recurse(values[1])?;
-                    if a == Cell::Null || b == Cell::Null {
-                        return Ok(Cell::Null);
-                    }
-                    crate::vector_metrics::binary(name, a, b).map(Cell::Float)
+                name => {
+                    let metric = crate::vector_metrics::Metric::parse(name)
+                        .filter(|m| m.arity() == values.len())
+                        .ok_or_else(|| Error::unsupported("function is not implemented"))?;
+                    let left = recurse(values[0])?;
+                    let right = values.get(1).map(|arg| recurse(arg)).transpose()?;
+                    metric.eval_cells(left, right)
                 }
-                "vector_dims" => {
-                    let value = recurse(values[0])?;
-                    if value == Cell::Null {
-                        return Ok(Cell::Null);
-                    }
-                    crate::vector::dimensions(value).map(Cell::Int)
-                }
-                _ => Err(Error::unsupported("function is not implemented")),
             }
         }
         _ => Err(Error::unsupported("expression is not implemented")),
@@ -3886,7 +3868,7 @@ mod compact_filter_tests {
     #[test]
     fn signed_batch_filter_matches_row_evaluation() {
         let schema: Schema = serde_json::from_value(serde_json::json!({
-            "fields": [{"name":"v", "kind":"Int", "nullable":true}], "primary":null
+            "fields": [{"name":"v", "kind":"Int", "nullable":true}], "primary":[]
         }))
         .unwrap();
         let mut batch = crate::batch::DataBatch::new_empty(&schema, None).unwrap();
@@ -3945,6 +3927,7 @@ mod compact_filter_tests {
             evaluation_cache: None,
             validate_in_range_constants,
             spill_budget: None,
+            bound_slots_only: false,
             join_reorder_forbidden: false,
             binding_only: false,
             group_bindings: None,

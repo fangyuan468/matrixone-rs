@@ -1,13 +1,17 @@
 //! General SQL SELECT compilation into a composable PhysicalOp tree.
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use sqlparser::ast::{
     Expr, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr, JoinConstraint,
     JoinOperator, Query, SelectItem, SetExpr, TableFactor,
 };
 
-use super::physical::SpoolNode;
-use crate::types::Schema;
+use super::physical::{PhysicalPlan, SpoolNode};
+use crate::{
+    context::EvalContext,
+    storage::View,
+    types::{Column, Result, Schema},
+};
 
 mod aggregate;
 mod expr;
@@ -17,11 +21,12 @@ mod join_order;
 mod logical;
 mod select;
 mod set;
+mod source;
 mod subquery;
+mod syntax;
 #[cfg(test)]
 mod tests;
 
-pub(super) use select::{CompileMode, compile_select};
 pub(super) use subquery::{bind_subquery_for_row, describe_subquery_for_row, projection_nulls};
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -88,6 +93,7 @@ pub(super) struct SharedCompile {
     check_stored_prepare: bool,
     limited_subqueries: Option<Vec<subquery::ScopedSubquery>>,
     view_stack: Vec<String>,
+    query_meta: crate::sql::ParsedQueryMeta,
     pub(super) derived_counts: Vec<(Query, usize)>,
     pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
     pub(super) subquery_builds: Vec<SharedSubqueryBuild>,
@@ -102,10 +108,73 @@ pub(super) struct SharedSubqueryBuild {
     database: String,
     query: Query,
     binding: super::subquery::SubqueryBinding,
-    build: Arc<super::subquery::SharedBuild>,
+    build: Arc<super::physical::SharedBuild>,
+}
+
+pub(super) type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64, Vec<Option<Expr>>);
+
+pub(in crate::execute) enum CompileMode {
+    Execute,
+    Describe,
+}
+
+pub(in crate::execute) fn compile_select(
+    input: crate::sql::SelectInput<'_>,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    mode: CompileMode,
+) -> Result<Option<CompiledSelectPlan>> {
+    let query = input.query;
+    let bind_only = !matches!(mode, CompileMode::Execute);
+    // Both protocol paths compile the same plain SELECT and admit the
+    // same scoped subqueries before either can open a physical plan.
+    let view_definition = context
+        .subqueries
+        .is_some_and(|subqueries| subqueries.is_view_definition());
+    let scoped_subquery_limit = context.outer.is_none()
+        && !view_definition
+        && query.with.is_none()
+        && !crate::sql::is_multi(query)
+        && !crate::sql::has_derived_source(query)
+        && !crate::series::uses(query)
+        && source::plain_select(query).is_some_and(|select| !crate::sql::has_group_keys(select));
+    let mut shared = SharedCompile {
+        query_meta: input.meta,
+        limited_subqueries: scoped_subquery_limit.then(Vec::new),
+        check_stored_prepare: bind_only && !view_definition,
+        ..SharedCompile::default()
+    };
+    let context = EvalContext {
+        binding_only: bind_only,
+        ..context
+    };
+    shared.count_in_query(query);
+    shared.compile_query(query, view, context, cancel, None)
 }
 
 impl SharedCompile {
+    /// All query bodies, including nested view, set and dependent inputs, use
+    /// the same statement state and share the scan-ID and spool namespaces.
+    fn compile_query(
+        &mut self,
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        candidates: Option<source::ParsedSource>,
+    ) -> Result<Option<CompiledSelectPlan>> {
+        match query.body.as_ref() {
+            SetExpr::Query(_) => {
+                let mut flat = query.clone();
+                crate::sql::flatten_select(&mut flat)?;
+                self.compile_query(&flat, view, context, cancel, None)
+            }
+            SetExpr::SetOperation { .. } => set::compile(query, self, view, context, cancel),
+            _ => select::compile_plain(query, self, view, context, cancel, candidates),
+        }
+    }
+
     fn alloc_scan_id(&mut self) -> usize {
         let id = self.next_scan_id;
         self.next_scan_id += 1;
@@ -218,7 +287,7 @@ impl SharedCompile {
                     if let Some((_, count)) = self
                         .derived_counts
                         .iter_mut()
-                        .find(|(q, _)| q == subquery.as_ref())
+                        .find(|(q, _)| self.query_meta.same_plan(q, subquery))
                     {
                         *count += 1;
                     } else {
@@ -254,7 +323,7 @@ impl SharedCompile {
     fn is_shared_derived(&self, query: &Query) -> bool {
         self.derived_counts
             .iter()
-            .find(|(q, _)| q == query)
+            .find(|(q, _)| self.query_meta.same_plan(q, query))
             .is_some_and(|(_, count)| *count >= 2)
     }
 }

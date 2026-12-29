@@ -1,13 +1,14 @@
 //! Ordered cold-block scan with a second, temporary budget lane.
 use std::cell::RefCell;
 use std::sync::{
-    Arc, Condvar, Mutex,
+    Arc, Condvar,
     atomic::Ordering,
     mpsc::{SyncSender, sync_channel},
 };
 use std::time::Duration;
 
 use super::*;
+use crate::lock_order::{LockLevel, OrderedMutex};
 use crate::storage::column_engine_read::{ColdScanBlock, ScanIo, ScanSource};
 
 struct Admission {
@@ -16,11 +17,14 @@ struct Admission {
     exclusive: bool,
 }
 
-static ADMISSION: Mutex<Admission> = Mutex::new(Admission {
-    active: 0,
-    waiting: 0,
-    exclusive: false,
-});
+static ADMISSION: OrderedMutex<Admission> = OrderedMutex::new(
+    LockLevel::DualScanAdmission,
+    Admission {
+        active: 0,
+        waiting: 0,
+        exclusive: false,
+    },
+);
 static AVAILABLE: Condvar = Condvar::new();
 
 pub(super) struct BudgetUser;
@@ -34,8 +38,7 @@ impl BudgetUser {
         while state.exclusive && check_cancel(cancel).is_ok() {
             // No CPU permit is held while waiting. Cancellation is independent
             // of the completion of a synchronous read in the admitted pair.
-            (state, _) = AVAILABLE
-                .wait_timeout(state, Duration::from_millis(10))
+            (state, _) = OrderedMutex::wait_timeout(&AVAILABLE, state, Duration::from_millis(10))
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         state.waiting -= 1;

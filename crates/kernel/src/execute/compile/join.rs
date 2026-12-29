@@ -11,15 +11,18 @@ use super::{
         split_disjuncts, supported_column_kind,
     },
     join_order,
-    select::{BoundClauses, JoinTree, ParsedSelect, ParsedSource, trace_output_runtime_target},
-    subquery::CorrelatedJoinSpec,
+    source::{
+        BoundClauses, CorrelatedJoinSpec, JoinTree, ParsedSelect, ParsedSource,
+        trace_output_runtime_target,
+    },
 };
 use crate::{
     batch::SlotId,
     execute::{
-        join::{KeyLayout, NestedLoopJoinOp},
+        join::KeyLayout,
         physical::{
-            FilterOp, HashJoinOp, JoinOutputSlot, JoinType, PhysicalOp, ScanLookup, ScanOp,
+            FilterOp, HashJoinOp, JoinOutputSlot, JoinType, NestedLoopJoinOp, PhysicalOp,
+            ScanLookup, ScanOp,
         },
     },
     query::ParallelPredicate,
@@ -566,7 +569,9 @@ pub(super) fn build_leaf_node(
         prune: prune_ops,
         output_sources,
         lookup,
-        ivfflat_query: cenv.ivfflat_query.map(|query| Box::new(query.clone())),
+        ivfflat_query: cenv
+            .ivfflat_query
+            .map(|(query, rank)| (Box::new(query.clone()), rank)),
         fulltext_filter: local_where.filter(crate::fulltext::contains).map(Box::new),
         include_row_key: src.include_row_key,
     }));

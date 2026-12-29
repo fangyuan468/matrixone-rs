@@ -796,7 +796,7 @@ fn statistics_is_public_but_catalog_joins_keep_source_grants() {
         for key in ["id", "database_id", "primary_id"] {
             object.remove(key);
         }
-        object.insert("primary".into(), serde_json::Value::Null);
+        object.insert("primary".into(), serde_json::json!([]));
         object.insert("indexes".into(), serde_json::json!([]));
         db.put(
             crate::common::physical::key("databases_v1", b"information_schema"),
@@ -869,6 +869,65 @@ fn open_rejects_missing_identity_metadata_without_rewriting_format() {
         crate::common::physical::format_version(&fixture.path),
         version
     );
+}
+
+#[test]
+fn fresh_catalog_requires_creation_text_directory_and_a_single_key_layout() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+    drop(session);
+    fixture.engine.take();
+    for (table, malformed) in [
+        (
+            b"\0database_ids_v1".as_slice(),
+            Some(b"&str:u64/database-create-sql-v1".as_slice()),
+        ),
+        (b"\0database_create_sql_v1".as_slice(), None),
+    ] {
+        let saved = {
+            let db = crate::common::physical::open(&fixture.path);
+            let value = db.get(table).unwrap().unwrap();
+            if let Some(bytes) = malformed {
+                assert_eq!(value, b"&str:u64");
+                db.put(table, bytes).unwrap();
+            } else {
+                db.delete(table).unwrap();
+            }
+            value
+        };
+        assert!(Engine::open(&fixture.path).is_err());
+        let db = crate::common::physical::open(&fixture.path);
+        assert_eq!(db.get(table).unwrap().as_deref(), malformed);
+        db.put(table, saved).unwrap();
+    }
+    let key = crate::common::physical::key("catalog_v1", b"default.t");
+    let original = crate::common::physical::open(&fixture.path)
+        .get(&key)
+        .unwrap()
+        .unwrap();
+    for invalid in [serde_json::Value::Null, serde_json::json!(0)] {
+        let mut record: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        assert_eq!(record["primary"], serde_json::json!([0]));
+        record["primary"] = invalid;
+        let bad = serde_json::to_vec(&record).unwrap();
+        crate::common::physical::open(&fixture.path)
+            .put(&key, &bad)
+            .unwrap();
+        assert!(Engine::open(&fixture.path).is_err());
+        assert_eq!(
+            crate::common::physical::open(&fixture.path)
+                .get(&key)
+                .unwrap()
+                .unwrap(),
+            bad
+        );
+    }
+    crate::common::physical::open(&fixture.path)
+        .put(&key, original)
+        .unwrap();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    sql(&mut fixture.session(), "SELECT id FROM t");
 }
 
 #[test]

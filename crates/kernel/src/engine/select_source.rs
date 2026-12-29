@@ -1,5 +1,6 @@
 //! SELECT entry points shared by statement sources and subquery callers.
 use super::*;
+use crate::sql::SelectInput;
 use crate::types::Schema;
 use sqlparser::ast::{Query, SetExpr};
 
@@ -10,17 +11,24 @@ pub(super) fn select(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
-    select_with_sink(session, query, view, context, prepare, None)
+    select_with_sink(
+        session,
+        SelectInput::plain(query),
+        view,
+        context,
+        prepare,
+        None,
+    )
 }
 pub(super) fn select_with_sink(
     session: &Session,
-    query: &Query,
+    input: SelectInput<'_>,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
     column_sink: Option<&mut dyn ColumnResultSink>,
 ) -> Result<(Reply, Schema)> {
-    execute_with_sink(session, query, view, context, prepare, None, column_sink)
+    execute_with_sink(session, input, view, context, prepare, None, column_sink)
 }
 
 /// Apply the derived-query multi-source checks before any source is read.
@@ -56,7 +64,7 @@ pub(super) fn authorize_inner_sources(
             roles::authorize(
                 view,
                 principal,
-                &crate::sql::Command::Select(one, 0),
+                &crate::sql::Command::Select(one, 0, Default::default()),
                 &session.database,
                 session.secondary_roles,
                 &session.cancel,
@@ -116,17 +124,26 @@ pub(super) fn execute(
     prepare: bool,
     sink: Option<&mut crate::types::RowSink<'_>>,
 ) -> Result<(Reply, Schema)> {
-    execute_with_sink(session, query, view, context, prepare, sink, None)
+    execute_with_sink(
+        session,
+        SelectInput::plain(query),
+        view,
+        context,
+        prepare,
+        sink,
+        None,
+    )
 }
-pub(super) fn execute_with_sink(
+fn execute_with_sink(
     session: &Session,
-    query: &Query,
+    input: SelectInput<'_>,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
     sink: Option<&mut crate::types::RowSink<'_>>,
     column_sink: Option<&mut dyn ColumnResultSink>,
 ) -> Result<(Reply, Schema)> {
+    let query = input.query;
     check_cancel(&session.cancel)?;
     if !context
         .subqueries
@@ -156,7 +173,7 @@ pub(super) fn execute_with_sink(
         crate::query::lock_source(trace, view, &name)?;
     }
     crate::execute::route::Route::select_general_for_caller(
-        query,
+        input,
         view,
         Some(session.engine.system_tables()),
         context,

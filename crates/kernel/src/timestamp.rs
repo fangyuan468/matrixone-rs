@@ -41,6 +41,39 @@ fn parse_canonical(value: &str) -> Result<NaiveDateTime> {
     Ok(result)
 }
 
+// Only calendars with an exact, lossless microsecond representation qualify.
+// In particular, chrono's leap second would alias the following second.
+pub(crate) fn calendar_micros(value: &str) -> Option<i64> {
+    if !crate::date::valid_canonical_calendar(value, Some(6)) {
+        return None;
+    }
+    let b = value.as_bytes();
+    let pair = |i: usize| u32::from(b[i] - b'0') * 10 + u32::from(b[i + 1] - b'0');
+    let date = chrono::NaiveDate::from_ymd_opt((pair(0) * 100 + pair(2)) as i32, pair(5), pair(8))?;
+    let fraction = pair(20) * 10_000 + pair(22) * 100 + pair(24);
+    Some(
+        date.and_hms_micro_opt(pair(11), pair(14), pair(17), fraction)?
+            .and_utc()
+            .timestamp_micros(),
+    )
+}
+
+fn from_micros(micros: i64) -> NaiveDateTime {
+    chrono::DateTime::from_timestamp_micros(micros)
+        .expect("microseconds from a validated calendar")
+        .naive_utc()
+}
+
+pub(crate) fn calendar_bytes(micros: i64) -> [u8; 26] {
+    let mut bytes = [0; 26];
+    write_calendar(from_micros(micros), &mut bytes[..]);
+    bytes
+}
+
+pub(crate) fn calendar_text(micros: i64) -> String {
+    String::from_utf8(calendar_bytes(micros).to_vec()).expect("calendar ASCII")
+}
+
 pub(crate) fn assignment(value: Cell, scale: usize, zone: &TimeZone) -> Result<Cell> {
     let is_instant = matches!(value, Cell::Timestamp(_));
     let input = match value {
@@ -102,7 +135,17 @@ pub(crate) fn display(value: &str, zone: &TimeZone) -> Result<String> {
     Ok(String::from_utf8(bytes).expect("calendar ASCII"))
 }
 pub(crate) fn write_display(value: &str, zone: Option<&TimeZone>, out: &mut Vec<u8>) -> Result<()> {
-    let utc = parse_canonical(value)?;
+    write_local(parse_canonical(value)?, zone, out)
+}
+
+pub(crate) fn write_micros(micros: i64, zone: Option<&TimeZone>, out: &mut Vec<u8>) -> Result<()> {
+    let utc = chrono::DateTime::from_timestamp_micros(micros)
+        .ok_or_else(|| storage("invalid calendar microseconds"))?
+        .naive_utc();
+    write_local(utc, zone, out)
+}
+
+fn write_local(utc: NaiveDateTime, zone: Option<&TimeZone>, out: &mut Vec<u8>) -> Result<()> {
     let local = zone.map_or(utc, |z| z.local_from_utc(utc));
     if !(1..=9999).contains(&local.year()) {
         return Err(Error::unsupported(

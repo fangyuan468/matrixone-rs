@@ -153,12 +153,12 @@ fn byte_codecs_compose_in_dml_aggregates_and_prepared_queries_without_partial_wr
         sql(&mut s, "SELECT s,HEX(b) FROM codecs ORDER BY id").rows,
         before
     );
-    for query in [
+    for ddl in [
         "CREATE VIEW av AS SELECT ASCII(s) FROM codecs",
         "CREATE VIEW ov AS SELECT ORD(s) FROM codecs",
         "CREATE VIEW cv AS SELECT CHAR(n) FROM codecs",
         "CREATE VIEW uv AS SELECT UNHEX(s) FROM codecs",
     ] {
-        assert!(s.execute(query, &[], false).is_err(), "{query}");
+        crate::common::check_view(&mut s, ddl);
     }
 }

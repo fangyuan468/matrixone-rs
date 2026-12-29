@@ -10,26 +10,28 @@ use crate::execute::expression::{BoundExpr, EvalEnv};
 use crate::execute::scheduler::Coordinator;
 #[cfg(test)]
 use crate::execute::spill;
-use crate::execute::subquery::{SubqueryPlan, SubqueryRuntime, SubqueryState};
 use crate::sequences::Sequences;
 use crate::storage::View;
 use crate::types::{Cell, Reply, Result, Schema, bad, check_cancel};
 
 mod aggregate;
 mod hash_join;
+mod nested_loop;
 mod pipeline;
 mod runtime_filter;
 mod scan;
+mod set;
 mod sort;
+mod subquery;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use pipeline::execute_one_row;
 
-pub(super) use super::join::NestedLoopJoinOp;
-pub(super) use super::set::SetOp;
 pub(super) use aggregate::{AggregateSpec, HashAggregateOp};
 pub(super) use hash_join::{HashJoinOp, JoinOutputSlot, JoinType, filter_join_chunk};
+pub(super) use nested_loop::NestedLoopJoinOp;
 pub(super) use pipeline::{
     ApplyOp, DerivedOp, FilterOp, LimitOp, ProjectOp, SpoolNode, TableFunctionOp,
 };
@@ -39,7 +41,12 @@ pub(crate) use pipeline::{
 };
 pub(super) use runtime_filter::{KeyRangeBloom, RuntimeFilterTable, RuntimeTarget};
 pub(super) use scan::{ScanLookup, ScanOp};
-pub(super) use sort::{SortOp, WindowOp};
+pub(super) use set::{SetBranch, SetOp};
+pub(super) use sort::SortOp;
+pub(super) use subquery::{
+    DependentPlan, SharedBuild, SubqueryPlan, SubqueryRuntime, SubqueryState,
+};
+pub(super) use window::WindowOp;
 
 pub(crate) const CHUNK_ROWS: usize = 1024;
 const JOIN_SPILL_THRESHOLD_BYTES: usize = 224 * 1024 * 1024;
@@ -434,14 +441,14 @@ pub(super) enum PhysicalOp {
     Apply(Box<ApplyOp>),
     TableFunction(Box<TableFunctionOp>),
     Derived(Box<DerivedOp>),
-    Set(Box<super::set::SetOp>),
+    Set(Box<SetOp>),
     ColumnScan(Box<ScanOp>),
     Filter(FilterOp),
     Project(ProjectOp),
     Limit(LimitOp),
     Spool(Arc<SpoolNode>),
     HashJoin(Box<HashJoinOp>),
-    NestedLoopJoin(Box<super::join::NestedLoopJoinOp>),
+    NestedLoopJoin(Box<NestedLoopJoinOp>),
     HashAggregate(HashAggregateOp),
     Window(Box<WindowOp>),
     Sort(SortOp),
@@ -592,20 +599,7 @@ pub(super) fn is_limit_stopped(exec: &ExecContext<'_, '_, '_>) -> bool {
         .is_some_and(|stop| stop.load(AtomicOrdering::Relaxed))
 }
 
-fn cell_payload_bytes(cell: &Cell) -> usize {
-    match cell {
-        Cell::Decimal(s)
-        | Cell::Date(s)
-        | Cell::DateTime(s)
-        | Cell::Timestamp(s)
-        | Cell::Text(s)
-        | Cell::Json(s) => s.len(),
-        Cell::Binary(b) => b.len(),
-        Cell::Vector(v) => v.len() * std::mem::size_of::<f32>(),
-        Cell::Vector64(v) => v.len() * std::mem::size_of::<f64>(),
-        _ => 0,
-    }
-}
+use crate::types::row_cell_payload;
 
 pub(super) struct ChunkGather<'a> {
     schema: Schema,
@@ -643,11 +637,26 @@ impl<'a> ChunkGather<'a> {
         &mut self,
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-        fill: impl FnOnce(&mut DataBatch, &mut usize) -> Result<()>,
+        fill: impl FnOnce(&mut DataBatch, &mut dyn FnMut(usize) -> Result<()>) -> Result<()>,
     ) -> Result<()> {
         self.ensure_batch()?;
-        let (batch, _) = self.batch.as_mut().unwrap();
-        fill(batch, &mut self.payload_bytes)?;
+        let (batch, ticket) = self.batch.as_mut().unwrap();
+        fill(batch, &mut |bytes| {
+            if bytes != 0 {
+                let next = self
+                    .payload_bytes
+                    .checked_add(bytes)
+                    .ok_or_else(|| crate::types::Error::resource("gather payload overflow"))?;
+                ticket.resize(DataBatch::scan_allocation_bound(
+                    &self.schema,
+                    self.schema.fields.len(),
+                    CHUNK_ROWS,
+                    next,
+                )?)?;
+                self.payload_bytes = next;
+            }
+            Ok(())
+        })?;
         batch.finish_projected_row();
         if batch.rows() == CHUNK_ROWS || self.payload_bytes >= 1_048_576 {
             self.flush(cancel, sink)?;
@@ -661,26 +670,13 @@ impl<'a> ChunkGather<'a> {
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        self.ensure_batch()?;
-        let added_payload = values.iter().map(cell_payload_bytes).sum::<usize>();
-        self.payload_bytes = self.payload_bytes.saturating_add(added_payload);
-        let (batch, ticket) = self.batch.as_mut().unwrap();
-        if added_payload != 0 {
-            ticket.resize(DataBatch::scan_allocation_bound(
-                &self.schema,
-                self.schema.fields.len(),
-                CHUNK_ROWS,
-                self.payload_bytes,
-            )?)?;
-        }
-        for (slot, value) in values.iter().enumerate() {
-            batch.push_projected_exec_value(slot, value)?;
-        }
-        batch.finish_projected_row();
-        if batch.rows() == CHUNK_ROWS || self.payload_bytes >= 1_048_576 {
-            self.flush(cancel, sink)?;
-        }
-        Ok(())
+        self.push_row_with(cancel, sink, |batch, charge| {
+            charge(values.iter().map(row_cell_payload).sum())?;
+            for (slot, value) in values.iter().enumerate() {
+                batch.push_projected_exec_value(slot, value)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn flush(

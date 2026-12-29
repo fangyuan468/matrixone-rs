@@ -30,7 +30,7 @@ pub(super) fn execute(
         _ => "",
     };
     if first.eq_ignore_ascii_case("prepare") {
-        let tokens: Vec<_> = crate::sql::tokenize(sql, false)?
+        let tokens: Vec<_> = crate::sql::tokenize(sql)?
             .into_iter()
             .filter(|token| !matches!(token.token, Token::Whitespace(_)))
             .collect();
@@ -327,6 +327,7 @@ fn evaluate_in_view(
         evaluation_cache: Some(&evaluation_cache),
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
+        bound_slots_only: false,
         join_reorder_forbidden: false,
         binding_only: false,
         group_bindings: None,

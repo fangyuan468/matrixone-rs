@@ -1,16 +1,15 @@
 //! Typed column batches shared by storage scans and compiled execution.
 pub(crate) mod column_result;
+mod compact;
+use compact::{ArrayColumn, CalendarColumn};
 pub(crate) mod lease;
 use crate::decimal::FixedDecimal;
 use crate::types::*;
-use serde::de::{Error as _, Visitor};
-use serde::{Deserialize, Deserializer};
 
 pub(crate) const BATCH_ROWS: usize = 1024;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, serde::Serialize, Deserialize)]
-pub(crate) enum DecimalValue {
+enum DecimalValue {
     Fixed(FixedDecimal),
     Wide(String),
 }
@@ -29,7 +28,29 @@ pub(crate) struct VectorData<T> {
     validity: Option<Vec<u64>>,
 }
 
-impl<T: Default> VectorData<T> {
+// A missing bitmap means every row is present. Allocate only at the first NULL.
+fn push_validity(validity: &mut Option<Vec<u64>>, row: usize, present: bool) {
+    if !present && validity.is_none() {
+        *validity = Some(vec![u64::MAX; row.div_ceil(64)]);
+    }
+    if let Some(bits) = validity {
+        if row.is_multiple_of(64) {
+            bits.push(0);
+        }
+        let mask = 1 << (row % 64);
+        if present {
+            bits[row / 64] |= mask;
+        } else {
+            bits[row / 64] &= !mask;
+        }
+    }
+}
+
+fn is_valid(validity: Option<&[u64]>, row: usize) -> bool {
+    validity.is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
+}
+
+impl<T> VectorData<T> {
     fn new(capacity: usize) -> Self {
         Self {
             values: Vec::with_capacity(capacity),
@@ -37,21 +58,11 @@ impl<T: Default> VectorData<T> {
         }
     }
 
-    fn push(&mut self, value: Option<T>) {
-        let row = self.values.len();
-        if value.is_none() && self.validity.is_none() {
-            self.validity = Some(vec![u64::MAX; row.div_ceil(64)]);
-        }
-        if let Some(bits) = &mut self.validity {
-            if row.is_multiple_of(64) {
-                bits.push(0);
-            }
-            if value.is_some() {
-                bits[row / 64] |= 1 << (row % 64);
-            } else {
-                bits[row / 64] &= !(1 << (row % 64));
-            }
-        }
+    fn push(&mut self, value: Option<T>)
+    where
+        T: Default,
+    {
+        push_validity(&mut self.validity, self.values.len(), value.is_some());
         self.values.push(value.unwrap_or_default());
     }
 
@@ -60,68 +71,41 @@ impl<T: Default> VectorData<T> {
             .values
             .get(row)
             .ok_or_else(|| bad("invalid batch row reference"))?;
-        Ok(self.is_valid(row).then_some(value))
-    }
-}
-
-impl<T> VectorData<T> {
-    fn is_valid(&self, row: usize) -> bool {
-        self.validity
-            .as_ref()
-            .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
+        Ok(is_valid(self.validity.as_deref(), row).then_some(value))
     }
 
-    fn set_validity(&mut self, validity: &[bool]) {
-        if validity.iter().all(|valid| *valid) {
-            self.validity = None;
-        } else {
-            let mut bits = vec![0; validity.len().div_ceil(64)];
-            for (i, valid) in validity.iter().enumerate() {
-                if *valid {
-                    bits[i / 64] |= 1 << (i % 64);
+    fn convert<U: Default>(&mut self, mut convert: impl FnMut(&T) -> U) -> VectorData<U> {
+        let values = self
+            .values
+            .iter()
+            .enumerate()
+            .map(|(row, value)| {
+                if is_valid(self.validity.as_deref(), row) {
+                    convert(value)
+                } else {
+                    U::default()
                 }
-            }
-            self.validity = Some(bits);
+            })
+            .collect();
+        VectorData {
+            values,
+            validity: self.validity.take(),
         }
     }
 }
 
-impl<T: serde::Serialize> serde::Serialize for VectorData<T> {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("VectorData", 2)?;
-        state.serialize_field("values", &self.values)?;
-        let validity: Vec<bool> = (0..self.values.len()).map(|i| self.is_valid(i)).collect();
-        state.serialize_field("validity", &validity)?;
-        state.end()
+impl VectorData<Cell> {
+    fn push_cell(&mut self, value: Cell) {
+        push_validity(
+            &mut self.validity,
+            self.values.len(),
+            !matches!(value, Cell::Null),
+        );
+        self.values.push(value);
     }
 }
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for VectorData<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Legacy<T> {
-            values: Vec<T>,
-            validity: Vec<bool>,
-        }
-        let legacy = Legacy::deserialize(deserializer)?;
-        if legacy.values.len() != legacy.validity.len() {
-            return Err(D::Error::custom("invalid batch column length"));
-        }
-        let mut data = Self {
-            values: legacy.values,
-            validity: None,
-        };
-        data.set_validity(&legacy.validity);
-        Ok(data)
-    }
-}
-
-// The JSON representation of row-store blocks remains VectorData<String>.
-// These views are an in-memory representation only.
+// Short UTF-8 strings are inline. Longer strings share one byte arena.
 #[derive(Clone, Copy)]
 struct StringView {
     len: u32,
@@ -155,27 +139,8 @@ impl StringColumn {
         self.views.len()
     }
 
-    fn valid(&self, row: usize) -> bool {
-        self.validity
-            .as_ref()
-            .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
-    }
-
     pub(crate) fn push(&mut self, value: Option<&str>) {
-        let row = self.views.len();
-        if value.is_none() && self.validity.is_none() {
-            self.validity = Some(vec![u64::MAX; row.div_ceil(64)]);
-        }
-        if let Some(bits) = &mut self.validity {
-            if row.is_multiple_of(64) {
-                bits.push(0);
-            }
-            if value.is_some() {
-                bits[row / 64] |= 1 << (row % 64);
-            } else {
-                bits[row / 64] &= !(1 << (row % 64));
-            }
-        }
+        push_validity(&mut self.validity, self.views.len(), value.is_some());
         let value = value.unwrap_or("");
         let mut bytes = [0; 12];
         let len = u32::try_from(value.len()).unwrap_or(u32::MAX);
@@ -202,7 +167,7 @@ impl StringColumn {
             .views
             .get(row)
             .ok_or_else(|| bad("invalid batch row reference"))?;
-        if !self.valid(row) {
+        if !is_valid(self.validity.as_deref(), row) {
             return Ok(None);
         }
         let len = view.len as usize;
@@ -220,95 +185,22 @@ impl StringColumn {
     }
 }
 
-impl serde::Serialize for StringColumn {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("VectorData", 2)?;
-        let values: Vec<&str> = (0..self.views.len())
-            .map(|row| self.get(row).expect("valid string column").unwrap_or(""))
-            .collect();
-        let validity: Vec<bool> = (0..self.views.len()).map(|row| self.valid(row)).collect();
-        state.serialize_field("values", &values)?;
-        state.serialize_field("validity", &validity)?;
-        state.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for StringColumn {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let legacy = VectorData::<String>::deserialize(deserializer)?;
-        let mut column = Self::new(legacy.values.len());
-        for (row, value) in legacy.values.iter().enumerate() {
-            column.push(legacy.is_valid(row).then_some(value.as_str()));
-        }
-        Ok(column)
-    }
-}
-
-pub(crate) struct CompactData<T> {
-    values: Vec<T>,
-    validity: Option<Vec<u64>>,
-}
-
-impl<T: Default> CompactData<T> {
-    fn new(capacity: usize) -> Self {
-        Self {
-            values: Vec::with_capacity(capacity),
-            validity: None,
-        }
-    }
-
-    fn push(&mut self, value: Option<T>) {
-        let row = self.values.len();
-        if value.is_none() && self.validity.is_none() {
-            self.validity = Some(vec![u64::MAX; row.div_ceil(64)]);
-        }
-        if let Some(bits) = &mut self.validity {
-            if row.is_multiple_of(64) {
-                bits.push(0);
-            }
-            if value.is_some() {
-                bits[row / 64] |= 1 << (row % 64);
-            } else {
-                bits[row / 64] &= !(1 << (row % 64));
-            }
-        }
-        self.values.push(value.unwrap_or_default());
-    }
-
-    fn get(&self, row: usize) -> Result<Option<&T>> {
-        let value = self
-            .values
-            .get(row)
-            .ok_or_else(|| bad("invalid batch row reference"))?;
-        Ok(self
-            .validity
-            .as_ref()
-            .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
-            .then_some(value))
-    }
-}
-
-// Temporary vectors for directly decoded fixed-width MCOL columns. Legacy
-// row-store vectors remain unchanged for packed.rs and persisted formats.
+// Direct decoding of fixed-width MCOL columns shares the batch storage.
 pub(crate) enum CompactFixedColumn {
-    Int(CompactData<i64>),
-    UInt(CompactData<u64>),
-    Float(CompactData<f64>),
-    Time(CompactData<i64>),
+    Int(VectorData<i64>),
+    UInt(VectorData<u64>),
+    Float(VectorData<f64>),
+    Time(VectorData<i64>),
     Date(DateColumn),
-    Decimal64(CompactData<i64>, usize),
-    Decimal128(CompactData<i128>, usize),
+    Decimal64(VectorData<i64>, usize),
+    Decimal128(VectorData<i128>, usize),
 }
 
 impl CompactFixedColumn {
     pub(crate) fn decoded_value_bytes(&self) -> usize {
         match self {
             Self::Date(DateColumn::Days(v)) => v.values.len().saturating_mul(4),
-            Self::Date(DateColumn::Legacy(v)) => v.values.iter().map(String::len).sum(),
+            Self::Date(DateColumn::Text(v)) => v.values.iter().map(String::len).sum(),
             Self::Decimal128(v, _) => v.values.len().saturating_mul(16),
             _ => self.len().saturating_mul(8),
         }
@@ -316,7 +208,7 @@ impl CompactFixedColumn {
 
     pub(crate) fn new(kind: &Kind, capacity: usize) -> Option<Self> {
         Some(match kind {
-            Kind::Uint64 => Self::UInt(CompactData::new(capacity)),
+            Kind::Uint64 => Self::UInt(VectorData::new(capacity)),
             Kind::Bool
             | Kind::Int
             | Kind::Int32
@@ -326,15 +218,15 @@ impl CompactFixedColumn {
             | Kind::Uint32
             | Kind::Uint24
             | Kind::Uint16
-            | Kind::Uint8 => Self::Int(CompactData::new(capacity)),
-            Kind::Float | Kind::Float32 => Self::Float(CompactData::new(capacity)),
-            Kind::Time(_) => Self::Time(CompactData::new(capacity)),
+            | Kind::Uint8 => Self::Int(VectorData::new(capacity)),
+            Kind::Float | Kind::Float32 => Self::Float(VectorData::new(capacity)),
+            Kind::Time(_) => Self::Time(VectorData::new(capacity)),
             Kind::Date => Self::Date(DateColumn::new(capacity)),
             Kind::Decimal(p, scale) if (1..=18).contains(p) && scale <= p => {
-                Self::Decimal64(CompactData::new(capacity), *scale)
+                Self::Decimal64(VectorData::new(capacity), *scale)
             }
             Kind::Decimal(p, scale) if (19..=38).contains(p) && scale <= p => {
-                Self::Decimal128(CompactData::new(capacity), *scale)
+                Self::Decimal128(VectorData::new(capacity), *scale)
             }
             _ => return None,
         })
@@ -407,8 +299,8 @@ impl CompactFixedColumn {
     }
 }
 
-// Days are counted from the proleptic Gregorian CE origin. Noncanonical
-// legacy dates retain their original bytes and ordering in the legacy column.
+// Days are counted from the proleptic Gregorian CE origin. Zero dates and
+// other noncanonical values require a lossless text column.
 pub(crate) fn canonical_date_days(text: &str) -> Option<i32> {
     use chrono::Datelike;
     let bytes = text.as_bytes();
@@ -452,7 +344,7 @@ pub fn format_date_days(days: i32, out: &mut [u8; 10]) {
 
 pub(crate) enum DateColumn {
     Days(VectorData<i32>),
-    Legacy(VectorData<String>),
+    Text(VectorData<String>),
 }
 
 impl DateColumn {
@@ -462,7 +354,7 @@ impl DateColumn {
     fn len(&self) -> usize {
         match self {
             Self::Days(v) => v.values.len(),
-            Self::Legacy(v) => v.values.len(),
+            Self::Text(v) => v.values.len(),
         }
     }
     fn value(&self, row: usize) -> Result<BatchValue<'_>> {
@@ -470,72 +362,40 @@ impl DateColumn {
             Self::Days(v) => v
                 .get(row)?
                 .map_or(BatchValue::Null, |v| BatchValue::DateDays(*v)),
-            Self::Legacy(v) => v
+            Self::Text(v) => v
                 .get(row)?
                 .map_or(BatchValue::Null, |v| BatchValue::Date(v)),
         })
     }
-    fn legacy(&self) -> VectorData<String> {
-        let mut out = VectorData::new(self.len());
-        for row in 0..self.len() {
-            out.push(match self.value(row).expect("valid date column") {
-                BatchValue::Null => None,
-                BatchValue::DateDays(v) => Some(date_from_days(v)),
-                BatchValue::Date(v) => Some(v.to_owned()),
-                _ => unreachable!(),
-            });
-        }
-        out
-    }
     fn push(&mut self, value: Option<&str>) {
         match (&mut *self, value) {
-            (Self::Days(v), None) => {
-                v.push(None);
-                return;
-            }
+            (Self::Text(v), value) => v.push(value.map(str::to_owned)),
+            (Self::Days(v), None) => v.push(None),
             (Self::Days(v), Some(text)) => {
                 if let Some(days) = canonical_date_days(text) {
                     v.push(Some(days));
-                    return;
+                } else {
+                    let mut values = v.convert(|day| date_from_days(*day));
+                    values.push(Some(text.to_owned()));
+                    *self = Self::Text(values);
                 }
             }
-            (Self::Legacy(v), value) => {
-                v.push(value.map(str::to_owned));
-                return;
-            }
         }
-        let mut legacy = self.legacy();
-        legacy.push(value.map(str::to_owned));
-        *self = Self::Legacy(legacy);
     }
     fn push_days(&mut self, days: i32) {
         match self {
             Self::Days(v) => v.push(Some(days)),
-            Self::Legacy(v) => v.push(Some(date_from_days(days))),
+            Self::Text(v) => v.push(Some(date_from_days(days))),
         }
     }
 }
 
-impl serde::Serialize for DateColumn {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&self.legacy(), serializer)
-    }
-}
-impl<'de> Deserialize<'de> for DateColumn {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        VectorData::deserialize(deserializer).map(Self::Legacy)
-    }
-}
-
-// Fixed-width decimal columns retain a legacy representation when values have
-// mixed scales, exceed the chosen width, or require arbitrary precision.
+// Mixed scales and values wider than the chosen coefficient need per-value
+// scale or a lossless decimal string.
 enum DecimalColumn {
     Narrow(VectorData<i64>, usize),
     Fixed(VectorData<i128>, usize),
-    Legacy(VectorData<DecimalValue>),
+    Mixed(VectorData<DecimalValue>),
 }
 
 impl DecimalColumn {
@@ -547,7 +407,7 @@ impl DecimalColumn {
             Kind::Decimal(p, scale) if (19..=38).contains(p) && scale <= p => {
                 Self::Fixed(VectorData::new(capacity), *scale)
             }
-            _ => Self::Legacy(VectorData::new(capacity)),
+            _ => Self::Mixed(VectorData::new(capacity)),
         }
     }
 
@@ -555,7 +415,7 @@ impl DecimalColumn {
         match self {
             Self::Narrow(v, _) => v.values.len(),
             Self::Fixed(v, _) => v.values.len(),
-            Self::Legacy(v) => v.values.len(),
+            Self::Mixed(v) => v.values.len(),
         }
     }
 
@@ -573,7 +433,7 @@ impl DecimalColumn {
                     scale: *scale,
                 })
             }),
-            Self::Legacy(v) => match v.get(row)? {
+            Self::Mixed(v) => match v.get(row)? {
                 None => BatchValue::Null,
                 Some(DecimalValue::Fixed(v)) => BatchValue::Decimal(*v),
                 Some(DecimalValue::Wide(v)) => BatchValue::DecimalText(v),
@@ -581,70 +441,48 @@ impl DecimalColumn {
         })
     }
 
-    fn legacy(&self) -> VectorData<DecimalValue> {
-        let mut out = VectorData::new(self.len());
-        for row in 0..self.len() {
-            out.push(match self.value(row).expect("valid decimal column") {
-                BatchValue::Null => None,
-                BatchValue::Decimal(v) => Some(DecimalValue::Fixed(v)),
-                BatchValue::DecimalText(v) => Some(DecimalValue::Wide(v.to_owned())),
-                _ => unreachable!(),
-            });
-        }
-        out
-    }
-
     fn push(&mut self, value: Option<DecimalValue>) {
-        match (&mut *self, &value) {
-            (Self::Narrow(v, _), None) => {
-                v.push(None);
-                return;
-            }
-            (Self::Fixed(v, _), None) => {
-                v.push(None);
-                return;
-            }
-            (Self::Legacy(v), _) => {
-                v.push(value);
-                return;
-            }
-            (Self::Narrow(v, scale), Some(DecimalValue::Fixed(n))) if *scale == n.scale => {
-                if let Ok(n) = i64::try_from(n.coefficient) {
-                    v.push(Some(n));
-                    return;
+        let mut mixed = match self {
+            Self::Mixed(v) => return v.push(value),
+            Self::Narrow(v, scale) => {
+                let Some(ref decimal) = value else {
+                    return v.push(None);
+                };
+                if let DecimalValue::Fixed(n) = decimal
+                    && n.scale == *scale
+                    && let Ok(coefficient) = i64::try_from(n.coefficient)
+                {
+                    return v.push(Some(coefficient));
                 }
+                v.convert(|n| {
+                    DecimalValue::Fixed(FixedDecimal {
+                        coefficient: i128::from(*n),
+                        scale: *scale,
+                    })
+                })
             }
-            (Self::Fixed(v, scale), Some(DecimalValue::Fixed(n))) if *scale == n.scale => {
-                v.push(Some(n.coefficient));
-                return;
+            Self::Fixed(v, scale) => {
+                let Some(ref decimal) = value else {
+                    return v.push(None);
+                };
+                if let DecimalValue::Fixed(n) = decimal
+                    && n.scale == *scale
+                {
+                    return v.push(Some(n.coefficient));
+                }
+                v.convert(|n| {
+                    DecimalValue::Fixed(FixedDecimal {
+                        coefficient: *n,
+                        scale: *scale,
+                    })
+                })
             }
-            _ => {}
-        }
-        let mut legacy = self.legacy();
-        legacy.push(value);
-        *self = Self::Legacy(legacy);
+        };
+        mixed.push(value);
+        *self = Self::Mixed(mixed);
     }
 }
 
-impl serde::Serialize for DecimalColumn {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&self.legacy(), serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for DecimalColumn {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        VectorData::deserialize(deserializer).map(Self::Legacy)
-    }
-}
-
-#[derive(Default, serde::Serialize, Deserialize)]
-struct RawCell(Option<Cell>);
-
-#[derive(serde::Serialize, Deserialize)]
 enum Vector {
     Ignored,
     Int(VectorData<i64>),
@@ -652,15 +490,15 @@ enum Vector {
     Float(VectorData<f64>),
     Decimal(DecimalColumn),
     Date(DateColumn),
-    DateTime(VectorData<String>),
-    Timestamp(VectorData<String>),
+    DateTime(CalendarColumn),
+    Timestamp(CalendarColumn),
     Time(VectorData<i64>),
     Text(StringColumn),
-    Binary(VectorData<RawCell>),
-    Json(VectorData<RawCell>),
-    Float32(VectorData<RawCell>),
-    Vector64(VectorData<RawCell>),
-    Projected(VectorData<RawCell>),
+    Binary(ArrayColumn<u8>),
+    Json(StringColumn),
+    Float32(ArrayColumn<f32>),
+    Vector64(ArrayColumn<f64>),
+    Projected(VectorData<Cell>),
 }
 
 pub(crate) enum FixedColumnSlice<'a> {
@@ -719,18 +557,20 @@ impl Vector {
             Self::UInt(v) => Some(v.validity.as_deref()),
             Self::Float(v) => Some(v.validity.as_deref()),
             Self::Date(DateColumn::Days(v)) => Some(v.validity.as_deref()),
-            Self::Date(DateColumn::Legacy(v)) | Self::DateTime(v) | Self::Timestamp(v) => {
-                Some(v.validity.as_deref())
-            }
+            Self::Date(DateColumn::Text(v)) => Some(v.validity.as_deref()),
+            Self::DateTime(CalendarColumn::Micros(v))
+            | Self::Timestamp(CalendarColumn::Micros(v)) => Some(v.validity.as_deref()),
+            Self::DateTime(CalendarColumn::Text(v))
+            | Self::Timestamp(CalendarColumn::Text(v))
+            | Self::Text(v)
+            | Self::Json(v) => Some(v.validity.as_deref()),
             Self::Decimal(DecimalColumn::Narrow(v, _)) => Some(v.validity.as_deref()),
             Self::Decimal(DecimalColumn::Fixed(v, _)) => Some(v.validity.as_deref()),
-            Self::Decimal(DecimalColumn::Legacy(v)) => Some(v.validity.as_deref()),
-            Self::Text(v) => Some(v.validity.as_deref()),
-            Self::Binary(v)
-            | Self::Json(v)
-            | Self::Float32(v)
-            | Self::Vector64(v)
-            | Self::Projected(v) => Some(v.validity.as_deref()),
+            Self::Decimal(DecimalColumn::Mixed(v)) => Some(v.validity.as_deref()),
+            Self::Binary(v) => Some(v.validity.as_deref()),
+            Self::Float32(v) => Some(v.validity.as_deref()),
+            Self::Vector64(v) => Some(v.validity.as_deref()),
+            Self::Projected(v) => Some(v.validity.as_deref()),
         }
     }
 
@@ -742,14 +582,14 @@ impl Vector {
             Self::Float(values) => values.values.len(),
             Self::Decimal(values) => values.len(),
             Self::Date(values) => values.len(),
-            Self::DateTime(values) => values.values.len(),
-            Self::Timestamp(values) => values.values.len(),
+            Self::DateTime(values) => values.len(),
+            Self::Timestamp(values) => values.len(),
             Self::Time(values) => values.values.len(),
-            Self::Text(values) => values.views.len(),
-            Self::Binary(values) => values.values.len(),
-            Self::Json(values) => values.values.len(),
-            Self::Float32(values) => values.values.len(),
-            Self::Vector64(values) | Self::Projected(values) => values.values.len(),
+            Self::Text(values) | Self::Json(values) => values.len(),
+            Self::Binary(values) => values.rows,
+            Self::Float32(values) => values.rows,
+            Self::Vector64(values) => values.rows,
+            Self::Projected(values) => values.values.len(),
         }
     }
 
@@ -773,60 +613,50 @@ impl Vector {
             Kind::Float | Kind::Float32 => Self::Float(VectorData::new(capacity)),
             Kind::Decimal(_, _) => Self::Decimal(DecimalColumn::new(kind, capacity)),
             Kind::Date => Self::Date(DateColumn::new(capacity)),
-            Kind::DateTime(_) => Self::DateTime(VectorData::new(capacity)),
-            Kind::Timestamp(_) => Self::Timestamp(VectorData::new(capacity)),
+            Kind::DateTime(_) => Self::DateTime(CalendarColumn::new(capacity)),
+            Kind::Timestamp(_) => Self::Timestamp(CalendarColumn::new(capacity)),
             Kind::Time(_) => Self::Time(VectorData::new(capacity)),
             kind if kind.is_text() => Self::Text(StringColumn::new(capacity)),
-            Kind::Json => Self::Json(VectorData::new(capacity)),
-            Kind::Vector(_) => Self::Float32(VectorData::new(capacity)),
-            Kind::Vector64(_) => Self::Vector64(VectorData::new(capacity)),
-            kind if kind.is_binary() => Self::Binary(VectorData::new(capacity)),
+            Kind::Json => Self::Json(StringColumn::new(capacity)),
+            Kind::Vector(dim) => Self::Float32(ArrayColumn::new(*dim)),
+            Kind::Vector64(dim) => Self::Vector64(ArrayColumn::new(*dim)),
+            kind if kind.is_binary() => Self::Binary(ArrayColumn::new(0)),
             _ => return None,
         })
     }
 
-    fn push(&mut self, value: StoredValue) -> std::result::Result<(), String> {
-        let mismatch = || "persisted value does not match the batch column type".to_string();
+    fn push(&mut self, value: &Cell) -> Result<()> {
         match (self, value) {
-            (Self::Int(values), StoredValue::Null) => values.push(None),
-            (Self::Int(values), StoredValue::Int(value)) => values.push(Some(value)),
-            (Self::UInt(values), StoredValue::Null) => values.push(None),
-            (Self::UInt(values), StoredValue::UInt(value)) => values.push(Some(value)),
-            (Self::Float(values), StoredValue::Null) => values.push(None),
-            (Self::Float(values), StoredValue::Float(value)) => values.push(Some(value)),
-            (Self::Decimal(values), StoredValue::Null) => values.push(None),
-            (Self::Decimal(values), StoredValue::Decimal(value)) => values.push(Some(value.0)),
-            (Self::Date(values), StoredValue::Null) => values.push(None),
-            (Self::Date(values), StoredValue::Date(value)) => values.push(Some(&value)),
-            (Self::DateTime(values), StoredValue::Null) => values.push(None),
-            (Self::DateTime(values), StoredValue::DateTime(value)) => values.push(Some(value)),
-            (Self::Timestamp(values), StoredValue::Null) => values.push(None),
-            (Self::Timestamp(values), StoredValue::Timestamp(value)) => values.push(Some(value)),
-            (Self::Time(values), StoredValue::Null) => values.push(None),
-            (Self::Time(values), StoredValue::Time(value)) => values.push(Some(value)),
-            (Self::Text(values), StoredValue::Null) => values.push(None),
-            (Self::Text(values), StoredValue::Text(value)) => values.push(Some(&value)),
-            (
-                Self::Binary(values)
-                | Self::Json(values)
-                | Self::Float32(values)
-                | Self::Vector64(values),
-                StoredValue::Null,
-            ) => values.push(None),
-            (Self::Json(values), StoredValue::Json(v)) => {
-                values.push(Some(RawCell(Some(Cell::Json(v)))))
+            (Self::Int(v) | Self::Time(v), Cell::Null) => v.push(None),
+            (Self::Int(v), Cell::Int(n)) | (Self::Time(v), Cell::Time(n)) => v.push(Some(*n)),
+            (Self::UInt(v), Cell::Null) => v.push(None),
+            (Self::UInt(v), Cell::UInt(n)) => v.push(Some(*n)),
+            (Self::Float(v), Cell::Null) => v.push(None),
+            (Self::Float(v), Cell::Float(n)) => v.push(Some(*n)),
+            (Self::Decimal(v), Cell::Null) => v.push(None),
+            (Self::Decimal(v), Cell::Decimal(text)) => v.push(Some(
+                FixedDecimal::parse(text)
+                    .map(DecimalValue::Fixed)
+                    .unwrap_or_else(|| DecimalValue::Wide(text.clone())),
+            )),
+            (Self::Date(v), Cell::Null) => v.push(None),
+            (Self::Date(v), Cell::Date(text)) => v.push(Some(text)),
+            (Self::DateTime(v) | Self::Timestamp(v), Cell::Null) => v.push(None),
+            (Self::DateTime(v), Cell::DateTime(text))
+            | (Self::Timestamp(v), Cell::Timestamp(text)) => v.push(Some(text)),
+            (Self::Text(v) | Self::Json(v), Cell::Null) => v.push(None),
+            (Self::Text(v), Cell::Text(text)) | (Self::Json(v), Cell::Json(text)) => {
+                v.push(Some(text))
             }
-            (Self::Binary(values), StoredValue::Binary(v)) => {
-                values.push(Some(RawCell(Some(Cell::Binary(v)))))
-            }
-            (Self::Float32(values), StoredValue::Vector(v)) => {
-                values.push(Some(RawCell(Some(Cell::Vector(v)))))
-            }
-            (Self::Vector64(values), StoredValue::Vector64(v)) => {
-                values.push(Some(RawCell(Some(Cell::Vector64(v)))))
-            }
-            (Self::Ignored, StoredValue::Null) => {}
-            _ => return Err(mismatch()),
+            (Self::Binary(v), Cell::Binary(b)) => v.push(Some(b)),
+            (Self::Binary(v), Cell::Null) => v.push(None),
+            (Self::Float32(v), Cell::Vector(a)) => v.push(Some(a)),
+            (Self::Float32(v), Cell::Null) => v.push(None),
+            (Self::Vector64(v), Cell::Vector64(a)) => v.push(Some(a)),
+            (Self::Vector64(v), Cell::Null) => v.push(None),
+            (Self::Projected(v), _) => v.push_cell(value.clone()),
+            (Self::Ignored, Cell::Null) => {}
+            _ => return Err(storage("value does not match the batch column type")),
         }
         Ok(())
     }
@@ -845,38 +675,25 @@ impl Vector {
                 .map_or(BatchValue::Null, |value| BatchValue::Float(*value)),
             Self::Decimal(values) => values.value(row)?,
             Self::Date(values) => values.value(row)?,
-            Self::DateTime(values) => values
-                .get(row)?
-                .map_or(BatchValue::Null, |value| BatchValue::DateTime(value)),
-            Self::Timestamp(values) => values
-                .get(row)?
-                .map_or(BatchValue::Null, |value| BatchValue::Timestamp(value)),
+            Self::DateTime(values) => values.value(row, false)?,
+            Self::Timestamp(values) => values.value(row, true)?,
             Self::Time(values) => values
                 .get(row)?
                 .map_or(BatchValue::Null, |value| BatchValue::Time(*value)),
             Self::Text(values) => values.get(row)?.map_or(BatchValue::Null, BatchValue::Text),
+            Self::Binary(values) => values
+                .get(row)?
+                .map_or(BatchValue::Null, BatchValue::Binary),
+            Self::Json(values) => values.get(row)?.map_or(BatchValue::Null, BatchValue::Json),
+            Self::Float32(values) => values
+                .get(row)?
+                .map_or(BatchValue::Null, BatchValue::Vector),
+            Self::Vector64(values) => values
+                .get(row)?
+                .map_or(BatchValue::Null, BatchValue::Vector64),
             Self::Projected(values) => values
                 .get(row)?
-                .and_then(|raw| raw.0.as_ref())
-                .map_or(BatchValue::Null, BatchValue::Cell),
-            Self::Binary(values)
-            | Self::Json(values)
-            | Self::Float32(values)
-            | Self::Vector64(values) => match values.get(row)? {
-                None => BatchValue::Null,
-                Some(RawCell(Some(value)))
-                    if matches!(
-                        (self, value),
-                        (Self::Binary(_), Cell::Binary(_))
-                            | (Self::Json(_), Cell::Json(_))
-                            | (Self::Float32(_), Cell::Vector(_))
-                            | (Self::Vector64(_), Cell::Vector64(_))
-                    ) =>
-                {
-                    BatchValue::Cell(value)
-                }
-                _ => return Err(storage("invalid batch cell")),
-            },
+                .map_or(BatchValue::Null, BatchValue::borrow_cell),
         })
     }
 }
@@ -887,19 +704,6 @@ pub(crate) struct DataBatch {
 }
 
 impl DataBatch {
-    pub(crate) fn supports(schema: &Schema, projection: Option<&[bool]>) -> bool {
-        schema.fields.iter().enumerate().all(|(index, field)| {
-            let selected = projection.is_none_or(|projection| projection[index]);
-            // Existing row-store execution keeps its established eligibility;
-            // column-engine callers can construct the wider representation directly.
-            (!selected
-                || !matches!(field.kind, Kind::Decimal(p, _) if p > 38)
-                    && !field.kind.is_binary()
-                    && !matches!(field.kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_)))
-                && Vector::new(&field.kind, selected, 0).is_some()
-        })
-    }
-
     pub(crate) fn new(schema: &Schema, projection: Option<&[bool]>) -> Result<Self> {
         Self::with_capacity(schema, projection, BATCH_ROWS)
     }
@@ -973,36 +777,10 @@ impl DataBatch {
     // Projection evaluates directly into the destination vectors. A failed
     // expression discards the entire unfinished batch in the caller.
     pub(crate) fn push_projected_value(&mut self, column: usize, value: &Cell) -> Result<()> {
-        if let (Some(Vector::Text(text)), Cell::Text(value)) = (self.columns.get_mut(column), value)
-        {
-            text.push(Some(value));
-            return Ok(());
-        }
-        let value = match value {
-            Cell::Null => StoredValue::Null,
-            Cell::Int(v) => StoredValue::Int(*v),
-            Cell::UInt(v) => StoredValue::UInt(*v),
-            Cell::Float(v) => StoredValue::Float(*v),
-            Cell::Decimal(v) => StoredValue::Decimal(StoredDecimal(
-                FixedDecimal::parse(v)
-                    .map(DecimalValue::Fixed)
-                    .unwrap_or_else(|| DecimalValue::Wide(v.clone())),
-            )),
-            Cell::Date(v) => StoredValue::Date(v.clone()),
-            Cell::DateTime(v) => StoredValue::DateTime(v.clone()),
-            Cell::Timestamp(v) => StoredValue::Timestamp(v.clone()),
-            Cell::Time(v) => StoredValue::Time(*v),
-            Cell::Text(v) => StoredValue::Text(v.clone()),
-            Cell::Json(v) => StoredValue::Json(v.clone()),
-            Cell::Binary(v) => StoredValue::Binary(v.clone()),
-            Cell::Vector(v) => StoredValue::Vector(v.clone()),
-            Cell::Vector64(v) => StoredValue::Vector64(v.clone()),
-        };
         self.columns
             .get_mut(column)
             .ok_or_else(|| bad("invalid projected batch column"))?
             .push(value)
-            .map_err(storage)
     }
 
     pub(crate) fn push_projected_exec_value(&mut self, column: usize, value: &Cell) -> Result<()> {
@@ -1021,13 +799,9 @@ impl DataBatch {
             let mut raw = VectorData::new(old.len() + 1);
             for row in 0..old.len() {
                 let cell = old.value(row)?;
-                raw.push((!cell.is_null()).then(|| RawCell(Some(cell.into_cell()))));
+                raw.push_cell(cell.into_cell());
             }
             self.columns[column] = Vector::Projected(raw);
-        }
-        if let Some(Vector::Projected(raw)) = self.columns.get_mut(column) {
-            raw.push((*value != Cell::Null).then(|| RawCell(Some(value.clone()))));
-            return Ok(());
         }
         self.push_projected_value(column, value)
     }
@@ -1084,6 +858,41 @@ impl DataBatch {
         }
     }
 
+    // Spill and hash payloads store packed little-endian vector elements.
+    pub(crate) fn push_vector_bytes(
+        &mut self,
+        column: usize,
+        double: bool,
+        bytes: &[u8],
+    ) -> Result<()> {
+        match (self.columns.get_mut(column), double) {
+            (Some(Vector::Float32(v)), false) if bytes.len().is_multiple_of(4) => {
+                v.append(
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(f32::from_le_bytes),
+                    true,
+                );
+            }
+            (Some(Vector::Vector64(v)), true) if bytes.len().is_multiple_of(8) => {
+                v.append(
+                    bytes
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(f64::from_le_bytes),
+                    true,
+                );
+            }
+            _ => return Err(storage("invalid packed vector column")),
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_projected_rows(&mut self, rows: usize) {
         self.rows = rows;
     }
@@ -1126,6 +935,32 @@ impl DataBatch {
                 values.push(Some(v));
                 return Ok(());
             }
+            (Some(Vector::DateTime(values)), BatchValue::DateTime(v))
+            | (Some(Vector::Timestamp(values)), BatchValue::Timestamp(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::DateTime(values)), BatchValue::DateTimeMicros(v))
+            | (Some(Vector::Timestamp(values)), BatchValue::TimestampMicros(v)) => {
+                values.push_micros(v);
+                return Ok(());
+            }
+            (Some(Vector::Binary(values)), BatchValue::Binary(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::Json(values)), BatchValue::Json(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::Float32(values)), BatchValue::Vector(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
+            (Some(Vector::Vector64(values)), BatchValue::Vector64(v)) => {
+                values.push(Some(v));
+                return Ok(());
+            }
             (Some(Vector::Date(values)), BatchValue::DateDays(value)) => {
                 values.push_days(value);
                 return Ok(());
@@ -1160,20 +995,7 @@ impl DataBatch {
         if column.len() != self.rows {
             return None;
         }
-        let bits = match column {
-            Vector::Int(v) | Vector::Time(v) => v.validity.as_deref(),
-            Vector::UInt(v) => v.validity.as_deref(),
-            Vector::Float(v) => v.validity.as_deref(),
-            Vector::Decimal(DecimalColumn::Narrow(v, _)) => v.validity.as_deref(),
-            Vector::Decimal(DecimalColumn::Fixed(v, _)) => v.validity.as_deref(),
-            Vector::Decimal(DecimalColumn::Legacy(v)) => v.validity.as_deref(),
-            Vector::Date(DateColumn::Days(v)) => v.validity.as_deref(),
-            Vector::Date(DateColumn::Legacy(v)) | Vector::DateTime(v) | Vector::Timestamp(v) => {
-                v.validity.as_deref()
-            }
-            Vector::Text(v) => v.validity.as_deref(),
-            _ => return None,
-        };
+        let bits = column.validity_bitmap()?;
         if let Some(bits) = bits {
             let mut count = 0;
             for &row in selection {
@@ -1358,32 +1180,64 @@ pub(crate) enum BatchValue<'a> {
     DateDays(i32),
     DateTime(&'a str),
     Timestamp(&'a str),
+    DateTimeMicros(i64),
+    TimestampMicros(i64),
+    Binary(&'a [u8]),
+    Json(&'a str),
+    Vector(&'a [f32]),
+    Vector64(&'a [f64]),
     Time(i64),
     Text(&'a str),
-    Cell(&'a Cell),
 }
 
 impl BatchValue<'_> {
     pub(crate) fn from_cell(value: &Cell) -> BatchValue<'_> {
+        if let Cell::Decimal(text) = value
+            && let Some(d) = FixedDecimal::parse(text)
+        {
+            return BatchValue::Decimal(d);
+        }
+        Self::borrow_cell(value)
+    }
+
+    /// Preserve the exact bytes of materialized decimals, including their
+    /// spelling and scale. Arithmetic may parse them after checking its limits.
+    pub(crate) fn borrow_cell(value: &Cell) -> BatchValue<'_> {
         match value {
             Cell::Null => BatchValue::Null,
             Cell::Int(value) => BatchValue::Int(*value),
             Cell::UInt(value) => BatchValue::UInt(*value),
             Cell::Float(value) => BatchValue::Float(*value),
-            Cell::Decimal(value) => FixedDecimal::parse(value)
-                .map(BatchValue::Decimal)
-                .unwrap_or(BatchValue::DecimalText(value)),
+            Cell::Decimal(value) => BatchValue::DecimalText(value),
             Cell::Date(value) => BatchValue::Date(value),
             Cell::DateTime(value) => BatchValue::DateTime(value),
             Cell::Timestamp(value) => BatchValue::Timestamp(value),
             Cell::Time(value) => BatchValue::Time(*value),
             Cell::Text(value) => BatchValue::Text(value),
-            value => BatchValue::Cell(value),
+            Cell::Binary(value) => BatchValue::Binary(value),
+            Cell::Json(value) => BatchValue::Json(value),
+            Cell::Vector(value) => BatchValue::Vector(value),
+            Cell::Vector64(value) => BatchValue::Vector64(value),
         }
     }
 
     pub(crate) fn is_null(self) -> bool {
         matches!(self, Self::Null)
+    }
+
+    pub(crate) fn payload_bytes(self) -> usize {
+        match self {
+            Self::Text(s)
+            | Self::Json(s)
+            | Self::Date(s)
+            | Self::DecimalText(s)
+            | Self::DateTime(s)
+            | Self::Timestamp(s) => s.len(),
+            Self::Binary(b) => b.len(),
+            Self::Vector(a) => std::mem::size_of_val(a),
+            Self::Vector64(a) => std::mem::size_of_val(a),
+            _ => 0,
+        }
     }
 
     pub(crate) fn fixed(self) -> Option<FixedDecimal> {
@@ -1398,7 +1252,6 @@ impl BatchValue<'_> {
             }),
             Self::Decimal(value) => Some(value),
             Self::DecimalText(value) => FixedDecimal::parse(value),
-            Self::Cell(value) => FixedDecimal::from_cell(value),
             _ => None,
         }
     }
@@ -1415,9 +1268,14 @@ impl BatchValue<'_> {
             Self::DateDays(value) => Cell::Date(date_from_days(value)),
             Self::DateTime(value) => Cell::DateTime(value.to_string()),
             Self::Timestamp(value) => Cell::Timestamp(value.to_string()),
+            Self::DateTimeMicros(value) => Cell::DateTime(crate::timestamp::calendar_text(value)),
+            Self::TimestampMicros(value) => Cell::Timestamp(crate::timestamp::calendar_text(value)),
+            Self::Binary(value) => Cell::Binary(value.to_vec()),
+            Self::Json(value) => Cell::Json(value.to_string()),
+            Self::Vector(value) => Cell::Vector(value.to_vec()),
+            Self::Vector64(value) => Cell::Vector64(value.to_vec()),
             Self::Time(value) => Cell::Time(value),
             Self::Text(value) => Cell::Text(value.to_string()),
-            Self::Cell(value) => value.clone(),
         }
     }
 }
@@ -1456,50 +1314,6 @@ impl<'a> RowRef<'a> {
             Self::Batch(row) => row.value(column),
         }
     }
-}
-
-struct StoredDecimal(DecimalValue);
-impl<'de> Deserialize<'de> for StoredDecimal {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct DecimalVisitor;
-        impl Visitor<'_> for DecimalVisitor {
-            type Value = StoredDecimal;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a persisted DECIMAL string")
-            }
-            fn visit_str<E>(self, value: &str) -> std::result::Result<StoredDecimal, E> {
-                Ok(StoredDecimal(
-                    FixedDecimal::parse(value)
-                        .map(DecimalValue::Fixed)
-                        .unwrap_or_else(|| DecimalValue::Wide(value.to_string())),
-                ))
-            }
-        }
-        deserializer.deserialize_str(DecimalVisitor)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-enum StoredValue {
-    Null,
-    Int(i64),
-    #[serde(rename = "uint")]
-    UInt(u64),
-    Float(f64),
-    Decimal(StoredDecimal),
-    Date(String),
-    DateTime(String),
-    Timestamp(String),
-    Time(i64),
-    Text(String),
-    Json(String),
-    Binary(Vec<u8>),
-    Vector(Vec<f32>),
-    Vector64(Vec<f64>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1862,7 +1676,7 @@ mod fast_scan_tests {
     use super::*;
 
     #[test]
-    fn fixed_date_roundtrips_every_canonical_day_and_legacy_values() {
+    fn fixed_dates_roundtrip_every_canonical_day_and_preserve_zero_dates() {
         let start = canonical_date_days("0000-01-01").unwrap();
         let end = canonical_date_days("9999-12-31").unwrap();
         for day in start..=end {
@@ -1881,16 +1695,25 @@ mod fast_scan_tests {
             dates.push(date);
         }
         assert!(matches!(dates, DateColumn::Days(_)));
-        let json = serde_json::to_vec(&dates).unwrap();
-        let restored: DateColumn = serde_json::from_slice(&json).unwrap();
-        for row in 0..dates.len() {
-            assert_eq!(
-                dates.value(row).unwrap().into_cell(),
-                restored.value(row).unwrap().into_cell()
-            );
+        let expected = [
+            Cell::Date("0000-01-01".into()),
+            Cell::Date("2024-02-29".into()),
+            Cell::Null,
+            Cell::Date("9999-12-31".into()),
+        ];
+        for (row, value) in expected.iter().enumerate() {
+            assert_eq!(dates.value(row).unwrap().into_cell(), *value);
         }
         dates.push(Some("0000-00-00"));
-        assert!(matches!(dates, DateColumn::Legacy(_)));
+        assert!(matches!(dates, DateColumn::Text(_)));
+        dates.push_days(start);
+        dates.push(None);
+        for (row, value) in expected.iter().enumerate() {
+            assert_eq!(dates.value(row).unwrap().into_cell(), *value);
+        }
+        assert_eq!(dates.value(5).unwrap().into_cell(), expected[0]);
+        assert!(dates.value(6).unwrap().is_null());
+        assert!(dates.value(7).is_err());
         assert_eq!(
             dates.value(4).unwrap().into_cell(),
             Cell::Date("0000-00-00".into())
@@ -1898,7 +1721,7 @@ mod fast_scan_tests {
     }
 
     #[test]
-    fn decimal_column_width_fallback_and_legacy_json() {
+    fn decimal_column_preserves_precision_and_nulls_when_scales_mix() {
         for (kind, narrow) in [(Kind::Decimal(15, 2), true), (Kind::Decimal(38, 2), false)] {
             let mut column = DecimalColumn::new(&kind, 4);
             for value in [Some(-12345), None, Some(0), Some(42)] {
@@ -1911,38 +1734,50 @@ mod fast_scan_tests {
             }
             assert_eq!(matches!(column, DecimalColumn::Narrow(..)), narrow);
             assert_eq!(matches!(column, DecimalColumn::Fixed(..)), !narrow);
-            let encoded = serde_json::to_vec(&column).unwrap();
-            let legacy: VectorData<DecimalValue> = serde_json::from_slice(&encoded).unwrap();
-            assert_eq!(legacy.values.len(), 4);
-            assert!(!legacy.is_valid(1));
-            let mut decoded: DecimalColumn = serde_json::from_slice(&encoded).unwrap();
-            for row in 0..4 {
-                assert_eq!(
-                    column.value(row).unwrap().into_cell(),
-                    decoded.value(row).unwrap().into_cell()
-                );
+            let expected = [
+                Cell::Decimal("-123.45".into()),
+                Cell::Null,
+                Cell::Decimal("0.00".into()),
+                Cell::Decimal("0.42".into()),
+            ];
+            for (row, value) in expected.iter().enumerate() {
+                assert_eq!(column.value(row).unwrap().into_cell(), *value);
             }
-            decoded.push(Some(DecimalValue::Fixed(FixedDecimal {
+            column.push(Some(DecimalValue::Fixed(FixedDecimal {
                 coefficient: 1,
                 scale: 3,
             })));
-            assert!(matches!(decoded, DecimalColumn::Legacy(_)));
+            column.push(None);
+            assert!(matches!(column, DecimalColumn::Mixed(_)));
+            for (row, value) in expected.iter().enumerate() {
+                assert_eq!(column.value(row).unwrap().into_cell(), *value);
+            }
             assert_eq!(
-                decoded.value(4).unwrap().into_cell(),
+                column.value(4).unwrap().into_cell(),
                 Cell::Decimal("0.001".into())
             );
+            assert!(column.value(5).unwrap().is_null());
+            assert!(column.value(6).is_err());
         }
         let mut narrow = DecimalColumn::new(&Kind::Decimal(18, 0), 1);
         narrow.push(Some(DecimalValue::Fixed(FixedDecimal {
             coefficient: i128::from(i64::MAX) + 1,
             scale: 0,
         })));
-        assert!(matches!(narrow, DecimalColumn::Legacy(_)));
+        assert!(matches!(narrow, DecimalColumn::Mixed(_)));
+        assert_eq!(
+            narrow.value(0).unwrap().into_cell(),
+            Cell::Decimal("9223372036854775808".into())
+        );
         let mut wide = DecimalColumn::new(&Kind::Decimal(65, 2), 1);
         wide.push(Some(DecimalValue::Wide(
             "123456789012345678901234567890123456789.12".into(),
         )));
-        assert!(matches!(wide, DecimalColumn::Legacy(_)));
+        assert!(matches!(wide, DecimalColumn::Mixed(_)));
+        assert_eq!(
+            wide.value(0).unwrap().into_cell(),
+            Cell::Decimal("123456789012345678901234567890123456789.12".into())
+        );
     }
 
     #[test]
@@ -1981,36 +1816,39 @@ mod fast_scan_tests {
     }
 
     #[test]
-    fn legacy_vectors_keep_bitmap_and_json_across_splits_and_rollbacks() {
+    fn vector_validity_survives_conversion_and_appends() {
         for nulls in [vec![], vec![0, 63, 64, 129], (0..130).collect()] {
             let mut data = VectorData::<i64>::new(130);
             for i in 0..130 {
                 data.push((!nulls.contains(&i)).then_some(i as i64));
             }
             assert_eq!(data.validity.is_none(), nulls.is_empty());
-            let encoded = serde_json::to_vec(&data).unwrap();
-            let old: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
             for i in 0..130 {
-                assert_eq!(old["validity"][i], !nulls.contains(&i));
+                assert_eq!(
+                    data.get(i).unwrap().copied(),
+                    (!nulls.contains(&i)).then_some(i as i64)
+                );
             }
-            let mut decoded: VectorData<i64> = serde_json::from_slice(&encoded).unwrap();
+            let mut converted = data.convert(|n| n.to_string());
             for i in 0..130 {
-                let actual = decoded.get(i).unwrap().copied();
-                assert_eq!(actual, (!nulls.contains(&i)).then_some(i as i64));
+                assert_eq!(
+                    converted.get(i).unwrap().cloned(),
+                    (!nulls.contains(&i)).then(|| i.to_string())
+                );
             }
-            decoded.push(Some(42));
-            assert_eq!(decoded.get(130).unwrap(), Some(&42));
-            assert_eq!(decoded.is_valid(0), !nulls.contains(&0));
-            assert!(decoded.is_valid(130));
+            converted.push(Some("after".to_owned()));
+            assert_eq!(
+                converted.get(130).unwrap().map(String::as_str),
+                Some("after")
+            );
+            assert!(converted.get(131).is_err());
         }
-        assert!(
-            serde_json::from_str::<VectorData<i64>>(r#"{"values":[1],"validity":[]}"#).is_err()
-        );
     }
+
     use crate::types::{Field, Kind, Schema};
 
     #[test]
-    fn compact_text_views_keep_legacy_encoding_and_split_correctly() {
+    fn compact_text_views_keep_empty_null_and_arena_values_distinct() {
         assert_eq!(std::mem::size_of::<StringView>(), 16);
         let mut text = StringColumn::new(0);
         let values = [
@@ -2031,18 +1869,14 @@ mod fast_scan_tests {
             text.arena.len(),
             "长文本😊ab".len() + "a long string in the arena".len()
         );
-        let encoded = serde_json::to_vec(&Vector::Text(text)).unwrap();
-        let legacy: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(legacy["Text"]["values"][3], "");
-        assert_eq!(legacy["Text"]["validity"][3], false);
-        let Vector::Text(mut decoded) = serde_json::from_slice(&encoded).unwrap() else {
-            panic!()
-        };
-        assert_eq!(decoded.get(1).unwrap(), values[1]);
-        decoded.push(None);
-        decoded.push(Some("later"));
-        assert_eq!(decoded.get(5).unwrap(), None);
-        assert_eq!(decoded.get(6).unwrap(), Some("later"));
+        text.push(None);
+        text.push(Some("later"));
+        for (i, value) in values.iter().enumerate() {
+            assert_eq!(text.get(i).unwrap(), *value);
+        }
+        assert_eq!(text.get(5).unwrap(), None);
+        assert_eq!(text.get(6).unwrap(), Some("later"));
+        assert!(text.get(7).is_err());
     }
 
     #[test]
@@ -2057,9 +1891,66 @@ mod fast_scan_tests {
         assert_eq!(text.get(129).unwrap(), Some("short"));
         assert_eq!(text.get(130).unwrap(), None);
         assert_eq!(text.get(131).unwrap(), Some("next"));
+        assert!(text.get(132).is_err());
+    }
+
+    #[test]
+    fn projected_mixed_cells_keep_validity_and_strict_columns_reject_wrong_types() {
+        let schema = schema(vec![
+            field("text", Kind::Varchar(20)),
+            field("x", Kind::Int),
+        ]);
+        let mut batch = DataBatch::new_empty(&schema, None).unwrap();
         assert!(
-            serde_json::from_str::<Vector>(r#"{"Text":{"values":["a"],"validity":[]}}"#).is_err()
+            batch
+                .push_projected_value(1, &Cell::Text("not an int".into()))
+                .is_err()
         );
+        assert!(batch.push_projected_value(2, &Cell::Null).is_err());
+        let values = [
+            Cell::Text("a".into()),
+            Cell::Null,
+            Cell::Binary(vec![0, 255]),
+            Cell::Int(2),
+            Cell::Null,
+            Cell::Text("after".into()),
+            Cell::Decimal("001.20".into()),
+            Cell::Vector(vec![]),
+            Cell::Vector64(vec![2., 3.]),
+        ];
+        for value in &values {
+            batch.push_projected_exec_value(0, value).unwrap();
+            batch.push_projected_value(1, &Cell::Int(42)).unwrap();
+            batch.finish_projected_row();
+        }
+        assert!(batch.complete_columns());
+        for (row, value) in values.iter().enumerate() {
+            assert_eq!(batch.row(row).value(0).unwrap().into_cell(), *value);
+            assert_eq!(batch.row(row).value(1).unwrap().into_cell(), Cell::Int(42));
+        }
+        assert_eq!(batch.count_valid(0, &[4, 0, 1, 3]), Some(2));
+        assert!(batch.count_valid(0, &[values.len() as u32]).is_none());
+        assert!(matches!(batch.row(1).value(0).unwrap(), BatchValue::Null));
+        assert!(matches!(
+            batch.row(2).value(0).unwrap(),
+            BatchValue::Binary(&[0, 255])
+        ));
+        assert!(matches!(
+            batch.row(5).value(0).unwrap(),
+            BatchValue::Text("after")
+        ));
+        assert!(matches!(
+            batch.row(6).value(0).unwrap(),
+            BatchValue::DecimalText("001.20")
+        ));
+        assert!(matches!(
+            batch.row(7).value(0).unwrap(),
+            BatchValue::Vector(&[])
+        ));
+        assert!(matches!(
+            batch.row(8).value(0).unwrap(),
+            BatchValue::Vector64(&[2., 3.])
+        ));
     }
 
     fn field(name: &str, kind: Kind) -> Field {
@@ -2090,6 +1981,167 @@ mod fast_scan_tests {
             created_time: None,
             comment: String::new(),
             view: false,
+        }
+    }
+
+    #[test]
+    fn compact_arrays_use_stride_and_retain_only_present_elements() {
+        let mut a = ArrayColumn::<f32>::new(3);
+        let mut b = ArrayColumn::<f64>::new(4096);
+        for row in 0..130 {
+            if row == 63 {
+                assert!(a.ends.is_none());
+            }
+            match row {
+                63 | 64 | 129 => a.push(None),
+                65 => a.push(Some(&[])),
+                66 => a.push(Some(&[-0.0])),
+                _ => a.push(Some(&[row as f32, f32::MAX, f32::MIN_POSITIVE])),
+            }
+            b.push(None);
+        }
+        assert_eq!(a.elements.len(), 125 * 3 + 1);
+        assert_eq!(b.elements.capacity(), 0);
+        for row in 0..130 {
+            let value = a.get(row).unwrap();
+            match row {
+                63 | 64 | 129 => assert!(value.is_none()),
+                65 => assert_eq!(value.unwrap(), &[] as &[f32]),
+                66 => assert!(value.unwrap()[0].is_sign_negative()),
+                _ => assert_eq!(value.unwrap(), &[row as f32, f32::MAX, f32::MIN_POSITIVE]),
+            }
+            assert!(b.get(row).unwrap().is_none());
+        }
+        assert!(a.get(130).is_err());
+        let schema = schema(vec![
+            field("v", Kind::Vector64(2)),
+            field("b", Kind::Binary),
+            field("j", Kind::Json),
+        ]);
+        let mut batch = DataBatch::new_empty(&schema, None).unwrap();
+        assert!(batch.push_vector_bytes(0, false, &[0; 8]).is_err());
+        assert!(batch.push_vector_bytes(0, true, &[0; 9]).is_err());
+        assert!(
+            batch
+                .push_projected_value(1, &Cell::Vector(vec![]))
+                .is_err()
+        );
+        for i in 0..130 {
+            let row = if i % 2 == 0 {
+                [
+                    Cell::Vector64(vec![f64::MIN_POSITIVE, i as f64]),
+                    Cell::Binary(vec![0, 255]),
+                    Cell::Json("[1, 2]".into()),
+                ]
+            } else {
+                [Cell::Null, Cell::Binary(vec![]), Cell::Null]
+            };
+            for (column, value) in row.iter().enumerate() {
+                batch
+                    .push_projected_fixed(column, BatchValue::from_cell(value))
+                    .unwrap();
+                assert_eq!(batch.columns[column].value(i).unwrap().into_cell(), *value);
+            }
+            batch.finish_projected_row();
+        }
+        assert_eq!(batch.count_valid(0, &[0, 64, 63, 129]), Some(2));
+        assert_eq!(batch.count_valid(1, &[0, 64, 63, 129]), Some(4));
+        assert_eq!(batch.count_valid(2, &[0, 64, 63, 129]), Some(2));
+    }
+
+    #[test]
+    fn lease_charges_vector_slices_and_releases_the_last_owner() {
+        let schema = schema(vec![field("v", Kind::Vector64(4096))]);
+        let make = |value| {
+            let mut b = DataBatch::new_empty(&schema, None).unwrap();
+            b.push_projected_value(0, &value).unwrap();
+            b.finish_projected_row();
+            b
+        };
+        let budget = lease::Budget::new(64 * 1024);
+        let nulls = DataChunk::from_batch(make(Cell::Null), budget.reserve(0).unwrap()).unwrap();
+        assert!(budget.used() < 4096);
+        drop(nulls);
+        let chunk = DataChunk::from_batch(
+            make(Cell::Vector64(vec![1.0; 4096])),
+            budget.reserve(0).unwrap(),
+        )
+        .unwrap();
+        assert!(budget.used() >= 4096 * 8);
+        let used = budget.used();
+        let ChunkVector::Flat(col) = &chunk.columns()[0] else {
+            unreachable!()
+        };
+        let slice = col.slice(0, 1).unwrap();
+        drop(chunk);
+        assert!(budget.used() >= 4096 * 8);
+        assert_eq!(slice.value(0).unwrap().payload_bytes(), 4096 * 8);
+        drop(slice);
+        assert_eq!(budget.used(), 0);
+        let tight = lease::Budget::new(used - 1);
+        assert_eq!(
+            DataChunk::from_batch(
+                make(Cell::Vector64(vec![1.0; 4096])),
+                tight.reserve(0).unwrap()
+            )
+            .err()
+            .unwrap()
+            .code,
+            1037
+        );
+        assert_eq!(tight.used(), 0);
+    }
+
+    #[test]
+    fn calendar_micros_preserve_epoch_boundaries_and_text_exceptions() {
+        for timestamp in [false, true] {
+            let mut col = CalendarColumn::new(130);
+            let values = [
+                "0001-01-01 00:00:00.000000",
+                "1969-12-31 23:59:59.999999",
+                "1970-01-01 00:00:00.000000",
+                "2000-02-29 13:14:15.123456",
+                "9999-12-31 23:59:59.999999",
+            ];
+            for i in 0..130 {
+                col.push((!matches!(i, 63 | 64 | 129)).then_some(values[i % values.len()]));
+            }
+            let CalendarColumn::Micros(data) = &col else {
+                panic!("canonical calendar allocated strings")
+            };
+            assert_eq!(data.get(1).unwrap(), Some(&-1));
+            assert_eq!(data.get(2).unwrap(), Some(&0));
+            let exceptions = [
+                "0000-00-00 00:00:00.000000",
+                "2016-12-31 23:59:60.000000",
+                "2024-02-29 13:14:15",
+            ];
+            for text in exceptions {
+                assert!(crate::timestamp::calendar_micros(text).is_none());
+                col.push(Some(text));
+            }
+            col.push_micros(-1);
+            let CalendarColumn::Text(texts) = &col else {
+                panic!("lost exceptional calendar")
+            };
+            for i in 0..130 {
+                assert_eq!(
+                    texts.get(i).unwrap(),
+                    (!matches!(i, 63 | 64 | 129)).then_some(values[i % 5])
+                );
+            }
+            for (i, text) in exceptions.into_iter().chain([values[1]]).enumerate() {
+                let cell = col.value(130 + i, timestamp).unwrap().into_cell();
+                assert_eq!(
+                    cell,
+                    if timestamp {
+                        Cell::Timestamp(text.into())
+                    } else {
+                        Cell::DateTime(text.into())
+                    }
+                );
+            }
+            assert!(col.value(134, timestamp).is_err());
         }
     }
 
@@ -2189,7 +2241,6 @@ mod fast_scan_tests {
             Cell::Vector(vec![1.0, 2.0]),
             Cell::Vector64(vec![3.0, 4.0]),
         ];
-        assert!(!DataBatch::supports(&schema, None));
         let mut batch = DataBatch::new_empty(&schema, None).unwrap();
         for (i, value) in row.iter().enumerate() {
             batch.push_projected_value(i, value).unwrap();

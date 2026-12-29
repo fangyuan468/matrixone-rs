@@ -451,6 +451,7 @@ pub(crate) fn authorization_commands(
                     ..empty_select()
                 }))),
                 0,
+                Default::default(),
             ));
         }
     }
@@ -563,7 +564,7 @@ fn project(
         }
     }
     crate::execute::route::Route::select_general_for_caller(
-        query,
+        crate::sql::SelectInput::plain(query),
         view,
         Some(session.engine.system_tables()),
         context,

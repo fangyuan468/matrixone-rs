@@ -1433,16 +1433,18 @@ fn scan_restricted_candidates(
     scan_candidates(entries, scan, cancel, Some(&restricted)).map(Some)
 }
 
-fn plan_search(
+pub(crate) fn plan(
     query: &Query,
-    select: &Select,
+    rank: Option<crate::sql::RankMode>,
     schema: &Schema,
     view: &View<'_>,
     name: &str,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Search>> {
-    let rank = crate::sql::rank_mode(query);
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Ok(None);
+    };
     if rank == Some(crate::sql::RankMode::Force) {
         return Ok(None);
     }
@@ -1763,23 +1765,6 @@ fn load_centroids_read(
             Ok(centroids)
         })
         .transpose()
-}
-
-pub(crate) fn plan(
-    query: &Query,
-    schema: Option<&Schema>,
-    view: &View<'_>,
-    name: Option<&str>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-) -> Result<Option<Search>> {
-    let (Some(schema), Some(name)) = (schema, name) else {
-        return Ok(None);
-    };
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return Ok(None);
-    };
-    plan_search(query, select, schema, view, name, context, cancel)
 }
 
 #[cfg(test)]

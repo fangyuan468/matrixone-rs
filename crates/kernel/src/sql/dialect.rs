@@ -990,12 +990,12 @@ pub(super) fn syntax_error(
     )
 }
 
-pub(crate) fn tokenize(sql: &str, legacy: bool) -> Result<Vec<TokenWithSpan>> {
+pub(crate) fn tokenize(sql: &str) -> Result<Vec<TokenWithSpan>> {
     let dialect = MySqlDialect {};
     let mut tokens = Tokenizer::new(&dialect, sql)
         .tokenize_with_location()
         .map_err(|e| bad(e.to_string()))?;
-    if !legacy && (sql.contains(r"\_") || sql.contains(r"\%")) {
+    if sql.contains(r"\_") || sql.contains(r"\%") {
         let raw = Tokenizer::new(&dialect, sql)
             .with_unescape(false)
             .tokenize_with_location()

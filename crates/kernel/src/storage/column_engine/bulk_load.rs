@@ -159,8 +159,6 @@ fn block_meta_memory_bytes(meta: &catalog::BlockMeta) -> Result<usize> {
     )?;
     total = checked_add(total, meta.min_sort_key.as_ref().map_or(0, Vec::len))?;
     total = checked_add(total, meta.max_sort_key.as_ref().map_or(0, Vec::len))?;
-    total = checked_add(total, meta.statistics.as_ref().map_or(0, Vec::len))?;
-    total = checked_add(total, meta.filter.as_ref().map_or(0, Vec::len))?;
     for stats in &meta.column_statistics {
         total = checked_add(total, std::mem::size_of::<catalog::ColumnStatistics>())?;
         total = checked_add(total, stats.payload.len())?;
@@ -1295,9 +1293,6 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             max_row_id: indexed.then_some(max_row_id),
             min_sort_key,
             max_sort_key,
-            coverage_token: None,
-            statistics: None,
-            filter: None,
             column_statistics: all_stats,
             columns: all_refs,
         };
@@ -1448,16 +1443,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 {
                     return Err(storage("bulk load object range identity mismatch"));
                 }
-                let encoded_loc = catalog::encode_object_location(&catalog::ObjectLocation {
-                    object_id: range.object_id,
-                    block_id: range.block_id,
-                    column_id: range.column_id,
-                    offset: range.offset,
-                    len: range.len,
-                    checksum: range.checksum,
-                    directory_index: range.directory_index,
-                })
-                .map_err(storage)?;
+                let encoded_loc = catalog::encode_object_location(&range);
                 range_by_col.insert(*id, range);
                 locations.push((*id, encoded_loc));
             }
@@ -1509,17 +1495,15 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         )?;
         let identity = checked_mul(
             sorted.len(),
-            std::mem::size_of::<super::super::column_engine_read::BaseVersion>()
+            std::mem::size_of::<super::BaseVersion>()
                 + 2 * std::mem::size_of::<u32>()
-                + std::mem::size_of::<super::super::column_engine_read::RowIdentity>(),
+                + std::mem::size_of::<super::RowIdentity>(),
         )?;
         let mut decoded_cost = checked_add(hidden_cost, checked_add(identity, 128)?)?;
         decoded_cost = checked_add(decoded_cost, checked_mul(stored_cols, column_overhead)?)?;
         let scan_budget = read_budget.saturating_sub(directory);
-        let mut output_body = checked_mul(
-            sorted.len(),
-            2 * std::mem::size_of::<super::super::column_engine_read::RowIdentity>(),
-        )?;
+        let mut output_body =
+            checked_mul(sorted.len(), 2 * std::mem::size_of::<super::RowIdentity>())?;
         for (i, col) in self.catalog_schema.columns.iter().enumerate() {
             let mut values = Vec::with_capacity(sorted.len());
             for (_, row) in sorted {
@@ -1995,18 +1979,8 @@ impl BulkCommit {
             .iter()
             .find(|reference| reference.column_id == id)
             .ok_or_else(|| storage("missing private copy column reference"))?;
-        let location = catalog::object_location(location, block.meta.block_id, reference)
-            .map_err(storage)?
-            .ok_or_else(|| storage("missing private copy column object"))?;
-        let range = ObjectRange {
-            object_id: location.object_id,
-            block_id: location.block_id,
-            column_id: location.column_id,
-            offset: location.offset,
-            len: location.len,
-            checksum: location.checksum,
-            directory_index: location.directory_index,
-        };
+        let range =
+            catalog::object_location(location, block.meta.block_id, reference).map_err(storage)?;
         let bytes = objects.read(&range, BLOCK_MAX_BYTES).map_err(storage)?;
         let values = format::decode_column_bounded(
             kind,

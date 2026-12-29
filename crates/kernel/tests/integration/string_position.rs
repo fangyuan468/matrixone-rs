@@ -40,6 +40,7 @@ fn position_uses_locate_conversion_unicode_nulls_and_labels() {
         .rows,
         vec![vec![Cell::Int(2), Cell::Int(1)]]
     );
+    crate::common::check_view(&mut s, "CREATE VIEW pv AS SELECT POSITION('a' IN 'a') AS p");
     for query in [
         "SELECT POSITION('a','a')",
         "SELECT POSITION('a' IN 'a',1)",
@@ -47,7 +48,6 @@ fn position_uses_locate_conversion_unicode_nulls_and_labels() {
         "SELECT POSITION()",
         "SELECT POSITION('a' IN 'a' FROM 1)",
         "SELECT POSITION(missing IN 'a')",
-        "CREATE VIEW pv AS SELECT POSITION('a' IN 'a') AS p",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");
     }

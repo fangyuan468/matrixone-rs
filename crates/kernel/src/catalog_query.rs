@@ -543,8 +543,7 @@ pub(crate) fn show_create(
             view.tenant() == 0,
             snapshot,
             &relation,
-        )?
-        .ok_or_else(|| Error::unsupported("SHOW CREATE on legacy snapshots is not implemented"))?;
+        )?;
         (source.table, source.schema)
     } else {
         let (table, schema, system) = resolve(view, name, database)?;

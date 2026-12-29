@@ -130,6 +130,7 @@ fn distinct_runs_after_projection_before_order_and_limit() {
         error.message,
         "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
     );
+    crate::common::check_view(&mut session, "CREATE VIEW v AS SELECT DISTINCT a FROM t");
     for statement in [
         "SELECT DISTINCT a FROM t ORDER BY b",
         "SELECT DISTINCT a FROM t ORDER BY missing LIMIT 0",
@@ -140,7 +141,6 @@ fn distinct_runs_after_projection_before_order_and_limit() {
         "SELECT DISTINCT COUNT(*) AS x, MAX(a) AS x FROM t GROUP BY b ORDER BY x",
         "SELECT DISTINCT 'x' FROM t ORDER BY 'x'",
         "SELECT DISTINCT -1 FROM t ORDER BY -1",
-        "CREATE VIEW v AS SELECT DISTINCT a FROM t",
     ] {
         assert!(
             session.execute(statement, &[], true).is_err(),

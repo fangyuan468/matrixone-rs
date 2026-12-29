@@ -114,11 +114,11 @@ fn encode_decode_composes_in_dml_filters_and_transactions() {
     );
     sql(&mut s, "ROLLBACK");
     assert_eq!(sql(&mut s, "SELECT s FROM codec ORDER BY id").rows, before);
-    for query in [
+    for ddl in [
         "CREATE VIEW encoded_view AS SELECT ENCODE(s,'k') FROM codec",
         "CREATE VIEW decoded_view AS SELECT DECODE(b,'k') FROM codec",
     ] {
-        assert!(s.execute(query, &[], false).is_err());
+        crate::common::check_view(&mut s, ddl);
     }
 }
 

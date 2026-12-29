@@ -36,7 +36,7 @@ struct Shared {
 }
 pub(super) struct Maintenance {
     shared: Arc<Shared>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: crate::lock_order::OrderedMutex<Option<JoinHandle<()>>>,
 }
 impl Maintenance {
     pub(super) fn start(
@@ -62,7 +62,10 @@ impl Maintenance {
             .map_err(storage)?;
         Ok(Self {
             shared,
-            worker: Mutex::new(Some(worker)),
+            worker: crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::MaintenanceWorker,
+                Some(worker),
+            ),
         })
     }
     pub(super) fn wake(&self) {

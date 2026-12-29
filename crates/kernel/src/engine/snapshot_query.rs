@@ -9,14 +9,11 @@ use crate::types::{Error, Result, check_cancel, storage};
 use sqlparser::ast::{Expr, Ident, Query, TableFactor, TableVersion, Value, VisitMut, VisitorMut};
 use std::{collections::BTreeMap, ops::ControlFlow};
 
-pub(super) enum Bindings {
-    Legacy,
-    Named {
-        query: Box<Query>,
-        checks: Vec<Query>,
-        sources: BTreeMap<String, SnapshotRelation>,
-        identities: BTreeMap<String, HistoricalSource>,
-    },
+pub(super) struct Bindings {
+    pub(super) query: Box<Query>,
+    pub(super) checks: Vec<Query>,
+    pub(super) sources: BTreeMap<String, SnapshotRelation>,
+    pub(super) identities: BTreeMap<String, HistoricalSource>,
 }
 
 pub(super) fn bind(
@@ -45,7 +42,6 @@ pub(super) fn bind(
         sources: BTreeMap::new(),
         identities: BTreeMap::new(),
         resolved: BTreeMap::new(),
-        legacy: false,
     };
     let mut query = Box::new(query.clone());
     let mut checks = checks.to_vec();
@@ -54,15 +50,7 @@ pub(super) fn bind(
             return Err(error);
         }
     }
-    if binder.legacy {
-        if !binder.sources.is_empty() || checks.iter().any(crate::sql::has_snapshot_sources) {
-            return Err(Error::unsupported(
-                "legacy snapshot sources require a single-table SELECT",
-            ));
-        }
-        return Ok(Bindings::Legacy);
-    }
-    Ok(Bindings::Named {
+    Ok(Bindings {
         query,
         checks,
         sources: binder.sources,
@@ -77,7 +65,6 @@ struct Binder<'a> {
     sources: BTreeMap<String, SnapshotRelation>,
     identities: BTreeMap<String, HistoricalSource>,
     resolved: BTreeMap<(String, String), Ident>,
-    legacy: bool,
 }
 
 impl Binder<'_> {
@@ -99,17 +86,13 @@ impl Binder<'_> {
             database.clone()
         } else {
             let (snapshot, original) = &resolve;
-            let Some(source) = v2::lookup_relation(
+            let source = v2::lookup_relation(
                 self.data,
                 self.session.tenant,
                 self.session.tenant == 0 && self.session.principal.is_none(),
                 snapshot,
                 original,
-            )?
-            else {
-                self.legacy = true;
-                return Ok(());
-            };
+            )?;
             if let Some(principal) = &self.session.principal {
                 roles::authorize_snapshot_select(
                     self.permission,
@@ -167,7 +150,7 @@ impl VisitorMut for Binder<'_> {
 /// that every leaf requests this exact point and that no nested source exists.
 pub(super) fn at_read_point(
     session: &Session,
-    query: &Query,
+    input: crate::sql::SelectInput<'_>,
     point: &str,
     mut context: crate::context::EvalContext<'_>,
     prepare: bool,
@@ -182,7 +165,7 @@ pub(super) fn at_read_point(
     let historical = View::Read(&snapshot, session.tenant, None);
     historical.check_tenant()?;
     let _access = historical.column_access();
-    let mut query = query.clone();
+    let mut query = input.query.clone();
     let sqlparser::ast::SetExpr::Select(select) = query.body.as_mut() else {
         return Err(storage("missing historical SELECT"));
     };
@@ -240,7 +223,10 @@ pub(super) fn at_read_point(
     // No subquery source or sequence owner can bypass authorization of leaves.
     context.subqueries = None;
     crate::execute::route::Route::select_general_for_caller(
-        &query,
+        crate::sql::SelectInput {
+            query: &query,
+            ..input
+        },
         &historical,
         None,
         context,

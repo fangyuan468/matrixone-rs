@@ -15,8 +15,8 @@ mod tests;
 pub(crate) use bind_params::{has_group_keys, materialize_group_parameters};
 pub(crate) use classify::validate_subquery;
 pub(crate) use command::{
-    AlterOperation, BranchConflict, BranchOutput, BranchRelation, Command, RankMode,
-    SnapshotTarget, bare_query, empty_select,
+    AlterOperation, BranchConflict, BranchOutput, BranchRelation, Command, ParsedQueryMeta,
+    RankMode, SelectInput, SnapshotTarget, bare_query, empty_select,
 };
 pub(crate) use cte::{ReadSelectCtes, cte_check_input, cte_check_queries, flatten_select};
 pub(crate) use dialect::tokenize;
@@ -25,15 +25,14 @@ pub(crate) use frontend::{
     EarlyRoute, PreparsedSql, TokenizedSql, is_session_integer_assignment,
     session_assignment_scope, session_integer_target,
 };
-pub(crate) use normalize::rank_mode;
-pub(crate) use parse::{parse, parse_legacy};
+pub(crate) use parse::parse;
 pub(crate) use relation::{
     aliased_schema, derived_source, has_derived, has_derived_source, is_multi, multi_update,
     projected_delete, projected_update, projected_write, relation, select_lock_mode,
     shared_select_source, sources, subquery_body, update_query_table, update_sources,
     validate_except_quantifier, validate_index_hints,
 };
-pub(crate) use snapshot::{has_snapshot_sources, is_snapshot_show, validate_legacy_snapshot_query};
+pub(crate) use snapshot::{has_snapshot_sources, is_snapshot_show};
 
 use crate::context::GroupBindings;
 use crate::types::*;
@@ -44,9 +43,7 @@ use cte::{
     validate_cte_parameter_order,
 };
 use parse::{drop_index, parse_details, show_index};
-use relation::{
-    normalize_dual, normalize_dual_sources, validate_nested_select_locks, validate_select_locks,
-};
+use relation::{normalize_dual_sources, validate_nested_select_locks, validate_select_locks};
 pub(crate) use snapshot::read_point;
 use snapshot::{parse_snapshot_statement, reject_native_table_versions};
 use sqlparser::ast::*;
@@ -91,7 +88,7 @@ pub(crate) fn database_source(sql: &str) -> Result<String> {
     let mut copied = 0;
     let mut chars = sql.char_indices();
     let (mut line, mut column) = (1, 1);
-    for token in tokenize(sql, false)? {
+    for token in tokenize(sql)? {
         let delimiter = token.token == Token::SemiColon;
         if !delimiter
             && !matches!(&token.token, Token::Whitespace(Whitespace::MultiLineComment(body)) if source_tag(body))
@@ -129,7 +126,7 @@ pub(crate) fn database_source(sql: &str) -> Result<String> {
 }
 
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, params, prepare, false, None, None, None)
+    compile_statement(sql, params, prepare, None, None, None)
 }
 
 #[cfg(test)]
@@ -151,11 +148,10 @@ pub(crate) fn compile_for_session(
 ) -> Result<(Command, Option<ReadSelectCtes>, GroupBindings)> {
     let mut ctes = None;
     let mut sources = GroupBindings::default();
-    let command = compile_with_legacy_strings(
+    let command = compile_statement(
         sql,
         params,
         prepare,
-        false,
         rewrites,
         capture_ctes.then_some(&mut ctes),
         Some(&mut sources),
@@ -264,15 +260,10 @@ pub(crate) fn prepare_session_expression(
     }
 }
 
-pub(crate) fn compile_stored(sql: &str, prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, &[], prepare, true, None, None, None)
-}
-
-fn compile_with_legacy_strings(
+fn compile_statement(
     sql: &str,
     params: &[Cell],
     prepare: bool,
-    legacy: bool,
     rewrites: Option<(&str, &BTreeMap<String, Query>)>,
     captured: Option<&mut Option<ReadSelectCtes>>,
     group_bindings: Option<&mut GroupBindings>,
@@ -280,37 +271,42 @@ fn compile_with_legacy_strings(
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
     }
-    if let Some(command) = parse_snapshot_statement(sql, legacy)? {
+    if let Some(command) = parse_snapshot_statement(sql)? {
         if !params.is_empty() {
             return Err(bad("parameter count mismatch"));
         }
         return Ok(command);
     }
     if crate::load::has_statement_prefix(sql) {
-        let tokens = tokenize(sql, legacy).map_err(|_| bad("invalid LOAD DATA statement"))?;
+        let tokens = tokenize(sql).map_err(|_| bad("invalid LOAD DATA statement"))?;
         if !params.is_empty() {
             return Err(bad("parameter count mismatch"));
         }
         return crate::load::parse(tokens).map(Command::Load);
     }
-    let (mut statement, extracted_index_options, wide_auto_increment_start, snapshot_syntax) =
-        match parse_details(sql, legacy) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                if let Some(command) = drop_index(sql)? {
-                    if !params.is_empty() {
-                        return Err(bad("parameter count mismatch"));
-                    }
-                    return Ok(command);
+    let parse::ParsedStatement {
+        mut statement,
+        index_options: extracted_index_options,
+        wide_auto_increment_start,
+        snapshot_syntax,
+        query_meta,
+    } = match parse_details(sql, false) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            if let Some(command) = drop_index(sql)? {
+                if !params.is_empty() {
+                    return Err(bad("parameter count mismatch"));
                 }
-                return Err(error);
+                return Ok(command);
             }
-        };
+            return Err(error);
+        }
+    };
     if !snapshot_syntax {
         reject_native_table_versions(&statement)?;
     }
     validate_select_locks(&statement)?;
-    let original = if captured.is_some() && !prepare && !legacy && !snapshot_syntax {
+    let original = if captured.is_some() && !prepare && !snapshot_syntax {
         match &statement {
             Statement::Query(query) if query.with.is_some() => Some(statement.clone()),
             _ => None,
@@ -319,23 +315,20 @@ fn compile_with_legacy_strings(
         None
     };
     let mut retained = None;
-    let mut marked_checks = None;
-    if !legacy {
-        marked_checks = validate_cte_parameter_order(&statement, original.is_some())?;
-        if original.is_some()
-            && let Statement::Query(query) = &statement
-        {
-            retained = capture_read_ctes(query)?;
-        }
-        if let Some(ctes) = &mut retained {
-            statement = Statement::Query(Box::new(
-                ctes.expanded
-                    .take()
-                    .expect("capture retains the lowered query"),
-            ));
-        } else {
-            lower_nonrecursive_with_capture(&mut statement, None, true, None)?;
-        }
+    let marked_checks = validate_cte_parameter_order(&statement, original.is_some())?;
+    if original.is_some()
+        && let Statement::Query(query) = &statement
+    {
+        retained = capture_read_ctes(query)?;
+    }
+    if let Some(ctes) = &mut retained {
+        statement = Statement::Query(Box::new(
+            ctes.expanded
+                .take()
+                .expect("capture retains the lowered query"),
+        ));
+    } else {
+        lower_nonrecursive_with_capture(&mut statement, None, true, None)?;
     }
     if !matches!(statement, Statement::Query(_)) {
         struct IndexHints;
@@ -386,7 +379,7 @@ fn compile_with_legacy_strings(
     ) {
         // sqlparser can consume modifiers that do not survive in its SHOW AST.
         // Accept only the two explicit prefixes before interpreting the options.
-        let tokens = tokenize(sql, legacy)?;
+        let tokens = tokenize(sql)?;
         if tokens.iter().any(|token| {
             matches!(&token.token,
             Token::Whitespace(Whitespace::MultiLineComment(comment)) if comment.starts_with('!'))
@@ -512,9 +505,7 @@ fn compile_with_legacy_strings(
             wide_auto_increment_start,
         )?;
     }
-    if !legacy {
-        normalize_dual(&mut statement)?;
-    }
+    normalize_dual_sources(&mut statement)?;
     if prepare {
         crate::labels::preserve_parameter_headings(&mut statement);
     }
@@ -568,16 +559,20 @@ fn compile_with_legacy_strings(
     if !prepare && count != params.len() {
         return Err(bad("parameter count mismatch"));
     }
-    if snapshot_syntax {
-        return classify_snapshot_select(statement, count, false);
+    let mut command = if snapshot_syntax {
+        classify_snapshot_select(statement, count, false)?
+    } else {
+        classify_with_index_options(
+            statement,
+            count,
+            false,
+            &extracted_index_options,
+            wide_auto_increment_start,
+        )?
+    };
+    if let Command::Select(_, _, meta) = &mut command {
+        *meta = query_meta;
     }
-    let mut command = classify_with_index_options(
-        statement,
-        count,
-        false,
-        &extracted_index_options,
-        wide_auto_increment_start,
-    )?;
     if let Command::CreateView(_, _, source) = &mut command {
         let sql = sql.trim();
         *source = format!("{};", sql.strip_suffix(';').unwrap_or(sql).trim_end());

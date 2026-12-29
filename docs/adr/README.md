@@ -12,6 +12,12 @@
 | 单机多核执行 | [0204 多核 morsel 调度](0204-multicore-morsel-scheduler.md) | C-08 已完成固定 fixture 的 lane 命中、并发取消、资源归还和 cancel-and-drain 证据。冷块扫描与 ORDER BY 输入扫描可命中 worker lane，Hash Join、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。没有同输入修前修后基线，不宣称性能收益 |
 | 向量检索 | [0153 事务性 IVFFlat](0153-transactional-ivfflat.md) · [0207 训练与发布边界](0207-ivfflat-training-publication.md) · [0211 余弦距离](0211-scaled-cosine.md) | 保留显式训练。事务内替换仍阻塞其他写者，在线重建未交付 |
 
+## 开发库与执行器
+
+- [0218 模块职责、根查询选项和列绑定](0218-kernel-module-ownership.md)
+- [0219 连续向量与微秒时间列](0219-compact-execution-columns.md)
+- [0220 行头与当前位置](0220-binary-row-metadata.md)
+
 ## 设计参考
 
 - [固定 MO 子查询改写](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L548-L745)展示非等值关联聚合和空匹配计数。[DuckDB 关联规划](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/query_node/plan_subquery.cpp#L461-L518)展示何时可按依赖键去重。

@@ -193,15 +193,17 @@ fn numeric_casts_work_with_rows_parameters_and_atomic_writes() {
         sql(&mut session, "SELECT id FROM dest").rows,
         vec![vec![Cell::Int(12)]]
     );
-    for statement in [
+    crate::common::check_view(
+        &mut session,
         "CREATE VIEW v AS SELECT CAST(id AS SIGNED) AS n FROM source",
+    );
+    crate::common::check_view_row_error(
+        &mut session,
         "CREATE VIEW v AS SELECT id FROM source WHERE CAST(s AS SIGNED)>0",
-    ] {
-        assert!(
-            session.execute(statement, &[], false).is_err(),
-            "{statement}"
-        );
-    }
+        20203,
+        "HY000",
+        "invalid argument cast to int, bad value bad",
+    );
 }
 
 #[test]

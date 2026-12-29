@@ -101,7 +101,7 @@ pub(crate) fn expand(sql: &str, prepare: bool) -> Result<Option<Cow<'_, str>>> {
         return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let normalized = String::from_utf8(output).expect("only ASCII delimiters were changed");
-    let tokens = super::tokenize(&normalized, false)?;
+    let tokens = super::tokenize(&normalized)?;
     let mut tokens = tokens
         .iter()
         .filter(|token| !matches!(token.token, Token::Whitespace(_) | Token::EOF));

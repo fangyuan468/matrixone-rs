@@ -2,41 +2,11 @@
 use super::*;
 use crate::kv::ReadableTableMetadata;
 
-pub(super) use super::account_tables::{
-    BOOTSTRAP, BOOTSTRAP_UNINITIALIZED as UNINITIALIZED, bootstrap_present,
-};
+pub(super) use super::account_tables::{BOOTSTRAP, BOOTSTRAP_UNINITIALIZED as UNINITIALIZED};
 const MAX_NAME: usize = 16_384;
 
 fn name_valid(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME && !name.contains([':', '#', '\0'])
-}
-
-pub(super) fn matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
-    let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
-    if table.get(UNINITIALIZED).map_err(storage)?.is_some() {
-        return Ok(false);
-    }
-    let raw = table
-        .get("name")
-        .map_err(storage)?
-        .ok_or_else(|| storage("missing bootstrap name"))?;
-    let stored = std::str::from_utf8(raw.value()).map_err(storage)?;
-    Ok(stored == name)
-}
-
-pub(super) fn matches_if_present(tx: &WriteTransaction, name: &str) -> Result<bool> {
-    if !bootstrap_present(tx)? {
-        return Ok(false);
-    }
-    matches(tx, name)
-}
-
-pub(super) fn set_verifier(tx: &WriteTransaction, verifier: &[u8; 20]) -> Result<()> {
-    tx.open_table(BOOTSTRAP)
-        .map_err(storage)?
-        .insert("verifier", verifier.as_slice())
-        .map_err(storage)?;
-    Ok(())
 }
 
 pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
@@ -79,18 +49,6 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-/// Seed the uninitialized bootstrap sentinel when the table does not exist yet.
-pub(super) fn prepare_v18(tx: &WriteTransaction) -> Result<()> {
-    if bootstrap_present(tx)? {
-        return Ok(());
-    }
-    tx.open_table(BOOTSTRAP)
-        .map_err(storage)?
-        .insert(UNINITIALIZED, &[1][..])
-        .map_err(storage)?;
-    Ok(())
-}
-
 impl Engine {
     /// Initialize once from trusted configuration; later starts retain the persisted verifier.
     pub fn initialize_bootstrap(self: &Arc<Self>, name: &str, verifier: [u8; 20]) -> Result<()> {
@@ -109,15 +67,8 @@ impl Engine {
             return Err(Error::unsupported("bootstrap user name is invalid"));
         }
         let (tx, _permit) = self.write()?;
-        let uninitialized = bootstrap_present(&tx)?
-            && tx
-                .open_table(BOOTSTRAP)
-                .map_err(storage)?
-                .get(UNINITIALIZED)
-                .map_err(storage)?
-                .is_some();
-        if bootstrap_present(&tx)? && !uninitialized {
-            let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+        let mut table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+        if table.get(UNINITIALIZED).map_err(storage)?.is_none() {
             let stored = table
                 .get("name")
                 .map_err(storage)?
@@ -129,22 +80,17 @@ impl Engine {
             }
             return Ok(());
         }
-        roles::initialize_system_catalog(&tx)?;
         if roles::system_name_conflict(&tx, name)? {
             return Err(Error::unsupported(
                 "bootstrap user conflicts with an existing system user or role",
             ));
         }
-        {
-            let mut table = tx.open_table(BOOTSTRAP).map_err(storage)?;
-            if uninitialized {
-                table.remove(UNINITIALIZED).map_err(storage)?;
-            }
-            table.insert("name", name.as_bytes()).map_err(storage)?;
-            table
-                .insert("verifier", verifier.as_slice())
-                .map_err(storage)?;
-        }
+        table.remove(UNINITIALIZED).map_err(storage)?;
+        table.insert("name", name.as_bytes()).map_err(storage)?;
+        table
+            .insert("verifier", verifier.as_slice())
+            .map_err(storage)?;
+        drop(table);
         #[cfg(test)]
         super::roles::lifecycle_checkpoint("bootstrap_record")?;
         #[cfg(test)]

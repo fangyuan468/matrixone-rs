@@ -484,10 +484,13 @@ fn conditional_views_bind_every_branch_and_reopen_with_their_types() {
     assert_eq!(expected.rows.len(), 3);
     let read = "SELECT label,n FROM labels ORDER BY n";
     assert_eq!(sql(&mut session, read).rows, expected.rows);
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW bad AS SELECT IFNULL(i,0) AS x FROM t WHERE i BETWEEN 0 AND 1",
+    );
     for invalid in [
         "CREATE VIEW bad AS SELECT CASE WHEN 1 THEN i ELSE missing END AS x FROM t",
         "CREATE VIEW bad AS SELECT i FROM t WHERE COALESCE(missing,0)=1",
-        "CREATE VIEW bad AS SELECT IFNULL(i,0) AS x FROM t WHERE i BETWEEN 0 AND 1",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
     }

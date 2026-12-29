@@ -636,12 +636,12 @@ fn math_conversion_errors_and_failed_writes_remain_atomic() {
         sql(&mut session, "SELECT d FROM numbers ORDER BY id").rows,
         vec![vec![Cell::Float(0.)], vec![Cell::Float(1000.)]]
     );
-    for query in [
+    for ddl in [
         "CREATE VIEW mv AS SELECT SIN(d) FROM numbers",
         "CREATE VIEW mv AS SELECT CEIL(d) FROM numbers",
         "CREATE VIEW mv AS SELECT ROUND(id) FROM numbers",
     ] {
-        assert!(session.execute(query, &[], false).is_err(), "{query}");
+        crate::common::check_view(&mut session, ddl);
     }
 }
 
@@ -757,7 +757,15 @@ fn abs_rejects_boolean_inputs_and_comparison_projection_preserves_view_types() {
     for _ in 0..2 {
         assert_eq!(
             sql(&mut session, "SELECT predicate FROM number_comparison").columns[0].kind,
-            "int"
+            "boolean"
+        );
+        let error = session
+            .execute("SELECT ABS(predicate) FROM number_comparison", &[], false)
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (20203, "HY000"));
+        assert_eq!(
+            error.message,
+            "invalid argument function abs, bad value [BOOL]"
         );
         drop(session);
         fixture.engine.take();

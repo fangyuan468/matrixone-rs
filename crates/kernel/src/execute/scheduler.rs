@@ -1,12 +1,12 @@
 //! Bound CPU use across sessions and hand off one owned morsel at a time.
 use std::collections::VecDeque;
-#[cfg(test)]
-use std::sync::Condvar;
 use std::sync::{
-    Arc, Mutex,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, SyncSender, sync_channel},
 };
+#[cfg(test)]
+use std::sync::{Condvar, Mutex};
 
 #[cfg(test)]
 use crate::cpu_pool::configured_worker_limit;
@@ -38,6 +38,23 @@ impl CpuPool {
         run: impl Fn(I) -> Result<O> + Send + Sync,
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
+        self.run_bounded(
+            cancel,
+            if parallel { self.limit() } else { 1 },
+            run,
+            produce,
+        )
+    }
+
+    /// Count the producer as one lane. A fixed number of tasks need not
+    /// create a thread for every available CPU.
+    pub(super) fn run_bounded<I: Send, O: Send, T>(
+        &self,
+        cancel: &AtomicBool,
+        lanes: usize,
+        run: impl Fn(I) -> Result<O> + Send + Sync,
+        produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
+    ) -> Result<T> {
         let mut coordinator = Coordinator {
             nested: false,
             pool: self,
@@ -45,11 +62,7 @@ impl CpuPool {
             stop: None,
             permit: Some(self.acquire(cancel)?),
         };
-        if parallel {
-            coordinator.with_worker(|input, _| run(input), produce)
-        } else {
-            produce(&mut coordinator, None)
-        }
+        coordinator.with_worker_limit(lanes, |input, _| run(input), produce)
     }
 }
 
@@ -72,7 +85,7 @@ pub(super) struct Worker<I, O> {
     pending: VecDeque<usize>,
     next_lane: usize,
     stop: Arc<AtomicBool>,
-    fatal_error: Arc<Mutex<Option<Error>>>,
+    fatal_error: Arc<OnceLock<Error>>,
 }
 
 struct WorkerLane<I, O> {
@@ -90,17 +103,27 @@ impl<'a> Coordinator<'a> {
         run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
+        self.with_worker_limit(self.pool.limit(), run, produce)
+    }
+
+    fn with_worker_limit<I: Send, O: Send, T>(
+        &mut self,
+        lanes: usize,
+        run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
+        produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
+    ) -> Result<T> {
         let (pool, cancel) = (self.pool, self.cancel);
-        if self.permit.is_none() || pool.limit() < 2 {
+        let lane_count = lanes.min(pool.limit());
+        if self.permit.is_none() || lane_count < 2 {
             return produce(self, None);
         }
         std::thread::scope(|scope| {
             let run = Arc::new(run);
             let stop = Arc::new(AtomicBool::new(false));
-            let fatal_error = Arc::new(Mutex::new(None));
-            let mut lanes = Vec::with_capacity(pool.limit() - 1);
-            let mut tasks = Vec::with_capacity(pool.limit() - 1);
-            for index in 0..pool.limit() - 1 {
+            let fatal_error = Arc::new(OnceLock::new());
+            let mut lanes = Vec::with_capacity(lane_count - 1);
+            let mut tasks = Vec::with_capacity(lane_count - 1);
+            for index in 0..lane_count - 1 {
                 let (supply, next) = sync_channel(1);
                 let (complete, results) = sync_channel(1);
                 let run = Arc::clone(&run);
@@ -135,11 +158,7 @@ impl<'a> Coordinator<'a> {
                                 .unwrap_or_else(|_| Err(storage("morsel worker panicked")));
                             if let Err(error) = &result {
                                 if !is_worker_stop_error(error) && !cancel.load(Ordering::Acquire) {
-                                    let mut first_error =
-                                        fatal_error.lock().unwrap_or_else(|err| err.into_inner());
-                                    if first_error.is_none() {
-                                        *first_error = Some(error.clone());
-                                    }
+                                    fatal_error.get_or_init(|| error.clone());
                                 }
                                 signal_stop(pool, stop.as_ref());
                             }
@@ -338,22 +357,14 @@ fn is_worker_stop_error(error: &Error) -> bool {
     error.message == "storage failure: morsel worker stopped"
 }
 
-fn prefer_worker_error(
-    error: Error,
-    fatal_error: &Mutex<Option<Error>>,
-    cancel: &AtomicBool,
-) -> Error {
+fn prefer_worker_error(error: Error, fatal_error: &OnceLock<Error>, cancel: &AtomicBool) -> Error {
     if !is_worker_stop_error(&error) {
         return error;
     }
     if cancel.load(Ordering::Acquire) {
         return check_cancel(cancel).unwrap_err();
     }
-    fatal_error
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone()
-        .unwrap_or(error)
+    fatal_error.get().cloned().unwrap_or(error)
 }
 
 #[cfg(test)]
@@ -372,6 +383,26 @@ mod tests {
         assert_eq!(configured_worker_limit(8, Some("invalid")), 2);
         assert_eq!(configured_worker_limit(2, Some("4")), 2);
         assert_eq!(configured_worker_limit(0, Some("4")), 1);
+    }
+
+    #[test]
+    fn bounded_lanes_include_the_producer_and_never_exceed_the_pool() {
+        let pool = CpuPool::new(4);
+        let cancel = AtomicBool::new(false);
+        for (requested, peers) in [(1, 0), (2, 1), (8, 3)] {
+            pool.run_bounded(
+                &cancel,
+                requested,
+                |()| Ok(()),
+                |_, worker| {
+                    assert_eq!(worker.map_or(0, |w| w.capacity()), peers);
+                    assert_eq!(pool.active_for_test(), 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(pool.active_for_test(), 0);
+        }
     }
 
     #[test]
@@ -454,7 +485,7 @@ mod tests {
                     drop(permit);
                 });
                 let deadline = Instant::now() + Duration::from_secs(2);
-                while pool.waiters.lock().unwrap().len() < index + 1 {
+                while pool.waiting_for_test() < index + 1 {
                     assert!(Instant::now() < deadline, "waiter did not join the queue");
                     std::thread::yield_now();
                 }
@@ -464,6 +495,47 @@ mod tests {
             assert_eq!(order, vec![0, 1, 2]);
         });
         assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn simultaneous_cpu_returns_fill_all_free_slots_without_another_release() {
+        use std::time::{Duration, Instant};
+
+        let pool = CpuPool::new(4);
+        let cancel = AtomicBool::new(false);
+        for _ in 0..8 {
+            std::thread::scope(|scope| {
+                let pool = &pool;
+                let cancel = &cancel;
+                let occupied = (0..pool.limit())
+                    .map(|_| pool.acquire(cancel).unwrap())
+                    .collect::<Vec<_>>();
+                let (send, recv) = std::sync::mpsc::channel();
+                for index in 0..pool.limit() {
+                    let send = send.clone();
+                    scope.spawn(move || {
+                        let permit = pool.acquire(cancel).unwrap();
+                        let _ = send.send(permit);
+                    });
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while pool.waiting_for_test() <= index {
+                        assert!(Instant::now() < deadline, "waiter did not enqueue");
+                        std::thread::yield_now();
+                    }
+                }
+                drop(send);
+                drop(occupied);
+                // Holding the new permits prevents a later drop from
+                // accidentally waking a stranded ticket and masking the bug.
+                let granted = (0..pool.limit())
+                    .map(|_| recv.recv_timeout(Duration::from_secs(3)).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(pool.waiting_for_test(), 0);
+                assert_eq!(pool.active_for_test(), pool.limit());
+                drop(granted);
+            });
+            assert_eq!(pool.active_for_test(), 0);
+        }
     }
 
     #[test]
@@ -484,7 +556,7 @@ mod tests {
                     .unwrap();
             });
             let deadline = Instant::now() + Duration::from_secs(2);
-            while pool.waiters.lock().unwrap().is_empty() {
+            while pool.waiting_for_test() == 0 {
                 assert!(
                     Instant::now() < deadline,
                     "cancelled waiter did not join queue"
@@ -497,7 +569,7 @@ mod tests {
                 drop(permit);
             });
             let deadline = Instant::now() + Duration::from_secs(2);
-            while pool.waiters.lock().unwrap().len() < 2 {
+            while pool.waiting_for_test() < 2 {
                 assert!(Instant::now() < deadline, "next waiter did not join queue");
                 std::thread::yield_now();
             }
@@ -558,7 +630,7 @@ mod tests {
                 }
             });
             let deadline = Instant::now() + Duration::from_secs(2);
-            while pool.waiters.lock().unwrap().is_empty() {
+            while pool.waiting_for_test() == 0 {
                 assert!(Instant::now() < deadline, "worker did not join CPU queue");
                 std::thread::yield_now();
             }
@@ -920,7 +992,7 @@ mod tests {
                 std::io::ErrorKind::NotFound
             );
         });
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -981,7 +1053,7 @@ mod tests {
         });
         assert_eq!(parent.used(), 0);
         assert_eq!(pool.active_for_test(), 0);
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 
     #[test]
@@ -1002,7 +1074,7 @@ mod tests {
                     pending: VecDeque::from([0]),
                     next_lane: 0,
                     stop: Arc::new(AtomicBool::new(false)),
-                    fatal_error: Arc::new(Mutex::new(None)),
+                    fatal_error: Arc::new(OnceLock::new()),
                 };
                 let mut coordinator = Coordinator {
                     nested: false,
@@ -1024,7 +1096,7 @@ mod tests {
             assert!(error.message.contains("morsel worker stopped"));
             assert_eq!(cancelled.code, 1317);
         });
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 
     #[test]
@@ -1070,7 +1142,7 @@ mod tests {
             let error = result.expect("native failure waited for CPU").unwrap_err();
             assert!(error.message.contains("synthetic native read"));
         });
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 
     #[test]
@@ -1142,7 +1214,7 @@ mod tests {
                     .is_ok()
             );
         });
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -1216,7 +1288,7 @@ mod tests {
             });
             drop((first, second));
         });
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
         assert!(
             cache_metrics_for_test().4 > metrics_before.4,
             "cancelled cache read was not recorded"
@@ -1255,7 +1327,7 @@ mod tests {
         assert!(result.unwrap_err().message.contains("earlier worker error"));
         assert_eq!(parent.used(), 0);
         assert_eq!(pool.active_for_test(), 0);
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
         let result = pool.run_ready(
             &cancel,
             true,
@@ -1275,7 +1347,7 @@ mod tests {
         assert_eq!(result.unwrap_err().code, 1317);
         assert_eq!(parent.used(), 0);
         assert_eq!(pool.active_for_test(), 0);
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 
     #[test]
@@ -1296,7 +1368,7 @@ mod tests {
             assert_eq!(waiter.join().unwrap(), 1317);
         });
         drop((first, second));
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 
     #[test]
@@ -1322,7 +1394,7 @@ mod tests {
             "storage failure: synthetic worker error"
         );
         assert_eq!(pool.active_for_test(), 0);
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
 
         pool.run_ready(&cancel, true, work, |_, worker| {
             let mut worker = worker.unwrap();
@@ -1330,7 +1402,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(pool.active_for_test(), 0);
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 
     #[test]
@@ -1471,7 +1543,7 @@ mod tests {
                             pending: VecDeque::new(),
                             next_lane: 0,
                             stop: Arc::new(AtomicBool::new(false)),
-                            fatal_error: Arc::new(Mutex::new(None)),
+                            fatal_error: Arc::new(OnceLock::new()),
                         };
                         let result = disconnected.submit(1, &cancel);
                         closing.join().unwrap();
@@ -1485,7 +1557,7 @@ mod tests {
                 assert_eq!(error.message, "storage failure: morsel worker stopped");
             }
             assert_eq!(pool.active_for_test(), 0);
-            assert_eq!(*pool.active.lock().unwrap(), 0);
+            assert_eq!(pool.active_for_test(), 0);
         }
     }
 
@@ -1628,7 +1700,7 @@ mod tests {
                     panic!("both scans did not reach the directory read boundary");
                 }
             });
-            assert_eq!(*pool.active.lock().unwrap(), 0);
+            assert_eq!(pool.active_for_test(), 0);
         }
 
         for during_init in [false, true] {
@@ -1664,7 +1736,7 @@ mod tests {
             );
             assert_eq!(result.unwrap_err().code, 1317);
             assert_eq!(budget.used(), 0);
-            assert_eq!(*pool.active.lock().unwrap(), 0);
+            assert_eq!(pool.active_for_test(), 0);
         }
     }
 
@@ -1683,7 +1755,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.message, "storage failure: synthetic read failure");
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
         let error = pool
             .run_ready(
                 &cancel,
@@ -1698,6 +1770,6 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, 1317);
-        assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert_eq!(pool.active_for_test(), 0);
     }
 }

@@ -12,17 +12,11 @@ pub(crate) struct SnapshotRelation {
     pub(crate) source: SnapshotRows,
 }
 
-pub(crate) enum SnapshotRows {
-    Copy {
-        tenant: u64,
-        name: String,
-    },
-    Column {
-        tenant: u64,
-        table: u64,
-        snapshot: u64,
-        staged: bool,
-    },
+pub(crate) struct SnapshotRows {
+    pub(crate) tenant: u64,
+    pub(crate) table: u64,
+    pub(crate) snapshot: u64,
+    pub(crate) staged: bool,
 }
 
 impl View<'_> {
@@ -61,7 +55,7 @@ impl View<'_> {
         for &column in primary {
             columns[column] = true;
         }
-        let mut deliver = |key, mut row: Row| {
+        let deliver = |key, mut row: Row| {
             check_cancel(cancel)?;
             if let Some(prefix) = &prefix {
                 let values = primary
@@ -88,23 +82,12 @@ impl View<'_> {
             check_cancel(cancel)?;
             Ok(more)
         };
-        let (tenant, table, snapshot, staged) = match &relation.source {
-            SnapshotRows::Copy { tenant, name } => {
-                return self.with_tenant(*tenant).for_each_row(
-                    name,
-                    cancel,
-                    None,
-                    Some(&columns),
-                    &mut |(key, row)| deliver(key, row),
-                );
-            }
-            SnapshotRows::Column {
-                tenant,
-                table,
-                snapshot,
-                staged,
-            } => (*tenant, *table, *snapshot, *staged),
-        };
+        let SnapshotRows {
+            tenant,
+            table,
+            snapshot,
+            staged,
+        } = relation.source;
         let predicate_columns = vec![false; width];
         let request = read::ScanRowsRequest {
             scan: read::ScanRequest {

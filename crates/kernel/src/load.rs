@@ -20,9 +20,11 @@ use sqlparser::{
 use std::{
     collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
+
+use crate::lock_order::{LockLevel, OrderedMutex};
 
 const MAX_ROWS: usize = 100_000;
 const MAX_SCHEMA_DEPTH: usize = 32;
@@ -44,7 +46,7 @@ pub(crate) enum LoadSource {
 pub(crate) struct TextSource {
     pub(crate) path: String,
     pub(crate) local: bool,
-    pub(crate) input: Option<Mutex<Box<dyn Read + Send>>>,
+    pub(crate) input: Option<OrderedMutex<Box<dyn Read + Send>>>,
     field_terminator: u8,
     line_terminator: u8,
     ignore_lines: usize,
@@ -64,7 +66,11 @@ pub(crate) struct TextColumn {
     variable: Option<String>,
 }
 
-pub(crate) type LoadVariables = Arc<Mutex<BTreeMap<String, Cell>>>;
+pub(crate) type LoadVariables = Arc<OrderedMutex<BTreeMap<String, Cell>>>;
+
+pub(crate) fn new_variables() -> LoadVariables {
+    Arc::new(OrderedMutex::new(LockLevel::LoadVariables, BTreeMap::new()))
+}
 
 pub(crate) fn text_columns(
     schema: &Schema,
@@ -1306,7 +1312,7 @@ pub(crate) fn stream_text(
     )
 }
 
-struct SharedInput<'a>(&'a Mutex<Box<dyn Read + Send>>);
+struct SharedInput<'a>(&'a OrderedMutex<Box<dyn Read + Send>>);
 impl Read for SharedInput<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.0

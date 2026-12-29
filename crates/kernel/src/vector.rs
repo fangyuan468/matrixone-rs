@@ -1,6 +1,8 @@
 use crate::types::*;
 use fhex::FromHex;
 
+pub(crate) const MAX_DIMENSION: usize = 4096;
+
 fn invalid(message: &str) -> Error {
     Error::new(1366, "22018", message)
 }
@@ -18,7 +20,7 @@ fn literal_values(text: &str, wide: bool) -> Result<Vec<f64>> {
         ));
     }
     let elements = &compact[1..compact.len() - 1];
-    if elements.split(',').count() > 4096 {
+    if elements.split(',').count() > MAX_DIMENSION {
         return Err(invalid("invalid vector dimension or non-finite element"));
     }
     elements
@@ -94,7 +96,7 @@ pub(crate) fn decode(cell: Cell, wide: bool) -> Result<Vec<f64>> {
             *value = f64::from(*value as f32);
         }
     }
-    if values.len() > 4096 || !values.iter().all(|v| v.is_finite()) {
+    if values.len() > MAX_DIMENSION || !values.iter().all(|v| v.is_finite()) {
         return Err(invalid("invalid vector dimension or non-finite element"));
     }
     Ok(values)
@@ -147,19 +149,15 @@ pub(crate) fn slice(cell: Cell, start: i64, length: Option<i64>) -> Result<Cell>
 }
 
 pub(crate) fn index(cell: Cell) -> Result<i64> {
-    let value = match cell {
-        Cell::Int(value) => return Ok(value),
-        Cell::Float(value) => value,
-        Cell::Text(value) => value
-            .parse::<f64>()
-            .map_err(|_| invalid("invalid vector slice index"))?,
-        _ => return Err(invalid("invalid vector slice index")),
-    };
-    let rounded = value.round();
-    if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= -(i64::MIN as f64) {
-        return Err(Error::new(1264, "22003", "vector slice index out of range"));
+    if let Cell::Int(value) = cell {
+        return Ok(value);
     }
-    Ok(rounded as i64)
+    // SUBVECTOR binds both indices as INT64. Going through f64 loses the
+    // upper boundary and accepts numeric text that an integer CAST rejects.
+    match crate::numeric_cast::cast(cell, &Kind::Int)? {
+        Cell::Int(value) => Ok(value),
+        _ => Err(invalid("invalid vector slice index")),
+    }
 }
 
 pub(crate) fn cast(cell: Cell, kind: &Kind) -> Result<Cell> {
@@ -237,11 +235,6 @@ pub(crate) fn from_blob(bytes: &[u8], kind: &Kind) -> Result<Cell> {
     Err(invalid("non-finite binary vector element"))
 }
 
-pub(crate) fn dimensions(cell: Cell) -> Result<i64> {
-    let wide = matches!(cell, Cell::Vector64(_));
-    Ok(decode(cell, wide)?.len() as i64)
-}
-
 // The MO vector operation retains negative zero rather than calling IEEE abs.
 pub(crate) fn abs(cell: Cell) -> Result<Cell> {
     match cell {
@@ -273,12 +266,71 @@ pub(crate) fn sqrt(cell: Cell) -> Result<Cell> {
 }
 
 // MO keeps VECF32 subtraction, accumulation and the square root result in f32.
+/// Borrow native column elements. A mixed-precision product can require
+/// narrowing the double operand even for the scaled cosine correction.
+#[derive(Clone, Copy)]
+pub(crate) enum VectorView<'a> {
+    Single(&'a [f32]),
+    Double(&'a [f64]),
+    Narrowed(&'a [f64]),
+    Key(&'a [u64]),
+}
+
+impl VectorView<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Single(v) => v.len(),
+            Self::Double(v) | Self::Narrowed(v) => v.len(),
+            Self::Key(v) => v.len(),
+        }
+    }
+
+    pub(crate) fn at(self, i: usize) -> f64 {
+        match self {
+            Self::Single(v) => f64::from(v[i]),
+            Self::Double(v) => v[i],
+            Self::Narrowed(v) => f64::from(v[i] as f32),
+            Self::Key(v) => f64::from_bits(v[i]),
+        }
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = f64> {
+        (0..self.len()).map(move |i| self.at(i))
+    }
+
+    // SQL equality treats signed zeros alike. With finite elements,
+    // widening f32 before taking its bits is exact and collision free.
+    pub(crate) fn canonical_bits(self) -> impl Iterator<Item = u64> {
+        self.iter().map(|n| if n == 0.0 { 0 } else { n.to_bits() })
+    }
+
+    pub(crate) fn validated(self, wide: bool) -> Result<Self> {
+        let view = match self {
+            Self::Double(v) if !wide => Self::Narrowed(v),
+            v => v,
+        };
+        if view.len() > MAX_DIMENSION || !view.iter().all(f64::is_finite) {
+            return Err(invalid("invalid vector dimension or non-finite element"));
+        }
+        Ok(view)
+    }
+}
+
 pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool) -> f64 {
+    distance_views(VectorView::Double(a), VectorView::Double(b), wide, squared)
+}
+
+pub(crate) fn distance_views(
+    a: VectorView<'_>,
+    b: VectorView<'_>,
+    wide: bool,
+    squared: bool,
+) -> f64 {
     if wide {
         let mut sum = 0.0;
         let mut i = 0;
         while i + 8 <= a.len() {
-            let d = |j| a[i + j] - b[i + j];
+            let d = |j| a.at(i + j) - b.at(i + j);
             sum += (d(0) * d(0) + d(1) * d(1))
                 + (d(2) * d(2) + d(3) * d(3))
                 + (d(4) * d(4) + d(5) * d(5))
@@ -286,7 +338,7 @@ pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool
             i += 8;
         }
         while i < a.len() {
-            let d = a[i] - b[i];
+            let d = a.at(i) - b.at(i);
             sum += d * d;
             i += 1;
         }
@@ -295,7 +347,7 @@ pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool
         let mut sum = 0.0f32;
         let mut i = 0;
         while i + 8 <= a.len() {
-            let d = |j| (a[i + j] - b[i + j]) as f32;
+            let d = |j| (a.at(i + j) - b.at(i + j)) as f32;
             sum += (d(0) * d(0) + d(1) * d(1))
                 + (d(2) * d(2) + d(3) * d(3))
                 + (d(4) * d(4) + d(5) * d(5))
@@ -303,7 +355,7 @@ pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool
             i += 8;
         }
         while i < a.len() {
-            let d = (a[i] - b[i]) as f32;
+            let d = (a.at(i) - b.at(i)) as f32;
             sum += d * d;
             i += 1;
         }
@@ -313,28 +365,6 @@ pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool
             f64::from(sum.sqrt())
         }
     }
-}
-
-pub(crate) fn distance(a: Cell, b: Cell, squared: bool) -> Result<f64> {
-    let wide = matches!(a, Cell::Vector64(_)) || matches!(b, Cell::Vector64(_));
-    let a = decode(a, wide)?;
-    let b = decode(b, wide)?;
-    if a.len() != b.len() {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: vector dimension not matched",
-        ));
-    }
-    if a.is_empty() {
-        return Ok(0.0);
-    }
-    let distance = l2_distance_values(&a, &b, wide, squared);
-    // JSON cannot represent infinity: reject overflow rather than serialize NULL.
-    if !distance.is_finite() {
-        return Err(Error::new(1264, "22003", "vector distance overflow"));
-    }
-    Ok(distance)
 }
 
 #[cfg(test)]

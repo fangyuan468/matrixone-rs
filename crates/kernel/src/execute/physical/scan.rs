@@ -1,7 +1,8 @@
-use super::{ExecContext, ExecutionStats, KeyRangeBloom, cell_payload_bytes, is_limit_stopped};
+use super::{ExecContext, ExecutionStats, KeyRangeBloom, is_limit_stopped, row_cell_payload};
 use crate::batch::lease::Budget;
 use crate::batch::{BatchValue, DataBatch, DataChunk, SelectionVector, SlotId};
 use crate::execute::scheduler::Coordinator;
+use crate::lock_order::{LockLevel, OrderedMutex};
 use crate::query::ParallelPredicate;
 use crate::storage::View;
 use crate::storage::column_engine_read::{
@@ -9,9 +10,9 @@ use crate::storage::column_engine_read::{
 };
 use crate::types::{Cell, Error, Kind, Result, Schema, bad, check_cancel};
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{SyncSender, TryRecvError, sync_channel};
-use std::sync::{Arc, Mutex};
 
 pub(in crate::execute) enum ScanLookup {
     PrimaryPrefix(Vec<Cell>),
@@ -32,7 +33,8 @@ pub(in crate::execute) struct ScanOp {
     pub(in crate::execute) prune: Vec<(usize, PruneOp)>,
     pub(in crate::execute) output_sources: Vec<(bool, usize)>,
     pub(in crate::execute) lookup: Option<ScanLookup>,
-    pub(in crate::execute) ivfflat_query: Option<Box<sqlparser::ast::Query>>,
+    pub(in crate::execute) ivfflat_query:
+        Option<(Box<sqlparser::ast::Query>, Option<crate::sql::RankMode>)>,
     pub(in crate::execute) fulltext_filter: Option<Box<sqlparser::ast::Expr>>,
     pub(in crate::execute) include_row_key: bool,
 }
@@ -186,7 +188,7 @@ impl ScanOp {
             }
             for (col, cell) in row.iter().enumerate() {
                 if needed_mask[col] {
-                    payload_bytes = payload_bytes.saturating_add(cell_payload_bytes(cell));
+                    payload_bytes = payload_bytes.saturating_add(row_cell_payload(cell));
                     batch.push_projected_exec_value(col, cell)?;
                 }
             }
@@ -542,13 +544,14 @@ impl ScanOp {
             };
         }
 
-        if let Some(query) = &self.ivfflat_query
+        if let Some((query, rank)) = &self.ivfflat_query
             && let Some(context) = exec.eval_env.context
             && let Some(search) = crate::ivfflat::plan(
                 query,
-                Some(&self.schema),
+                *rank,
+                &self.schema,
                 active_view,
-                Some(&self.table),
+                &self.table,
                 context,
                 exec.cancel,
             )?
@@ -589,7 +592,8 @@ impl ScanOp {
             Some(&outer_io),
             |source| {
                 let limit_stop = exec.limit_stop;
-                let shared_pages = Mutex::new(source.cold_blocks());
+                let shared_pages =
+                    OrderedMutex::new(LockLevel::ColdScanCursor, source.cold_blocks());
                 let next_shared_block =
                     |coord: &RefCell<&mut Coordinator<'_>>| -> Result<Option<ColdScanBlock>> {
                         loop {

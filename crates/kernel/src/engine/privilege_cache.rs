@@ -63,7 +63,6 @@ impl Engine {
     ) -> Result<()> {
         let (tx, _permit) = self.write()?;
         View::Write(&tx, tenant, None).check_tenant()?;
-        roles::prepare_privilege_cache_format(&tx)?;
         {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             format

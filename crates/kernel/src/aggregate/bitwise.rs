@@ -1,4 +1,4 @@
-use super::{boolean_expression, charge, payload};
+use super::{boolean_expression, charge};
 use crate::types::*;
 use sqlparser::ast::{BinaryOperator, DuplicateTreatment, Expr};
 
@@ -67,7 +67,7 @@ impl Bitwise {
         };
         match (&mut *slot, value) {
             (Cell::Null, first) => {
-                charge(bytes, payload(&first))?;
+                charge(bytes, crate::types::row_cell_payload(&first))?;
                 *slot = first;
             }
             (Cell::UInt(a), Cell::UInt(b)) => match self {

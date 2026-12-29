@@ -82,7 +82,7 @@ impl Reservation {
     pub(super) fn budget(&self) -> Budget {
         self.budget.clone()
     }
-    pub(super) fn split(&mut self, bytes: usize) -> Result<Reservation> {
+    pub(crate) fn split(&mut self, bytes: usize) -> Result<Reservation> {
         if bytes > self.bytes {
             return Err(Error::resource("reservation split exceeds held bytes"));
         }
@@ -239,19 +239,10 @@ fn data_bytes<T>(v: &VectorData<T>, nested: impl Fn(&T) -> usize) -> usize {
 fn string_bytes(v: &String) -> usize {
     v.capacity()
 }
-fn cell_bytes(v: &Cell) -> usize {
-    match v {
-        Cell::Decimal(s)
-        | Cell::Date(s)
-        | Cell::DateTime(s)
-        | Cell::Timestamp(s)
-        | Cell::Json(s)
-        | Cell::Text(s) => s.capacity(),
-        Cell::Binary(v) => vec_bytes(v),
-        Cell::Vector(v) => vec_bytes(v),
-        Cell::Vector64(v) => vec_bytes(v),
-        _ => 0,
-    }
+fn array_bytes<T>(v: &ArrayColumn<T>) -> usize {
+    vec_bytes(&v.elements)
+        + v.ends.as_ref().map_or(0, vec_bytes)
+        + v.validity.as_ref().map_or(0, vec_bytes)
 }
 impl DataBatch {
     /// Conservative bound for vector growth, null bitmaps, and DATE/DECIMAL
@@ -296,28 +287,31 @@ impl DataBatch {
                     Vector::Decimal(v) => match v {
                         DecimalColumn::Narrow(v, _) => data_bytes(v, |_| 0),
                         DecimalColumn::Fixed(v, _) => data_bytes(v, |_| 0),
-                        DecimalColumn::Legacy(v) => data_bytes(v, |v| match v {
+                        DecimalColumn::Mixed(v) => data_bytes(v, |v| match v {
                             DecimalValue::Wide(s) => s.capacity(),
                             _ => 0,
                         }),
                     },
                     Vector::Date(v) => match v {
                         DateColumn::Days(v) => data_bytes(v, |_| 0),
-                        DateColumn::Legacy(v) => data_bytes(v, string_bytes),
+                        DateColumn::Text(v) => data_bytes(v, string_bytes),
                     },
-                    Vector::DateTime(v) | Vector::Timestamp(v) => data_bytes(v, string_bytes),
-                    Vector::Text(v) => {
+                    Vector::DateTime(CalendarColumn::Micros(v))
+                    | Vector::Timestamp(CalendarColumn::Micros(v)) => data_bytes(v, |_| 0),
+                    Vector::DateTime(CalendarColumn::Text(v))
+                    | Vector::Timestamp(CalendarColumn::Text(v))
+                    | Vector::Text(v)
+                    | Vector::Json(v) => {
                         vec_bytes(&v.views)
                             + vec_bytes(&v.arena)
                             + vec_bytes(&v.oversized)
                             + v.oversized.iter().map(string_bytes).sum::<usize>()
                             + v.validity.as_ref().map_or(0, vec_bytes)
                     }
-                    Vector::Binary(v)
-                    | Vector::Json(v)
-                    | Vector::Float32(v)
-                    | Vector::Vector64(v)
-                    | Vector::Projected(v) => data_bytes(v, |v| v.0.as_ref().map_or(0, cell_bytes)),
+                    Vector::Binary(v) => array_bytes(v),
+                    Vector::Float32(v) => array_bytes(v),
+                    Vector::Vector64(v) => array_bytes(v),
+                    Vector::Projected(v) => data_bytes(v, cell_heap_capacity),
                 })
                 .sum::<usize>()
     }

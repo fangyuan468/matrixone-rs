@@ -425,13 +425,6 @@ fn check_accounts(view: &View<'_>, publisher: u64, accounts: &PublicationAccount
     Ok(())
 }
 
-fn prepare_write(tx: &WriteTransaction) -> Result<()> {
-    crate::indexes::initialize(tx)?;
-    crate::ivfflat::initialize(tx)?;
-    role_rules::initialize(tx)?;
-    publication::initialize(tx)
-}
-
 fn write(
     tx: &WriteTransaction,
     view: &View<'_>,
@@ -457,7 +450,6 @@ fn write(
             check_source(view, tenant, &database, &tables)?;
             check_accounts(view, tenant, &accounts)?;
             let account = publication::account_name(view, tenant)?;
-            prepare_write(tx)?;
             publication::save_publication(
                 tx,
                 &Publication {
@@ -516,7 +508,6 @@ fn write(
                 publication.comment = comment;
             }
             publication.update_time = Some(creation_time()?);
-            prepare_write(tx)?;
             publication::save_publication(tx, &publication)
         }
         Statement::DropPublication { name, if_exists } => {
@@ -526,7 +517,6 @@ fn write(
                 }
                 return Err(Error::new(1105, "HY000", "publication does not exist"));
             }
-            prepare_write(tx)?;
             publication::delete_publication(tx, tenant, &name)
         }
         Statement::CreateSubscription {
@@ -590,7 +580,6 @@ fn write(
                 &publication.database,
                 &publication.tables,
             )?;
-            prepare_write(tx)?;
             let source = crate::sql::database_source(catalog_source)?;
             let id = crate::object_ids::create_database(tx, &tenant_key(tenant, &database))?;
             crate::object_ids::record_database_sql(tx, id, &source)?;

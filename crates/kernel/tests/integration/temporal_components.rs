@@ -129,7 +129,7 @@ fn text_null_errors_and_parameters_follow_the_supported_boundary() {
 }
 
 #[test]
-fn timestamps_use_the_session_zone_and_new_functions_do_not_persist_in_views() {
+fn timestamps_use_the_session_zone_and_views_preserve_component_values() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE t(ts TIMESTAMP(6), dt DATETIME(6))");
@@ -145,10 +145,10 @@ fn timestamps_use_the_session_zone_and_new_functions_do_not_persist_in_views() {
         sql(&mut s, "SELECT MONTH(ts),DAYOFMONTH(ts),HOUR(ts) FROM t").rows,
         vec![vec![Cell::Int(2), Cell::Int(29), Cell::Int(18)]]
     );
-    for query in [
+    for ddl in [
         "CREATE VIEW v AS SELECT YEAR(ts) AS y FROM t",
         "CREATE VIEW v AS SELECT ts FROM t WHERE MONTH(ts)=2",
     ] {
-        assert!(s.execute(query, &[], false).is_err(), "{query}");
+        crate::common::check_view(&mut s, ddl);
     }
 }

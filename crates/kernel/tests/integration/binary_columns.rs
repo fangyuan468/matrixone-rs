@@ -38,14 +38,18 @@ fn bit_literals_preserve_width_bytes_and_numeric_context() {
         sql(&mut s, "SELECT b FROM bits ORDER BY b").rows,
         vec![vec![bytes(&[0, 1])], vec![bytes(&[255, 0])]]
     );
+    for ddl in [
+        "CREATE VIEW bit_view AS SELECT b'1' AS b",
+        "CREATE VIEW bit_view AS SELECT 0b1 AS b",
+    ] {
+        crate::common::check_view(&mut s, ddl);
+    }
     for statement in [
         "SELECT b'102'",
         "SELECT 0b102",
         "SELECT b'1 0'",
         "SELECT CAST(b'' AS SIGNED)",
         "SELECT CAST(b'1111111111111111111111111111111111111111111111111111111111111111' AS SIGNED)",
-        "CREATE VIEW bit_view AS SELECT b'1' AS b",
-        "CREATE VIEW bit_view AS SELECT 0b1 AS b",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
@@ -169,6 +173,7 @@ fn byte_literals_convert_only_in_numeric_positions() {
     );
     sql(&mut s, "CREATE TABLE raw_bytes(b VARBINARY(8))");
     sql(&mut s, "INSERT INTO raw_bytes VALUES(b'10')");
+    crate::common::check_view(&mut s, "CREATE VIEW bit_math AS SELECT X'02'+1 AS n");
     for statement in [
         "SELECT REPEAT('a',b) FROM raw_bytes",
         "SELECT OCT(b) FROM raw_bytes",
@@ -176,7 +181,6 @@ fn byte_literals_convert_only_in_numeric_positions() {
         "INSERT INTO numbers SELECT b,1 FROM raw_bytes",
         "SELECT REPEAT('a',b'') FROM raw_bytes WHERE 1=0",
         "SET @bad=SPACE(b'')",
-        "CREATE VIEW bit_math AS SELECT X'02'+1 AS n",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
@@ -253,6 +257,12 @@ fn temporal_literals_share_functions_conversion_precision_and_session_zone() {
         sql(&mut s, "SELECT ts FROM instants").rows,
         vec![vec![Cell::Timestamp("2024-02-29 04:34:56.123456".into())]]
     );
+    for ddl in [
+        "CREATE VIEW tv AS SELECT DATE '2024-02-29' AS d",
+        "CREATE VIEW tv AS SELECT TIMESTAMP('2024-02-29') AS t",
+    ] {
+        crate::common::check_view(&mut s, ddl);
+    }
     for statement in [
         "SELECT DATE '2023-02-29'",
         "SELECT TIME '12:99:00'",
@@ -260,8 +270,6 @@ fn temporal_literals_share_functions_conversion_precision_and_session_zone() {
         "SELECT DATE()",
         "SELECT TIME('12:34:56','extra')",
         "SET @bad=TIMESTAMP(1)",
-        "CREATE VIEW tv AS SELECT DATE '2024-02-29' AS d",
-        "CREATE VIEW tv AS SELECT TIMESTAMP('2024-02-29') AS t",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
@@ -397,11 +405,14 @@ fn string_casts_and_binary_functions_use_typed_conversion_and_byte_boundaries() 
         sql(&mut s, "EXECUTE echo_b USING @b").rows,
         vec![vec![bytes(b"0.3")]]
     );
-    for statement in [
+    for ddl in [
         "CREATE VIEW bad AS SELECT CAST(v AS TEXT) FROM t",
         "CREATE VIEW bad AS SELECT CAST('x' AS CHAR(2)) FROM t",
-        "SELECT CAST('too long' AS CHAR(2))",
     ] {
+        crate::common::check_view(&mut s, ddl);
+    }
+    {
+        let statement = "SELECT CAST('too long' AS CHAR(2))";
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
 }
@@ -577,10 +588,15 @@ fn unsigned_length_arithmetic_checks_range_nulls_grouping_and_failed_writes() {
         sql(&mut s, "SELECT @x").rows,
         vec![vec![Cell::Text("2".into())]]
     );
-    for statement in [
-        "SELECT CHAR_LENGTH('a')/CHAR_LENGTH('b')",
+    crate::common::check_view_row_error(
+        &mut s,
         "CREATE VIEW length_view AS SELECT u+u AS u FROM lengths",
-    ] {
+        1690,
+        "22001",
+        "data out of range: UINT64 arithmetic",
+    );
+    {
+        let statement = "SELECT CHAR_LENGTH('a')/CHAR_LENGTH('b')";
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
 }
@@ -648,13 +664,17 @@ fn binary_hex_and_utf8_like_compose_with_columns_parameters_and_writes() {
         sql(&mut s, "EXECUTE echo_h USING @h").rows,
         vec![vec![Cell::Text("0".into())]]
     );
+    for ddl in [
+        "CREATE VIEW bad AS SELECT HEX(b) FROM t",
+        "CREATE VIEW bad AS SELECT b FROM t WHERE b LIKE '%'",
+    ] {
+        crate::common::check_view(&mut s, ddl);
+    }
     for statement in [
         "SELECT X'ff' LIKE '%'",
         "SELECT 'a' LIKE X'ff'",
         "SELECT HEX()",
         "SELECT HEX(1,2)",
-        "CREATE VIEW bad AS SELECT HEX(b) FROM t",
-        "CREATE VIEW bad AS SELECT b FROM t WHERE b LIKE '%'",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }

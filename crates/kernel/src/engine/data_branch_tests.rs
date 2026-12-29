@@ -330,10 +330,8 @@ fn protected_base_and_version_validation() {
 #[test]
 fn healthy_v2_snapshot_keeps_select_and_supplies_branch_rows() {
     const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
-    let path = std::env::temp_dir().join(format!(
-        "mors-snapshot-without-order-{}",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("mors-snapshot-branch-order-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
@@ -344,22 +342,14 @@ fn healthy_v2_snapshot_keeps_select_and_supplies_branch_rows() {
     ] {
         session.execute(sql, &[], false).unwrap();
     }
-    let tx = engine.db.begin_write().unwrap();
-    let mut table = tx.open_table(SNAPSHOTS).unwrap();
-    let raw = table.get("saved").unwrap().unwrap().value().to_vec();
-    // V2 catalog records start with MSH2 and carry Header.order. A healthy
-    // record is a branch source. Only a legacy record can have its order removed.
-    if !raw.starts_with(b"MSH2") {
-        let mut record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-        record.as_object_mut().unwrap().remove("snapshot_order");
-        for database in record["databases"].as_array_mut().unwrap() {
-            database.as_object_mut().unwrap().remove("source_ids");
-        }
-        let bytes = serde_json::to_vec(&record).unwrap();
-        table.insert("saved", bytes.as_slice()).unwrap();
+    {
+        let tx = engine.db.begin_read().unwrap();
+        let headers = tx.open_table(SNAPSHOTS).unwrap();
+        let raw = headers.get("saved").unwrap().unwrap();
+        assert!(raw.value().starts_with(b"MSH2"));
+        let catalog = crate::snapshots::v2::load(&View::Read(&tx, 0, None), "saved").unwrap();
+        assert!(catalog.header.order > catalog.tables[0].table_id);
     }
-    drop(table);
-    tx.commit().unwrap();
     drop(session);
     drop(engine);
     let engine = Engine::open(&path).unwrap();
@@ -399,6 +389,95 @@ fn healthy_v2_snapshot_keeps_select_and_supplies_branch_rows() {
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn obsolete_or_corrupt_snapshot_headers_never_fall_back_or_mutate_data() {
+    const HEADERS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
+    // A complete, formerly valid, empty sys account snapshot (including the ID high-water mark).
+    const JSON: &[u8] = br#"{"name":"saved","id":1,"owner":0,"scope":"Account","databases":[]}"#;
+    for corrupt_current in [false, true] {
+        // Storage errors poison the engine. Exercise each entry point on
+        // a fresh database so that an earlier rejection cannot mask a later one.
+        for statement in [
+            "SHOW SNAPSHOTS",
+            "SELECT id FROM src{snapshot='saved'}",
+            "SHOW CREATE TABLE src{snapshot='saved'}",
+            "DATA BRANCH CREATE TABLE dst FROM src{snapshot='saved'}",
+            "RESTORE TABLE default.src{snapshot=saved}",
+            "RESTORE DATABASE default{snapshot=saved}",
+            "RESTORE ACCOUNT sys{snapshot=saved}",
+            "RESTORE CLUSTER{snapshot=saved}",
+            "CREATE SNAPSHOT IF NOT EXISTS saved FOR ACCOUNT sys",
+            "DROP SNAPSHOT IF EXISTS saved",
+            "DROP SNAPSHOT saved",
+        ] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-reject-snapshot-{}-{corrupt_current}",
+                std::process::id()
+            ));
+            let engine = Engine::open(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut session = engine.session();
+            for statement in [
+                "CREATE TABLE src(id INT PRIMARY KEY)",
+                "INSERT INTO src VALUES(1)",
+                "DROP SNAPSHOT IF EXISTS saved",
+            ] {
+                session.execute(statement, &[], false).unwrap();
+            }
+            if corrupt_current {
+                session
+                    .execute("CREATE SNAPSHOT saved FOR ACCOUNT sys", &[], false)
+                    .unwrap();
+            }
+            drop(session);
+            let tx = engine.db.begin_write().unwrap();
+            let mut headers = tx.open_table(HEADERS).unwrap();
+            let (invalid, expected) = if corrupt_current {
+                let mut bytes = headers.get("saved").unwrap().unwrap().value().to_vec();
+                assert!(bytes.starts_with(b"MSH2"));
+                *bytes.last_mut().unwrap() ^= 1;
+                (bytes, "checksum")
+            } else {
+                tx.open_table(crate::storage::FORMAT)
+                    .unwrap()
+                    .insert("last_snapshot_id", 1)
+                    .unwrap();
+                (JSON.to_vec(), "rebuild")
+            };
+            headers.insert("saved", invalid.as_slice()).unwrap();
+            drop(headers);
+            tx.commit().unwrap();
+            let error = engine.session().execute(statement, &[], false).unwrap_err();
+            assert_eq!(error.code, 1105, "{statement}: {error:?}");
+            assert!(error.message.contains(expected), "{statement}: {error:?}");
+            assert!(error.fatal, "{statement}");
+            drop(engine);
+            let error = Engine::open(&path)
+                .err()
+                .expect("invalid snapshot accepted at startup");
+            assert!(error.message.contains(expected), "{error:?}");
+            {
+                let db = crate::storage::open_test_database(&path);
+                let tx = db.begin_read().unwrap();
+                let view = View::Read(&tx, 0, None);
+                let _access = view.column_access();
+                let rows = view
+                    .rows("default.src", &AtomicBool::new(false), None)
+                    .unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].1, vec![Cell::Int(1)]);
+                assert_eq!(view.schema("default.dst").unwrap_err().code, 1146);
+                let headers = tx.open_table(HEADERS).unwrap();
+                assert_eq!(
+                    headers.get("saved").unwrap().unwrap().value(),
+                    invalid.as_slice()
+                );
+            }
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
 }
 
 #[test]

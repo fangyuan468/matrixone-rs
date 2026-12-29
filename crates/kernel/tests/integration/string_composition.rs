@@ -469,11 +469,15 @@ fn utc_timestamp_is_stable_across_rows_subqueries_and_session_time_zones() {
     let prepared = s.execute("SELECT UTC_TIMESTAMP(3)", &[], true).unwrap();
     assert_eq!(prepared.columns[0].scale, Some(3));
     assert!(prepared.rows.is_empty());
+    sql(&mut s, "CREATE VIEW clock_v AS SELECT UTC_TIMESTAMP()");
+    assert!(matches!(
+        &sql(&mut s, "SELECT * FROM clock_v").rows[0][0],
+        Cell::DateTime(_)
+    ));
     for (query, code) in [
         ("SELECT UTC_TIMESTAMP(-1)", 20203),
         ("SELECT UTC_TIMESTAMP(7)", 20205),
         ("SELECT UTC_TIMESTAMP(1+1)", 1235),
-        ("CREATE VIEW clock_v AS SELECT UTC_TIMESTAMP()", 1235),
     ] {
         assert_eq!(
             s.execute(query, &[], false).unwrap_err().code,

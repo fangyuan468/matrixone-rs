@@ -108,6 +108,16 @@ fn encode_join_partition_record(keys: &[u8], payload: &[u8], out: &mut Vec<u8>) 
     Ok(())
 }
 
+fn decode_join_partition_record(record: &[u8]) -> Result<(&[u8], &[u8])> {
+    let mut cur = spill::Cursor::new(record);
+    let key_len = cur.u32()? as usize;
+    let keys = cur.take(key_len)?;
+    let payload_len = cur.u32()? as usize;
+    let payload = cur.take(payload_len)?;
+    cur.finish()?;
+    Ok((keys, payload))
+}
+
 impl HashJoinOp {
     fn finish_memory(
         table: &mut CompactHashTable<'_>,
@@ -195,14 +205,14 @@ impl HashJoinOp {
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        gather.push_row_with(cancel, sink, |batch, payload| {
+        gather.push_row_with(cancel, sink, |batch, charge| {
             for (col, source) in self.output_sources.iter().enumerate() {
                 match *source {
                     JoinOutputSlot::Probe(_) => {
                         batch.push_projected_fixed(col, BatchValue::Null)?
                     }
                     JoinOutputSlot::Build(bcol) => {
-                        matched.push_to_batch(bcol, batch, col, payload)?;
+                        matched.push_to_batch(bcol, batch, col, charge)?;
                     }
                 }
             }
@@ -218,7 +228,7 @@ impl HashJoinOp {
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        gather.push_row_with(cancel, sink, |batch, payload| {
+        gather.push_row_with(cancel, sink, |batch, charge| {
             for (col, source) in self.output_sources.iter().enumerate() {
                 let value = match *source {
                     JoinOutputSlot::Probe(_) => BatchValue::Null,
@@ -226,14 +236,7 @@ impl HashJoinOp {
                         build_chunk.value(self.build_projected[idx], row)?
                     }
                 };
-                if let BatchValue::Text(s)
-                | BatchValue::Date(s)
-                | BatchValue::DecimalText(s)
-                | BatchValue::DateTime(s)
-                | BatchValue::Timestamp(s) = value
-                {
-                    *payload = payload.saturating_add(s.len());
-                }
+                charge(value.payload_bytes())?;
                 batch.push_projected_fixed(col, value)?;
             }
             Ok(())
@@ -242,25 +245,14 @@ impl HashJoinOp {
 
     fn emit_unmatched_build_partition(
         &self,
-        mut build_reader: std::io::BufReader<std::fs::File>,
+        mut build_reader: spill::PartitionReader,
         exec: &ExecContext<'_, '_, '_>,
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut rec = Vec::new();
-        while read_record(&mut build_reader, &mut rec)? {
+        while let Some(rec) = read_record(&mut build_reader)? {
             check_cancel(exec.cancel)?;
-            if rec.len() < 8 {
-                return Err(bad("corrupt join spill record"));
-            }
-            let klen = u32::from_le_bytes(rec[..4].try_into().unwrap()) as usize;
-            let key_end = 4 + klen;
-            if rec.len() < key_end + 4 {
-                return Err(bad("corrupt join spill record"));
-            }
-            let plen = u32::from_le_bytes(rec[key_end..key_end + 4].try_into().unwrap()) as usize;
-            let payload_end = key_end + 4 + plen;
-            let payload = &rec[key_end + 4..payload_end];
+            let (_, payload) = decode_join_partition_record(rec)?;
             let m = crate::execute::join::MatchRef::from_raw_payload(payload);
             self.emit_unmatched_build_match(&m, exec.cancel, unmatched_gather, sink)?;
         }
@@ -275,17 +267,13 @@ impl HashJoinOp {
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        gather.push_row_with(cancel, sink, |batch, payload| {
+        gather.push_row_with(cancel, sink, |batch, charge| {
             for (col, source) in self.output_sources.iter().enumerate() {
                 let value = match *source {
                     JoinOutputSlot::Probe(slot) => probe_chunk.value(SlotId(slot as u16), row)?,
                     JoinOutputSlot::Build(_) => BatchValue::Null,
                 };
-                if let BatchValue::Text(s) | BatchValue::Date(s) | BatchValue::DecimalText(s) =
-                    value
-                {
-                    *payload = payload.saturating_add(s.len());
-                }
+                charge(value.payload_bytes())?;
                 batch.push_projected_fixed(col, value)?;
             }
             Ok(())
@@ -336,13 +324,12 @@ impl HashJoinOp {
 
     fn emit_unmatched_partition(
         &self,
-        mut probe_reader: std::io::BufReader<std::fs::File>,
+        mut probe_reader: spill::PartitionReader,
         exec: &ExecContext<'_, '_, '_>,
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         let cols = self.probe_schema.fields.len();
-        let mut rec = Vec::new();
         let mut batch_holder = Some((
             DataBatch::new_empty(&self.probe_schema, None)?,
             exec.budget.reserve(DataBatch::scan_allocation_bound(
@@ -352,7 +339,7 @@ impl HashJoinOp {
                 0,
             )?)?,
         ));
-        while read_record(&mut probe_reader, &mut rec)? {
+        while let Some(rec) = read_record(&mut probe_reader)? {
             check_cancel(exec.cancel)?;
             if batch_holder.is_none() {
                 let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
@@ -364,7 +351,7 @@ impl HashJoinOp {
                 batch_holder = Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
             }
             let (batch, _) = batch_holder.as_mut().unwrap();
-            let mut cur = spill::Cursor::new(&rec);
+            let mut cur = spill::Cursor::new(rec);
             cur.push_to_batch(batch, cols)?;
             if batch.rows() == CHUNK_ROWS {
                 let (b, t) = batch_holder.take().unwrap();
@@ -467,23 +454,16 @@ impl HashJoinOp {
                 match_gather.push_row_with(
                     exec.cancel,
                     &mut |chunk| flush_matches(chunk, &mut match_pairs, &mut build_matched),
-                    |batch, payload| {
+                    |batch, charge| {
                         for (col_idx, source) in match_sources.iter().enumerate() {
                             match *source {
                                 JoinOutputSlot::Probe(slot) => {
                                     let value = probe_chunk.value(SlotId(slot as u16), row)?;
-                                    if let BatchValue::Text(s)
-                                    | BatchValue::Date(s)
-                                    | BatchValue::DecimalText(s)
-                                    | BatchValue::DateTime(s)
-                                    | BatchValue::Timestamp(s) = value
-                                    {
-                                        *payload = payload.saturating_add(s.len());
-                                    }
+                                    charge(value.payload_bytes())?;
                                     batch.push_projected_fixed(col_idx, value)?;
                                 }
                                 JoinOutputSlot::Build(col) => {
-                                    matched.push_to_batch(col, batch, col_idx, payload)?;
+                                    matched.push_to_batch(col, batch, col_idx, charge)?;
                                 }
                             }
                         }
@@ -522,23 +502,16 @@ impl HashJoinOp {
                 if let (Some(bm), Some(matched)) = (build_matched.as_deref_mut(), &opt_match) {
                     bm[matched.build_row] = true;
                 }
-                gather.push_row_with(exec.cancel, sink, |batch, payload| {
+                gather.push_row_with(exec.cancel, sink, |batch, charge| {
                     for (col_idx, source) in self.output_sources.iter().enumerate() {
                         match (*source, &opt_match) {
                             (JoinOutputSlot::Probe(slot), _) => {
                                 let value = probe_chunk.value(SlotId(slot as u16), row)?;
-                                if let BatchValue::Text(s)
-                                | BatchValue::Date(s)
-                                | BatchValue::DecimalText(s)
-                                | BatchValue::DateTime(s)
-                                | BatchValue::Timestamp(s) = value
-                                {
-                                    *payload = payload.saturating_add(s.len());
-                                }
+                                charge(value.payload_bytes())?;
                                 batch.push_projected_fixed(col_idx, value)?;
                             }
                             (JoinOutputSlot::Build(col), Some(matched)) => {
-                                matched.push_to_batch(col, batch, col_idx, payload)?;
+                                matched.push_to_batch(col, batch, col_idx, charge)?;
                             }
                             (JoinOutputSlot::Build(_), None) => {
                                 batch.push_projected_fixed(col_idx, BatchValue::Null)?;
@@ -560,23 +533,16 @@ impl HashJoinOp {
                     &mut |chunk| {
                         super::filter_join_chunk(self.residual.as_ref(), chunk, scratch, exec, sink)
                     },
-                    |batch, payload| {
+                    |batch, charge| {
                         for (col_idx, source) in self.output_sources.iter().enumerate() {
                             match *source {
                                 JoinOutputSlot::Probe(slot) => {
                                     let value = probe_chunk.value(SlotId(slot as u16), row)?;
-                                    if let BatchValue::Text(s)
-                                    | BatchValue::Date(s)
-                                    | BatchValue::DecimalText(s)
-                                    | BatchValue::DateTime(s)
-                                    | BatchValue::Timestamp(s) = value
-                                    {
-                                        *payload = payload.saturating_add(s.len());
-                                    }
+                                    charge(value.payload_bytes())?;
                                     batch.push_projected_fixed(col_idx, value)?;
                                 }
                                 JoinOutputSlot::Build(col) => {
-                                    matched.push_to_batch(col, batch, col_idx, payload)?;
+                                    matched.push_to_batch(col, batch, col_idx, charge)?;
                                 }
                             }
                         }
@@ -693,8 +659,7 @@ impl HashJoinOp {
             spiller
         } else {
             let tbl = table.ok_or_else(|| bad("missing hash join build table"))?;
-            let mut parts =
-                HashPartitions::new("mors-exec-join-b", PARTITIONS)?.with_budget(exec.budget);
+            let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS, exec.budget)?;
             let mut rec_buf = Vec::new();
             tbl.for_each_raw_row(exec.cancel, |keys, payload| {
                 encode_join_partition_record(keys, payload, &mut rec_buf)?;
@@ -707,8 +672,7 @@ impl HashJoinOp {
         let mut probe_parts = if let Some(pp) = probe_spiller {
             pp
         } else {
-            let mut parts =
-                HashPartitions::new("mors-exec-join-p", PARTITIONS)?.with_budget(exec.budget);
+            let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS, exec.budget)?;
             let key_helper = CompactHashTable::new(
                 &self.layout,
                 &self.build_projected,
@@ -882,8 +846,7 @@ impl HashJoinOp {
             }
             *build_rows += tbl.rows() - before_rows;
             if join_needs_spill(tbl, threshold, exec.budget) {
-                let mut parts =
-                    HashPartitions::new("mors-exec-join-b", PARTITIONS)?.with_budget(exec.budget);
+                let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS, exec.budget)?;
                 tbl.for_each_raw_row(exec.cancel, |keys, payload| {
                     encode_join_partition_record(keys, payload, rec_buf)?;
                     parts.write_record(partition_hash(keys, seed), rec_buf)
@@ -894,8 +857,7 @@ impl HashJoinOp {
             return Ok(());
         }
 
-        let mut parts =
-            HashPartitions::new("mors-exec-join-b", PARTITIONS)?.with_budget(exec.budget);
+        let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS, exec.budget)?;
         tbl.for_each_raw_row(exec.cancel, |keys, payload| {
             encode_join_partition_record(keys, payload, rec_buf)?;
             parts.write_record(partition_hash(keys, seed), rec_buf)
@@ -1020,8 +982,8 @@ impl HashJoinOp {
                 buffered_rows += count;
                 buffered_probe.push(probe_chunk);
                 if probe_bytes > threshold {
-                    let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?
-                        .with_budget(exec.budget);
+                    let mut parts =
+                        HashPartitions::new("mors-exec-join-p", PARTITIONS, exec.budget)?;
                     for chunk in buffered_probe.drain(..) {
                         spilled_probe_rows += self.partition_probe_chunk(
                             &chunk,
@@ -1212,8 +1174,7 @@ impl HashJoinOp {
         let mut build_parts =
             build_spiller.ok_or_else(|| bad("missing spilled build partitions"))?;
         build_parts.finish_writers()?;
-        let mut probe_parts =
-            HashPartitions::new("mors-exec-join-p", PARTITIONS)?.with_budget(exec.budget);
+        let mut probe_parts = HashPartitions::new("mors-exec-join-p", PARTITIONS, exec.budget)?;
         let mut saw_probe_rows = false;
         let key_helper = CompactHashTable::new(
             &self.layout,
@@ -1322,8 +1283,8 @@ impl HashJoinOp {
     #[allow(clippy::too_many_arguments)]
     fn execute_spilled_partition(
         &self,
-        mut build_reader: std::io::BufReader<std::fs::File>,
-        mut probe_reader: std::io::BufReader<std::fs::File>,
+        mut build_reader: spill::PartitionReader,
+        mut probe_reader: spill::PartitionReader,
         probe_schema: &Schema,
         depth: usize,
         seed: u64,
@@ -1347,36 +1308,22 @@ impl HashJoinOp {
             ahash::RandomState::new(),
         )?);
         let mut sub_build: Option<HashPartitions> = None;
-        let mut rec = Vec::new();
         let threshold = join_spill_threshold(exec.budget);
         let dedup_build = self.join_type.is_semi_or_anti() && self.residual.is_none();
 
-        while read_record(&mut build_reader, &mut rec)? {
+        while let Some(rec) = read_record(&mut build_reader)? {
             check_cancel(exec.cancel)?;
-            if rec.len() < 8 {
-                return Err(bad("corrupt join spill record"));
-            }
-            let klen = u32::from_le_bytes(rec[..4].try_into().unwrap()) as usize;
-            let key_end = 4 + klen;
-            if rec.len() < key_end + 4 {
-                return Err(bad("corrupt join spill record"));
-            }
-            let keys = &rec[4..key_end];
-            let plen = u32::from_le_bytes(rec[key_end..key_end + 4].try_into().unwrap()) as usize;
-            let payload_end = key_end + 4 + plen;
-            let payload = &rec[key_end + 4..payload_end];
-
+            let (keys, payload) = decode_join_partition_record(rec)?;
             if let Some(parts) = &mut sub_build {
                 let p = partition_hash(keys, seed);
-                parts.write_record(p, &rec)?;
+                parts.write_record(p, rec)?;
                 continue;
             }
             let tbl = table
                 .as_mut()
                 .ok_or_else(|| bad("missing hash join build table"))?;
             if depth < MAX_SPILL_DEPTH && join_needs_spill(tbl, threshold, exec.budget) {
-                let mut parts =
-                    HashPartitions::new("mors-exec-join-rb", PARTITIONS)?.with_budget(exec.budget);
+                let mut parts = HashPartitions::new("mors-exec-join-rb", PARTITIONS, exec.budget)?;
                 let mut tmp = Vec::new();
                 tbl.for_each_raw_row(exec.cancel, |k, pl| {
                     encode_join_partition_record(k, pl, &mut tmp)?;
@@ -1384,7 +1331,7 @@ impl HashJoinOp {
                 })?;
                 table.take();
                 let p = partition_hash(keys, seed);
-                parts.write_record(p, &rec)?;
+                parts.write_record(p, rec)?;
                 sub_build = Some(parts);
             } else if dedup_build {
                 tbl.insert_raw_row_dedup(keys, payload, exec.cancel)?;
@@ -1396,8 +1343,7 @@ impl HashJoinOp {
 
         if let Some(mut sub_b) = sub_build {
             sub_b.finish_writers()?;
-            let mut sub_p =
-                HashPartitions::new("mors-exec-join-rp", PARTITIONS)?.with_budget(exec.budget);
+            let mut sub_p = HashPartitions::new("mors-exec-join-rp", PARTITIONS, exec.budget)?;
             let cols = probe_schema.fields.len();
             let mut single_gather = ChunkGather::new(probe_schema.clone(), exec.budget);
             let helper = CompactHashTable::new(
@@ -1408,13 +1354,13 @@ impl HashJoinOp {
             )?;
             let mut key_buf = Vec::new();
             let mut raw_rows: Vec<Vec<u8>> = Vec::with_capacity(CHUNK_ROWS);
-            while read_record(&mut probe_reader, &mut rec)? {
+            while let Some(rec) = read_record(&mut probe_reader)? {
                 check_cancel(exec.cancel)?;
-                let mut cur = spill::Cursor::new(&rec);
+                let mut cur = spill::Cursor::new(rec);
                 single_gather.ensure_batch()?;
                 let batch = &mut single_gather.batch.as_mut().unwrap().0;
                 cur.push_to_batch(batch, cols)?;
-                raw_rows.push(rec.clone());
+                raw_rows.push(rec.to_vec());
                 if batch.rows() == CHUNK_ROWS {
                     let (b, t) = single_gather.batch.take().unwrap();
                     let chunk = DataChunk::from_batch(b, t)?;
@@ -1534,7 +1480,7 @@ impl HashJoinOp {
                 0,
             )?)?,
         ));
-        while read_record(&mut probe_reader, &mut rec)? {
+        while let Some(rec) = read_record(&mut probe_reader)? {
             check_cancel(exec.cancel)?;
             if batch_holder.is_none() {
                 let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
@@ -1546,7 +1492,7 @@ impl HashJoinOp {
                 batch_holder = Some((DataBatch::new_empty(probe_schema, None)?, ticket));
             }
             let (batch, _) = batch_holder.as_mut().unwrap();
-            let mut cur = spill::Cursor::new(&rec);
+            let mut cur = spill::Cursor::new(rec);
             cur.push_to_batch(batch, cols)?;
             if batch.rows() == CHUNK_ROWS {
                 let (b, t) = batch_holder.take().unwrap();

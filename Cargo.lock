@@ -1236,6 +1236,7 @@ dependencies = [
  "md-5 0.10.6",
  "memchr",
  "object_store",
+ "once_cell",
  "parquet",
  "regex",
  "regex-syntax",

@@ -2,7 +2,7 @@ use super::bind_params::{Bind, BoundParameters, group_parameter_output};
 use super::classify::classify;
 use super::command::{Command, bare_query, empty_select};
 use super::parse::parse_details;
-use super::relation::{normalize_dual, select_lock_mode};
+use super::relation::{normalize_dual_sources, select_lock_mode};
 use crate::context::GroupBindings;
 use crate::types::*;
 use sqlparser::ast::*;
@@ -788,7 +788,7 @@ pub(super) fn bind_captured_ctes(
     }
     for declaration in &mut ctes.declarations {
         let mut input = Statement::Query(Box::new(declaration.input.clone()));
-        if normalize_dual(&mut input).is_err() {
+        if normalize_dual_sources(&mut input).is_err() {
             return None;
         }
         let Statement::Query(input) = input else {
@@ -823,7 +823,7 @@ pub(crate) fn cte_check_queries(
     sql: &str,
     mut group_bindings: Option<&mut GroupBindings>,
 ) -> Result<Vec<Query>> {
-    let (mut statement, _, _, _) = parse_details(sql, false)?;
+    let mut statement = parse_details(sql, false)?.statement;
     let mut checks = Vec::new();
     lower_nonrecursive_with(&mut statement, Some(&mut checks), true)?;
     checks
@@ -843,7 +843,7 @@ pub(crate) fn cte_check_queries(
                 return Err(error);
             }
             classify(shape, shape_bind.count, true)?;
-            normalize_dual(&mut statement)?;
+            normalize_dual_sources(&mut statement)?;
             crate::labels::preserve_parameter_headings(&mut statement);
             let parameter_output = group_parameter_output(
                 &mut statement,
@@ -863,7 +863,7 @@ pub(crate) fn cte_check_queries(
                 return Err(error);
             }
             match classify(statement, bind.count, false)? {
-                Command::Select(query, _) => Ok(query),
+                Command::Select(query, _, _) => Ok(query),
                 _ => Err(Error::unsupported("CTE declaration is not a SELECT")),
             }
         })

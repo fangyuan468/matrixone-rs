@@ -6,6 +6,14 @@
 
 验证入口：`make restore-wire-crash` 显式构建默认关闭的 bridge/kernel `restore-crash-test` feature，运行独立临时目录中的 Go SQL 服务进程强杀矩阵；常规 `make check` 只编译 feature、正常 release 不启用。该入口会替换本树 release 静态库，普通用途须重新执行 `make build`。测试入口的存在不构成强杀通过证据，需在最终候选保留完整日志及退出码。
 
+## 2026-12-29 格式 91 的单一快照目录
+
+格式 91 已移除行存。创建、查询、分支、展示、删除、恢复和启动检查统一读取带 `MSH2` 封套的目录。`snapshots_v1` 仅是现有物理键空间名称。保留当前账号、库、表成员的封套、摘要、CRC、列根和对象引用。普通表必须有列布局，持久视图保存定义。空库和空账号仍可独立表达。表级快照按声明库冻结读取范围，表恢复仍只允许声明目标。分支的独立保护库继续按自身生命周期管理。
+
+无封套的旧 JSON、行存副本成员、损坏或身份不匹配的记录必须报错。仅缺失的名称可由 `DROP SNAPSHOT IF EXISTS` 忽略。拒绝旧开发库并提示重建，不做迁移、隐式修复或回退读取。现行合法快照的字节布局不变，沿用格式 91。下文 v88 设计中的双格式分发、行存副本和旧库打开策略仅记录历史。
+
+权限与范围参考 [MO 创建和恢复预检](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/snapshot.go#L478) 和 [恢复权限](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/snapshot.go#L758)。[DuckDB 启动时从元数据根恢复目录](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/checkpoint_manager.cpp#L436) 的做法适用于区分空目录和已有目录。mors 在允许维护和回收前仍要校验全部持久根及其成员。
+
 ## 背景
 
 MO 固定源码 `pkg/frontend/snapshot.go` 和 `pkg/sql/parsers/tree/snapshot.go` 将命名快照绑定到账户、数据库、表或集群的一致时点；`docs/design/data_branch_protect_snapshot.md` 描述了活跃历史引用须阻止对象 GC。ADR 0172 的现有实现复制旧行表，其 `clone_rows` 不读取权威列布局。ADR 0178 的列读取视图绑定同一个 RocksDB 物理快照、水位和目录根；物理快照不能跨重启恢复。仅保存水位和 `RetentionRoot` 不能重建历史目录和已覆盖的元数据，也不能让旧行复制代码看到列数据。

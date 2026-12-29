@@ -63,7 +63,6 @@ const RULE: &[u8] = b"\x02pitr-rule/";
 const VERSION: &[u8] = b"\x02pitr-version/";
 const POLICY: &[u8] = b"\x02pitr-policy/";
 const CLOCK: &[u8] = b"\x02pitr-clock";
-const HLC: &[u8] = b"\x02pitr-hlc";
 const LIFECYCLE: &[u8] = b"\x02pitr-lifecycle/";
 const CATALOG_VERSION: &[u8] = b"\x02pitr-catalog-version/";
 const CATALOG_BASELINE: &[u8] = b"\x02pitr-catalog-baseline/";
@@ -72,24 +71,30 @@ pub(crate) const ROW_PREFIX: &[u8] = b"\x01pitr_row\0";
 const HISTORY_MARKER: &[u8] = b"\0pitr_history_v1";
 const HISTORY_VERSION: &[u8] = b"pitr-v7";
 
-pub(super) fn is_hierarchy_enabled_in_write(tx: &WriteTransaction) -> Result<bool> {
-    Ok(tx
+fn history_enabled(tx: &WriteTransaction) -> Result<bool> {
+    match tx
         .tx
         .get(HISTORY_MARKER)
         .map_err(io::Error::other)?
-        .is_some())
+        .as_deref()
+    {
+        None => Ok(false),
+        Some(HISTORY_VERSION) => Ok(true),
+        Some(_) => Err(io::Error::other("invalid PITR directory marker")),
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Rule {
     id: u64,
     baseline: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    baseline_logical: Option<u32>,
+    baseline_logical: u32,
     schema: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Lifecycle {
     table: String,
     rule: Rule,
@@ -104,14 +109,9 @@ pub(crate) struct DroppedTable {
 
 impl Rule {
     fn contains_time(&self, at: HistoryTime) -> bool {
-        match self.baseline_logical {
-            Some(logical) => {
-                at > (HistoryTime {
-                    physical: self.baseline,
-                    logical,
-                })
-            }
-            None => at.physical > self.baseline,
+        at > HistoryTime {
+            physical: self.baseline,
+            logical: self.baseline_logical,
         }
     }
 }
@@ -120,7 +120,7 @@ pub(crate) struct NewHistoryPolicy<'a> {
     pub(crate) policy_key: &'a str,
     pub(crate) table: &'a str,
     pub(crate) id: u64,
-    pub(crate) hours: u32,
+    pub(crate) length: u32,
     pub(crate) unit: &'a str,
     pub(crate) if_not_exists: bool,
     pub(crate) account_name: &'a str,
@@ -145,59 +145,25 @@ impl std::fmt::Display for PolicyConflict {
 impl std::error::Error for PolicyConflict {}
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Policy {
     table: String,
     id: u64,
-    hours: u32,
-    #[serde(default = "hour_unit")]
     unit: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    length: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    created: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    modified: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    account_name: Option<String>,
-    #[serde(default = "table_level", skip_serializing_if = "is_table_level")]
+    length: u32,
+    uuid: String,
+    created: u64,
+    modified: u64,
+    account_name: String,
     level: String,
 }
 
-fn table_level() -> String {
-    "table".into()
-}
-fn is_table_level(level: &String) -> bool {
-    level == "table"
-}
-
-fn hour_unit() -> String {
-    "h".to_owned()
-}
-
 impl Policy {
-    fn set_range(&mut self, length: u32, unit: &str) {
-        self.unit = unit.to_owned();
-        // Old readers reject values over 100 instead of interpreting days,
-        // months or years as hours.
-        self.hours = if unit == "h" { length } else { 101 };
-        self.length = if unit == "h" { None } else { Some(length) };
-    }
-
     fn range_length(&self) -> Result<u32> {
-        let length = if self.unit == "h" && self.length.is_none() {
-            self.hours
-        } else if self.unit != "h" && self.hours == 101 {
-            self.length
-                .ok_or_else(|| io::Error::other("invalid PITR range"))?
-        } else {
-            return Err(io::Error::other("invalid PITR range"));
-        };
-        if length > 100 {
+        if self.length > 100 || !matches!(self.unit.as_str(), "h" | "d" | "mo" | "y") {
             return Err(io::Error::other("invalid PITR range"));
         }
-        Ok(length)
+        Ok(self.length)
     }
 }
 
@@ -333,6 +299,23 @@ pub(crate) struct HistoryTime {
     pub(crate) logical: u32,
 }
 
+// Commit timestamp and sequence are one atomic record. The sequence
+// disambiguates physical keys even if the wall clock does not advance.
+fn decode_clock(bytes: &[u8]) -> Result<(HistoryTime, u64)> {
+    if bytes.len() != 20 {
+        return Err(io::Error::other("invalid history clock"));
+    }
+    let time = HistoryTime {
+        physical: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+        logical: u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
+    };
+    let sequence = u64::from_be_bytes(bytes[12..].try_into().unwrap());
+    if sequence == 0 {
+        return Err(io::Error::other("invalid history sequence"));
+    }
+    Ok((time, sequence))
+}
+
 impl HistoryTime {
     fn advance(last: Self, physical: u64) -> Result<Self> {
         if physical > last.physical {
@@ -371,13 +354,13 @@ pub(crate) struct PolicyInfo {
     pub(crate) owner: u64,
     pub(crate) target: u64,
     pub(crate) level: String,
-    pub(crate) account_name: Option<String>,
+    pub(crate) account_name: String,
     pub(crate) database: String,
     pub(crate) table: String,
     pub(crate) object_id: u64,
-    pub(crate) uuid: Option<String>,
+    pub(crate) uuid: String,
     pub(crate) created: u64,
-    pub(crate) modified: Option<u64>,
+    pub(crate) modified: u64,
     pub(crate) length: u32,
     pub(crate) unit: String,
 }
@@ -445,21 +428,6 @@ fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
                 .ok_or_else(|| io::Error::other("invalid PITR table name"))?,
             _ => return Err(io::Error::other("invalid PITR policy target")),
         };
-        let created = if let Some(created) = policy.created {
-            created
-        } else {
-            if policy.level != "table" {
-                return Err(io::Error::other("missing PITR creation time"));
-            }
-            let rule = source
-                .raw_get(&key(RULE, policy.table.as_bytes()))?
-                .ok_or_else(|| io::Error::other("missing history rule"))?;
-            let rule = decode_rule(&rule)?;
-            if rule.id != policy.id {
-                return Err(io::Error::other("history table identity mismatch"));
-            }
-            rule.baseline
-        };
         let length = policy.range_length()?;
         output.push(PolicyInfo {
             name: name.to_owned(),
@@ -471,7 +439,7 @@ fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
             table: table.to_owned(),
             object_id: policy.id,
             uuid: policy.uuid,
-            created,
+            created: policy.created,
             modified: policy.modified,
             length,
             unit: policy.unit,
@@ -484,27 +452,12 @@ impl ReadTransaction {
     /// Latest published history timestamp in this Rocks snapshot, not an external wall-clock sample.
     #[cfg(test)]
     pub(crate) fn history_time(&self) -> Result<Option<HistoryTime>> {
-        let clock = self.snapshot.get(CLOCK).map_err(io::Error::other)?;
-        let physical = match clock {
-            None => return Ok(None),
-            Some(bytes) if bytes.len() == 16 => u64::from_be_bytes(bytes[..8].try_into().unwrap()),
-            Some(_) => return Err(io::Error::other("invalid history clock")),
-        };
-        let hlc = match self.snapshot.get(HLC).map_err(io::Error::other)? {
-            None => HistoryTime {
-                physical,
-                logical: 0,
-            },
-            Some(bytes) if bytes.len() == 12 => HistoryTime {
-                physical: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
-                logical: u32::from_be_bytes(bytes[8..].try_into().unwrap()),
-            },
-            Some(_) => return Err(io::Error::other("invalid history logical clock")),
-        };
-        Ok(Some(hlc.max(HistoryTime {
-            physical,
-            logical: 0,
-        })))
+        let bytes = self.snapshot.get(CLOCK).map_err(io::Error::other)?;
+        bytes
+            .as_deref()
+            .map(decode_clock)
+            .transpose()
+            .map(|clock| clock.map(|(time, _)| time))
     }
 
     pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
@@ -594,7 +547,7 @@ impl WriteTransaction {
         {
             return Err(io::Error::other("PITR policy target or range mismatch"));
         }
-        if at <= policy.created.unwrap_or(0)
+        if at <= policy.created
             || at < range_start(now()?, policy.range_length()?, &policy.unit)?
             || at > now()?
         {
@@ -717,7 +670,7 @@ impl WriteTransaction {
         Ok(DroppedTable { schema, rows })
     }
     pub(super) fn is_history_hierarchy_enabled(&self) -> Result<bool> {
-        is_hierarchy_enabled_in_write(self)
+        history_enabled(self)
     }
     pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
         policies(table::Source::Write(self))
@@ -810,9 +763,51 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 }
 
 impl WriteTransaction {
-    fn enable_hierarchy(&self) -> Result<()> {
-        self.enable_policy_directory()?;
-        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)
+    /// Validate published metadata before accepting writes. Never infer
+    /// a policy range or a table creation point from a different record.
+    pub(crate) fn validate_history_directory(&self) -> Result<()> {
+        let enabled = history_enabled(self)?;
+        let clock = self.tx.get(CLOCK).map_err(io::Error::other)?;
+        let policies = policy_entries(table::Source::Write(self))?;
+        if enabled != clock.is_some() || (!policies.is_empty() && !enabled) {
+            return Err(io::Error::other("incomplete PITR directory"));
+        }
+        let Some(bytes) = clock else { return Ok(()) };
+        let (time, _) = decode_clock(&bytes)?;
+        for (k, policy) in policies {
+            policy.range_length()?;
+            if policy.uuid.is_empty()
+                || policy.account_name.is_empty()
+                || policy.created > time.physical
+                || policy.modified > time.physical
+            {
+                return Err(io::Error::other("invalid PITR policy metadata"));
+            }
+            match policy.level.as_str() {
+                "database" => {
+                    let baseline = self
+                        .tx
+                        .get(key(CATALOG_BASELINE, &k[POLICY.len()..]))
+                        .map_err(io::Error::other)?;
+                    if !baseline.is_some_and(|v| v.len() == 12 && v.as_slice() <= &bytes[..12]) {
+                        return Err(io::Error::other("invalid PITR catalog baseline"));
+                    }
+                }
+                "table" => {
+                    let rule = self
+                        .tx
+                        .get(key(RULE, policy.table.as_bytes()))
+                        .map_err(io::Error::other)?
+                        .ok_or_else(|| io::Error::other("missing history rule"))?;
+                    if decode_rule(&rule)?.id != policy.id {
+                        return Err(io::Error::other("history table identity mismatch"));
+                    }
+                }
+                "account" => {}
+                _ => return Err(io::Error::other("invalid PITR policy level")),
+            }
+        }
+        Ok(())
     }
 
     /// Called by the catalog owner after inserting a new object and before rows are written.
@@ -934,9 +929,6 @@ impl WriteTransaction {
         }
         Ok(())
     }
-    fn enable_policy_directory(&self) -> Result<()> {
-        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)
-    }
     pub(crate) fn history_policy_exists(&self, policy: &str) -> Result<bool> {
         let _visible = self
             .lease
@@ -1052,7 +1044,6 @@ impl WriteTransaction {
         self.physical_delete(rule_key)?;
         self.record_catalog_preimage(table.as_bytes(), Some(&current))?;
         self.physical_delete(catalog_key)?;
-        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)?;
         self.history.dropped.borrow_mut().push(lifecycle_key);
         #[cfg(test)]
         crate::ownership::checkpoint("pitr_drop_lifecycle")
@@ -1083,7 +1074,7 @@ impl WriteTransaction {
         let rule = Rule {
             id,
             baseline: 0,
-            baseline_logical: None,
+            baseline_logical: 0,
             schema: schema.to_vec(),
         };
         self.physical_put(
@@ -1100,7 +1091,7 @@ impl WriteTransaction {
             policy_key,
             table,
             id,
-            hours,
+            length,
             unit,
             if_not_exists,
             account_name,
@@ -1119,7 +1110,7 @@ impl WriteTransaction {
                 Err(io::Error::other(PolicyConflict::Name))
             };
         }
-        if !(1..=100).contains(&hours) || !["h", "d", "mo", "y"].contains(&unit) {
+        if !(1..=100).contains(&length) || !["h", "d", "mo", "y"].contains(&unit) {
             return Err(io::Error::other("invalid PITR range"));
         }
         if !["account", "database", "table"].contains(&level) {
@@ -1134,20 +1125,18 @@ impl WriteTransaction {
                 return Err(io::Error::other(PolicyConflict::Target));
             }
         }
-        self.enable_hierarchy()?;
-        let mut policy = Policy {
+        let policy = Policy {
             table: table.to_owned(),
             id,
-            hours,
-            unit: hour_unit(),
-            length: None,
-            uuid: None,
-            created: None,
-            modified: None,
-            account_name: Some(account_name.to_owned()),
+            length,
+            unit: unit.to_owned(),
+            // Filled at the serialization point before this transaction can commit.
+            uuid: String::new(),
+            created: 0,
+            modified: 0,
+            account_name: account_name.to_owned(),
             level: level.to_owned(),
         };
-        policy.set_range(hours, unit);
         if level == "table" {
             if self.history_registered(table)? {
                 let schema = self
@@ -1199,11 +1188,11 @@ impl WriteTransaction {
     pub(crate) fn alter_history_policy(
         &self,
         policy: &str,
-        hours: u32,
+        length: u32,
         unit: &str,
         if_exists: bool,
     ) -> Result<()> {
-        if hours > 100 || !["h", "d", "mo", "y"].contains(&unit) {
+        if length > 100 || !["h", "d", "mo", "y"].contains(&unit) {
             return Err(io::Error::other("invalid PITR range"));
         }
         let policy_key = key(POLICY, policy.as_bytes());
@@ -1215,8 +1204,8 @@ impl WriteTransaction {
             };
         };
         let mut value: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        self.enable_policy_directory()?;
-        value.set_range(hours, unit);
+        value.unit = unit.to_owned();
+        value.length = length;
         self.history.policies.borrow_mut().push(policy_key.clone());
         self.physical_put(
             policy_key,
@@ -1299,7 +1288,7 @@ impl WriteTransaction {
                 "PITR history unavailable for this table lifecycle",
             ));
         }
-        if at <= policy.created.unwrap_or(0) {
+        if at <= policy.created {
             return Err(io::Error::other("PITR time outside policy baseline"));
         }
         let minimum = range_start(now()?, policy.range_length()?, &policy.unit)?;
@@ -1357,7 +1346,7 @@ impl WriteTransaction {
             logical: 0,
         };
         if point <= baseline
-            || at <= policy.created.unwrap_or(0)
+            || at <= policy.created
             || at < range_start(now()?, policy.range_length()?, &policy.unit)?
             || at > now()?
         {
@@ -1599,7 +1588,7 @@ impl WriteTransaction {
     }
 
     fn record_catalog_preimage(&self, name: &[u8], old: Option<&[u8]>) -> Result<()> {
-        if !is_hierarchy_enabled_in_write(self)? {
+        if !history_enabled(self)? {
             return Ok(());
         }
         if name.is_empty() || name.contains(&0) {
@@ -1638,7 +1627,7 @@ impl WriteTransaction {
         let enabled = match self.history.enabled.get() {
             Some(enabled) => enabled,
             None => {
-                let enabled = is_hierarchy_enabled_in_write(self)?;
+                let enabled = history_enabled(self)?;
                 self.history.enabled.set(Some(enabled));
                 enabled
             }
@@ -1726,53 +1715,29 @@ impl WriteTransaction {
         };
         let previous = self.tx.get(CLOCK).map_err(io::Error::other)?;
         let (last, sequence) = match previous {
-            None => (0, 0),
-            Some(v) if v.len() == 16 => (
-                u64::from_be_bytes(v[..8].try_into().unwrap()),
-                u64::from_be_bytes(v[8..].try_into().unwrap()),
+            Some(bytes) => decode_clock(&bytes)?,
+            None => (
+                HistoryTime {
+                    physical: 0,
+                    logical: 0,
+                },
+                0,
             ),
-            Some(_) => return Err(io::Error::other("invalid history clock")),
         };
-        // MO stores PITR policy times from the wall clock, while commit HLC
-        // remains monotonic if that wall clock moves backwards.
+        // MO records policy timestamps in wall time. The logical clock
+        // orders commits even when the wall clock moves backwards.
         let wall_stamp = stamp;
-        let stamp = wall_stamp.max(last);
+        let hlc = HistoryTime::advance(last, wall_stamp)?;
+        let stamp = hlc.physical;
         let sequence = sequence
             .checked_add(1)
             .ok_or_else(|| io::Error::other("history sequence exhausted"))?;
-        self.physical_put(
-            CLOCK,
-            [stamp.to_be_bytes(), sequence.to_be_bytes()].concat(),
-        )?;
-        let hlc = {
-            let saved = self.tx.get(HLC).map_err(io::Error::other)?;
-            let saved = match saved {
-                None => HistoryTime {
-                    physical: last,
-                    logical: 0,
-                },
-                Some(bytes) if bytes.len() == 12 => HistoryTime {
-                    physical: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
-                    logical: u32::from_be_bytes(bytes[8..].try_into().unwrap()),
-                },
-                Some(_) => return Err(io::Error::other("invalid history logical clock")),
-            };
-            let saved = saved.max(HistoryTime {
-                physical: last,
-                logical: 0,
-            });
-            let hlc = HistoryTime::advance(saved, stamp)?;
-            self.physical_put(
-                HLC,
-                [
-                    hlc.physical.to_be_bytes().as_slice(),
-                    hlc.logical.to_be_bytes().as_slice(),
-                ]
-                .concat(),
-            )?;
-            self.physical_put(HISTORY_MARKER, HISTORY_VERSION)?;
-            hlc
-        };
+        let mut clock = [0u8; 20];
+        clock[..8].copy_from_slice(&stamp.to_be_bytes());
+        clock[8..12].copy_from_slice(&hlc.logical.to_be_bytes());
+        clock[12..].copy_from_slice(&sequence.to_be_bytes());
+        self.physical_put(CLOCK, clock)?;
+        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)?;
         for rule_key in registrations.iter() {
             let bytes = self
                 .tx
@@ -1781,7 +1746,7 @@ impl WriteTransaction {
                 .ok_or_else(|| io::Error::other("missing history rule"))?;
             let mut rule = decode_rule(&bytes)?;
             rule.baseline = stamp;
-            rule.baseline_logical = Some(hlc.logical);
+            rule.baseline_logical = hlc.logical;
             self.physical_put(
                 rule_key,
                 serde_json::to_vec(&rule).map_err(io::Error::other)?,
@@ -1819,22 +1784,22 @@ impl WriteTransaction {
                 .map_err(io::Error::other)?
                 .ok_or_else(|| io::Error::other("missing PITR policy"))?;
             let mut policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-            if policy.created.is_none() && policy.account_name.is_some() {
-                policy.created = Some(wall_stamp);
+            if policy.uuid.is_empty() {
+                policy.created = wall_stamp;
                 let ms = wall_stamp / 1_000_000;
                 if ms >= 1 << 48 {
                     return Err(io::Error::other("PITR clock exceeds UUID range"));
                 }
-                policy.uuid = Some(format!(
+                policy.uuid = format!(
                     "{:08x}-{:04x}-7{:03x}-{:04x}-{:012x}",
                     ms >> 16,
                     ms & 0xffff,
                     sequence >> 52,
                     0x8000 | ((sequence >> 48) & 0xf),
                     sequence & 0xffff_ffff_ffff
-                ));
+                );
             }
-            policy.modified = Some(wall_stamp);
+            policy.modified = wall_stamp;
             self.physical_put(
                 policy_key,
                 serde_json::to_vec(&policy).map_err(io::Error::other)?,
@@ -1980,12 +1945,10 @@ impl ReadTransaction {
                 continue;
             }
             let (logical, old) = match value.first() {
-                Some(0) if value.len() == 1 => (0, None),
-                Some(1) => (0, Some(&value[1..])),
                 Some(2) if value.len() == 5 => {
                     (u32::from_be_bytes(value[1..5].try_into().unwrap()), None)
                 }
-                Some(3) if value.len() >= 5 => (
+                Some(3) if value.len() > 5 => (
                     u32::from_be_bytes(value[1..5].try_into().unwrap()),
                     Some(&value[5..]),
                 ),
@@ -2107,67 +2070,54 @@ mod tests {
     }
 
     #[test]
-    fn legacy_hierarchy_registers_no_primary_only_from_upgrade_commit() -> Result<()> {
+    fn database_pitr_requires_a_catalog_baseline_even_without_a_primary_key() -> Result<()> {
         let root = std::env::temp_dir().join(format!(
-            "mors-pitr-upgrade-{}-{}",
+            "mors-pitr-baseline-{}-{}",
             std::process::id(),
             now()?
         ));
         {
             let engine = Engine::open(&root).unwrap();
             let mut session = engine.session();
-            session
-                .execute("CREATE TABLE t(v INT)", &[], false)
-                .unwrap();
-            session
-                .execute("INSERT INTO t VALUES(7),(7)", &[], false)
-                .unwrap();
-            session
-                .execute("CREATE PITR p FOR DATABASE default RANGE 1 'h'", &[], false)
-                .unwrap();
+            for sql in [
+                "CREATE TABLE t(v INT)",
+                "INSERT INTO t VALUES(7),(7)",
+                "CREATE PITR p FOR DATABASE default RANGE 1 'h'",
+            ] {
+                session.execute(sql, &[], false).unwrap();
+            }
         }
-        // Construct the old on-disk state: the older hierarchy policy skipped
-        // this table entirely. This is a fixture, not an old-binary test.
         {
             let db = Database::builder().open(root.join("mors.rocks"))?;
             let tx = db.begin_write()?;
-            tx.tx
-                .delete(key(RULE, b"default.t"))
-                .map_err(io::Error::other)?;
+            assert!(tx.tx.get(key(RULE, b"default.t")).unwrap().is_some());
             tx.tx
                 .delete(key(CATALOG_BASELINE, b"p"))
                 .map_err(io::Error::other)?;
-            tx.tx
-                .put(HISTORY_MARKER, HISTORY_VERSION)
-                .map_err(io::Error::other)?;
             tx.commit()?;
         }
-        {
-            let engine = Engine::open(&root).unwrap();
-            let mut session = engine.session();
-            assert_eq!(
-                session
-                    .execute("SELECT v FROM t ORDER BY v", &[], false)
-                    .unwrap()
-                    .rows,
-                vec![vec![Cell::Int(7)], vec![Cell::Int(7)]]
-            );
-        }
+        assert!(
+            Engine::open(&root)
+                .err()
+                .unwrap()
+                .message
+                .contains("invalid PITR catalog baseline")
+        );
         let db = Database::builder().open(root.join("mors.rocks"))?;
         let read = db.begin_read()?;
         assert!(
             read.snapshot
-                .get(key(RULE, b"default.t"))
-                .map_err(io::Error::other)?
+                .get(key(CATALOG_BASELINE, b"p"))
+                .unwrap()
                 .is_none()
         );
-        assert_eq!(
+        assert!(
             read.snapshot
-                .get(HISTORY_MARKER)
-                .map_err(io::Error::other)?
-                .as_deref(),
-            Some(HISTORY_VERSION)
+                .get(key(RULE, b"default.t"))
+                .unwrap()
+                .is_some()
         );
+        drop((read, db));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -2426,22 +2376,31 @@ mod tests {
     }
 
     #[test]
-    fn policy_range_calendar_and_legacy_encoding() {
-        let old: Policy =
-            serde_json::from_str(r#"{"table":"default.t","id":1,"hours":2}"#).unwrap();
-        assert_eq!(old.unit, "h");
-        assert_eq!(old.range_length().unwrap(), 2);
-        let mut newer = old;
-        newer.set_range(2, "mo");
-        let encoded = serde_json::to_value(&newer).unwrap();
-        assert_eq!(encoded["hours"], 101); // Existing readers reject this range.
-        assert_eq!(
-            serde_json::from_value::<Policy>(encoded)
-                .unwrap()
-                .range_length()
-                .unwrap(),
-            2
+    fn policy_range_uses_explicit_units_and_calendar_arithmetic() {
+        assert!(
+            serde_json::from_str::<Policy>(r#"{"table":"default.t","id":1,"hours":2}"#).is_err()
         );
+        for unit in ["h", "d", "mo", "y"] {
+            let current = Policy {
+                table: "default.t".into(),
+                id: 101,
+                unit: unit.into(),
+                length: 2,
+                uuid: "01234567-89ab-7cde-8000-000000000001".into(),
+                created: 1,
+                modified: 2,
+                account_name: "sys".into(),
+                level: "table".into(),
+            };
+            let encoded = serde_json::to_value(&current).unwrap();
+            assert!(encoded.get("hours").is_none());
+            assert_eq!(encoded["unit"], unit);
+            assert_eq!(encoded["length"], 2);
+            let mut checked = serde_json::from_value::<Policy>(encoded).unwrap();
+            assert_eq!(checked.range_length().unwrap(), 2);
+            checked.length = 101;
+            assert!(checked.range_length().is_err());
+        }
         let ns = |s: &str| {
             chrono::DateTime::parse_from_rfc3339(s)
                 .unwrap()
@@ -2468,9 +2427,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_policy_directory_remains_readable_after_upgrade() -> Result<()> {
+    fn incomplete_pitr_metadata_is_rejected_without_backfill() -> Result<()> {
         let root = std::env::temp_dir().join(format!(
-            "mors-pitr-legacy-{}-{}",
+            "mors-pitr-invalid-{}-{}",
             std::process::id(),
             now()?
         ));
@@ -2484,63 +2443,69 @@ mod tests {
                 .execute("CREATE PITR p FOR TABLE default t RANGE 1 'h'", &[], false)
                 .unwrap();
         }
-        {
+        for field in [
+            "unit",
+            "length",
+            "uuid",
+            "created",
+            "modified",
+            "account_name",
+            "level",
+            "baseline_logical",
+            "clock",
+            "marker",
+        ] {
+            let damaged = match field {
+                "baseline_logical" => key(RULE, b"default.t"),
+                "clock" => CLOCK.to_vec(),
+                "marker" => HISTORY_MARKER.to_vec(),
+                _ => key(POLICY, b"p"),
+            };
+            let (original, bad) = {
+                let db = Database::builder().open(root.join("mors.rocks"))?;
+                let tx = db.begin_write()?;
+                let bytes = tx.tx.get(&damaged).unwrap().unwrap();
+                let bad = match field {
+                    "clock" => bytes[..16].to_vec(),
+                    "marker" => b"invalid".to_vec(),
+                    _ => {
+                        let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert!(
+                            record.as_object_mut().unwrap().remove(field).is_some(),
+                            "{field}"
+                        );
+                        serde_json::to_vec(&record).unwrap()
+                    }
+                };
+                tx.tx.put(&damaged, &bad).unwrap();
+                tx.commit()?;
+                (bytes, bad)
+            };
+            assert!(Engine::open(&root).is_err(), "accepted incomplete {field}");
             let db = Database::builder().open(root.join("mors.rocks"))?;
             let tx = db.begin_write()?;
-            let policy_key = key(POLICY, b"p");
-            let bytes = tx.tx.get(&policy_key).unwrap().unwrap();
-            let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            for field in [
-                "unit",
-                "length",
-                "uuid",
-                "created",
-                "modified",
-                "account_name",
-            ] {
-                value.as_object_mut().unwrap().remove(field);
-            }
-            tx.tx
-                .put(&policy_key, serde_json::to_vec(&value).unwrap())
-                .unwrap();
-            tx.tx.put(HISTORY_MARKER, HISTORY_VERSION).unwrap();
+            assert_eq!(tx.tx.get(&damaged).unwrap().unwrap(), bad);
+            tx.tx.put(&damaged, original).unwrap();
             tx.commit()?;
         }
         {
             let engine = Engine::open(&root).unwrap();
             let mut session = engine.session();
-            let before = session
-                .execute(
-                    "SELECT pitr_id, modified_time, pitr_unit FROM mo_catalog.mo_pitr",
-                    &[],
-                    false,
-                )
-                .unwrap();
-            assert_eq!(
-                before.rows,
-                vec![vec![Cell::Null, Cell::Null, Cell::Text("h".into())]]
-            );
+            let query = "SELECT pitr_id, pitr_length, pitr_unit FROM mo_catalog.mo_pitr";
+            let initial = session.execute(query, &[], false).unwrap().rows;
+            assert!(matches!(&initial[0][0], Cell::Text(id) if id.len()==36));
+            assert_eq!(initial[0][1..], [Cell::Int(1), Cell::Text("h".into())]);
             session
                 .execute("ALTER PITR p RANGE 2 'd'", &[], false)
                 .unwrap();
-            let after = session
-                .execute(
-                    "SELECT pitr_id, pitr_length, pitr_unit FROM mo_catalog.mo_pitr",
-                    &[],
-                    false,
-                )
-                .unwrap();
+            let after = session.execute(query, &[], false).unwrap().rows;
             assert_eq!(
-                after.rows,
-                vec![vec![Cell::Null, Cell::Int(2), Cell::Text("d".into())]]
-            );
-        }
-        {
-            let db = Database::builder().open(root.join("mors.rocks"))?;
-            let tx = db.begin_read()?;
-            assert_eq!(
-                tx.snapshot.get(HISTORY_MARKER).unwrap().unwrap().as_slice(),
-                HISTORY_VERSION
+                after,
+                vec![vec![
+                    initial[0][0].clone(),
+                    Cell::Int(2),
+                    Cell::Text("d".into())
+                ]]
             );
         }
         std::fs::remove_dir_all(root)?;
@@ -2555,7 +2520,7 @@ mod tests {
         let rule = Rule {
             id: 101,
             baseline: at - 1,
-            baseline_logical: None,
+            baseline_logical: 0,
             schema: Vec::new(),
         };
         tx.tx
@@ -2574,23 +2539,27 @@ mod tests {
         );
         let tx = db.begin_write()?;
         tx.tx.delete([prefix.as_slice(), b"bad"].concat()).unwrap();
-        tx.tx
-            .put(
-                [
-                    prefix.as_slice(),
-                    &(at + 1).to_be_bytes(),
-                    &1u64.to_be_bytes(),
-                ]
-                .concat(),
-                [3],
-            )
-            .unwrap();
         tx.commit()?;
-        assert!(
-            db.begin_read()?
-                .history_row("default.t", 101, &row, at)
-                .is_err()
-        );
+        for malformed in [vec![0], vec![1, 1], vec![2], vec![3], vec![3, 0, 0, 0, 0]] {
+            let tx = db.begin_write()?;
+            tx.tx
+                .put(
+                    [
+                        prefix.as_slice(),
+                        &(at + 1).to_be_bytes(),
+                        &1u64.to_be_bytes(),
+                    ]
+                    .concat(),
+                    malformed,
+                )
+                .unwrap();
+            tx.commit()?;
+            assert!(
+                db.begin_read()?
+                    .history_row("default.t", 101, &row, at)
+                    .is_err()
+            );
+        }
         Ok(())
     }
 

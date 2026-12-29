@@ -1,4 +1,6 @@
+use crate::batch::BatchValue;
 use crate::types::*;
+use crate::vector::VectorView;
 use sqlparser::ast::{BinaryOperator, Expr, Value};
 use std::cmp::Ordering;
 
@@ -51,6 +53,9 @@ pub(crate) fn arithmetic_kind(
 ) -> Result<Option<Kind>> {
     if !is_vector(left) && !is_vector(right) {
         return Ok(None);
+    }
+    if matches!(left, Kind::Decimal(19.., _)) || matches!(right, Kind::Decimal(19.., _)) {
+        return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));
     }
     let scalar_left = left.is_number();
     let rejected = (scalar_left && matches!(op, BinaryOperator::Minus | BinaryOperator::Divide))
@@ -109,16 +114,27 @@ fn overflow() -> Error {
     )
 }
 
-fn typed_vector(cell: &Cell) -> bool {
-    matches!(cell, Cell::Vector(_) | Cell::Vector64(_))
-}
-
-fn numeric(cell: &Cell) -> Option<f64> {
-    match cell {
-        Cell::Int(n) => Some(*n as f64),
-        Cell::Float(n) => Some(*n),
+fn view(value: BatchValue<'_>) -> Option<VectorView<'_>> {
+    match value {
+        BatchValue::Vector(v) => Some(VectorView::Single(v)),
+        BatchValue::Vector64(v) => Some(VectorView::Double(v)),
         _ => None,
     }
+}
+
+fn numeric(value: BatchValue<'_>) -> Result<Option<f64>> {
+    Ok(match value {
+        BatchValue::Int(n) => Some(n as f64),
+        BatchValue::UInt(n) => Some(n as f64),
+        BatchValue::Float(n) => Some(n),
+        BatchValue::Decimal(_) | BatchValue::DecimalText(_) => {
+            let Cell::Float(n) = crate::numeric_cast::cast(value.into_cell(), &Kind::Float)? else {
+                return Err(bad("invalid decimal vector operand"));
+            };
+            Some(n)
+        }
+        _ => None,
+    })
 }
 
 fn vectors(a: Cell, b: Cell, wide: bool, arithmetic: bool) -> Result<(Vec<f64>, Vec<f64>)> {
@@ -142,9 +158,22 @@ fn vectors(a: Cell, b: Cell, wide: bool, arithmetic: bool) -> Result<(Vec<f64>, 
 
 pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     let wide = matches!(a, Cell::Vector64(_)) || matches!(b, Cell::Vector64(_));
-    let (a, b) = vectors(a.clone(), b.clone(), wide, false)?;
-    for (a, b) in a.iter().zip(&b) {
-        let order = a.partial_cmp(b).ok_or_else(overflow)?;
+    let decoded;
+    let (a, b) = match (
+        view(BatchValue::from_cell(a)),
+        view(BatchValue::from_cell(b)),
+    ) {
+        (Some(a), Some(b)) => (a.validated(wide)?, b.validated(wide)?),
+        _ => {
+            decoded = vectors(a.clone(), b.clone(), wide, false)?;
+            (
+                VectorView::Double(&decoded.0),
+                VectorView::Double(&decoded.1),
+            )
+        }
+    };
+    for (a, b) in a.iter().zip(b.iter()) {
+        let order = a.partial_cmp(&b).ok_or_else(overflow)?;
         if !order.is_eq() {
             return Ok(order);
         }
@@ -152,71 +181,77 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     Ok(a.len().cmp(&b.len()))
 }
 
-pub(crate) fn arithmetic(a: Cell, b: Cell, op: &BinaryOperator) -> Result<Cell> {
-    let wide = matches!(a, Cell::Vector64(_)) || matches!(b, Cell::Vector64(_));
-    let (left, right, scalar) = if typed_vector(&a) && numeric(&b).is_some() {
-        (a, b, true)
-    } else if numeric(&a).is_some() && typed_vector(&b) {
-        (b, a, true)
-    } else {
-        (a, b, false)
-    };
-    let (a, b) = if scalar {
-        let a = crate::vector::decode(left, wide)?;
-        let mut n = numeric(&right).expect("scalar operand was checked");
-        if !wide {
-            n = f64::from(n as f32);
+pub(crate) fn arithmetic(
+    a: BatchValue<'_>,
+    b: BatchValue<'_>,
+    op: &BinaryOperator,
+) -> Result<Cell> {
+    if a.is_null() || b.is_null() {
+        return Ok(Cell::Null);
+    }
+    let wide = matches!(a, BatchValue::Vector64(_)) || matches!(b, BatchValue::Vector64(_));
+    let decoded;
+    let (left, right, mut scalar) = match (view(a), view(b)) {
+        (Some(l), Some(r)) => {
+            let (l, r) = (l.validated(wide)?, r.validated(wide)?);
+            if l.len() != r.len() {
+                return Err(dimension_error(l.len(), r.len()));
+            }
+            (l, Some(r), 0.0)
         }
-        if *op == BinaryOperator::Divide {
-            if n == 0.0 {
+        (Some(l), None) if let Some(n) = numeric(b)? => (l.validated(wide)?, None, n),
+        (None, Some(r)) if let Some(n) = numeric(a)? => (r.validated(wide)?, None, n),
+        _ => {
+            // Text adopts the other operand's precision and has stricter
+            // dimension diagnostics than a typed vector expression.
+            decoded = vectors(a.into_cell(), b.into_cell(), wide, true)?;
+            (
+                VectorView::Double(&decoded.0),
+                Some(VectorView::Double(&decoded.1)),
+                0.0,
+            )
+        }
+    };
+    if !wide {
+        scalar = f64::from(scalar as f32);
+    }
+    if *op == BinaryOperator::Divide {
+        if let Some(rhs) = right {
+            if rhs.iter().any(|n| n == 0.0) {
                 return Err(division_by_zero());
             }
-            n = 1.0 / n;
+        } else if scalar == 0.0 {
+            return Err(division_by_zero());
+        } else {
+            // MO uses a rounded reciprocal for vector/scalar division.
+            scalar = 1.0 / scalar;
         }
-        let len = a.len();
-        (a, vec![n; len])
-    } else {
-        vectors(left, right, wide, true)?
-    };
-    if *op == BinaryOperator::Divide && !scalar && b.contains(&0.0) {
-        return Err(division_by_zero());
     }
-    if wide {
-        let values = a
-            .iter()
-            .zip(&b)
-            .map(|(a, b)| match op {
-                BinaryOperator::Plus => a + b,
-                BinaryOperator::Minus => a - b,
-                BinaryOperator::Multiply => a * b,
-                BinaryOperator::Divide if scalar => a * b,
-                BinaryOperator::Divide => a / b,
-                _ => unreachable!(),
-            })
-            .collect::<Vec<_>>();
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(overflow());
-        }
-        Ok(Cell::Vector64(values))
-    } else {
-        let values = a
-            .iter()
-            .zip(&b)
-            .map(|(a, b)| {
-                let (a, b) = (*a as f32, *b as f32);
-                match op {
+    macro_rules! compute {
+        ($ty:ty, $column:ident) => {{
+            let mut values = Vec::with_capacity(left.len());
+            for (i, a) in left.iter().enumerate() {
+                let a = a as $ty;
+                let b = right.map_or(scalar, |v| v.at(i)) as $ty;
+                let result = match op {
                     BinaryOperator::Plus => a + b,
                     BinaryOperator::Minus => a - b,
                     BinaryOperator::Multiply => a * b,
-                    BinaryOperator::Divide if scalar => a * b,
+                    BinaryOperator::Divide if right.is_none() => a * b,
                     BinaryOperator::Divide => a / b,
-                    _ => unreachable!(),
+                    _ => return Err(bad("invalid vector operator")),
+                };
+                if !result.is_finite() {
+                    return Err(overflow());
                 }
-            })
-            .collect::<Vec<_>>();
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(overflow());
-        }
-        Ok(Cell::Vector(values))
+                values.push(result);
+            }
+            Ok(Cell::$column(values))
+        }};
+    }
+    if wide {
+        compute!(f64, Vector64)
+    } else {
+        compute!(f32, Vector)
     }
 }

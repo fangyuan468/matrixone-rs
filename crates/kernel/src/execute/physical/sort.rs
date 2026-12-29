@@ -9,23 +9,6 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 
 const TOPN_HEAP_LIMIT: usize = 16_384;
 
-pub(in crate::execute) struct WindowOp {
-    pub(in crate::execute) input: Box<PhysicalOp>,
-    pub(in crate::execute) plan: crate::execute::window::WindowPlan,
-    pub(in crate::execute) output_schema: Schema,
-}
-
-impl WindowOp {
-    pub(super) fn execute(
-        &self,
-        exec: &ExecContext<'_, '_, '_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        self.plan
-            .execute(&self.input, &self.output_schema, exec, sink)
-    }
-}
-
 pub(in crate::execute) struct SortOp {
     pub(in crate::execute) input: Box<PhysicalOp>,
     pub(in crate::execute) keys: Vec<(BoundExpr, SortDirection)>,
@@ -188,7 +171,6 @@ impl SortOp {
         struct SortEntry {
             keys: Vec<Cell>,
             row: Vec<Cell>,
-            bytes: usize,
             _ticket: Reservation,
         }
 
@@ -215,6 +197,17 @@ impl SortOp {
             Ok(())
         };
 
+        // Borrow the run while writing so both the payload and vector capacity
+        // remain charged until the corresponding allocations are released.
+        let write_run = |runs: &mut ExternalSortRuns, entries: &[SortEntry]| {
+            runs.write_run(
+                entries
+                    .iter()
+                    .map(|e| (e.keys.as_slice(), e.row.as_slice())),
+                exec.budget,
+                exec.cancel,
+            )
+        };
         let mut entries: Vec<SortEntry> = Vec::new();
         let mut buffered_bytes = 0usize;
         let mut vec_ticket = exec.budget.reserve(0)?;
@@ -252,18 +245,21 @@ impl SortOp {
                     row.push(cell);
                 }
 
-                if buffered_bytes >= threshold || exec.budget.available() < SORT_HEADROOM_BYTES {
+                if !entries.is_empty()
+                    && (buffered_bytes >= threshold
+                        || exec.budget.available() < SORT_HEADROOM_BYTES)
+                {
                     sort_entries(&mut entries)?;
 
                     #[cfg(all(test, target_os = "linux"))]
                     let _write = crate::c08_multilane_audit_tests::phases::enter("write");
-                    if runs.is_none() {
-                        runs = Some(ExternalSortRuns::new()?);
-                    }
-                    let drained: Vec<_> = entries.drain(..).map(|e| (e.keys, e.row)).collect();
-                    vec_ticket = exec.budget.reserve(0)?;
+                    let external = match runs.as_mut() {
+                        Some(external) => external,
+                        None => runs.insert(ExternalSortRuns::new()?),
+                    };
+                    write_run(external, &entries)?;
+                    entries.clear();
                     buffered_bytes = 0;
-                    runs.as_mut().unwrap().write_run(drained)?;
                     #[cfg(test)]
                     crate::execute::physical::TEST_SORT_RUN_HOOK.with(|hook| {
                         if let Some(hook) = hook.borrow().as_ref() {
@@ -274,16 +270,19 @@ impl SortOp {
 
                 if entries.len() == entries.capacity() {
                     let next_cap = (entries.capacity() * 2).max(32);
-                    vec_ticket = exec
+                    let next_ticket = exec
                         .budget
                         .reserve(next_cap * std::mem::size_of::<SortEntry>())?;
+                    entries
+                        .try_reserve_exact(next_cap - entries.len())
+                        .map_err(|_| Error::resource("sort entry allocation failed"))?;
+                    vec_ticket = next_ticket;
                 }
                 let ticket = exec.budget.reserve(payload_bytes)?;
                 buffered_bytes = buffered_bytes.saturating_add(payload_bytes);
                 entries.push(SortEntry {
                     keys,
                     row,
-                    bytes: payload_bytes,
                     _ticket: ticket,
                 });
             }
@@ -295,12 +294,10 @@ impl SortOp {
             if !entries.is_empty() {
                 #[cfg(all(test, target_os = "linux"))]
                 let _write = crate::c08_multilane_audit_tests::phases::enter("write");
-                let drained: Vec<_> = entries.drain(..).map(|e| (e.keys, e.row)).collect();
-                drop(vec_ticket);
-                external.write_run(drained)?;
-            } else {
-                drop(vec_ticket);
+                write_run(&mut external, &entries)?;
             }
+            drop(entries);
+            drop(vec_ticket);
             #[cfg(test)]
             crate::sort::TEST_SORT_SPILLED.with(|cell| cell.set(true));
             exec.stats
@@ -341,7 +338,6 @@ impl SortOp {
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         for entry in entries.drain(start..end) {
             check_cancel(exec.cancel)?;
-            let _ = entry.bytes;
             gather.push_cells(&entry.row, exec.cancel, sink)?;
         }
         drop(entries);

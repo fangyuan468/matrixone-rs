@@ -418,7 +418,7 @@ pub(crate) fn authorize(
             };
             table(relation(from.first().ok_or_else(denied)?)?)?
         }
-        Command::Select(query, _) => {
+        Command::Select(query, _, _) => {
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(denied());
             };

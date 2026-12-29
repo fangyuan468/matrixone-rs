@@ -32,7 +32,7 @@ impl Temporary {
             .create_with_backend(InMemoryBackend::new())
             .map_err(storage)?;
         let tx = db.begin_write().map_err(storage)?;
-        super::initialize_current_metadata(&tx, true)?;
+        super::initialize_current_metadata(&tx)?;
         tx.open_table(TENANTS)
             .map_err(storage)?
             .insert(tenant, 1)

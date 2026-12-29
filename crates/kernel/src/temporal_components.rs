@@ -1,8 +1,7 @@
 //! Bounded calendar and clock component functions.
 use crate::{time_zone::TimeZone, types::*};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
-use sqlparser::ast::{Expr, Query, Visit, Visitor};
-use std::ops::ControlFlow;
+use sqlparser::ast::Expr;
 
 pub(crate) fn is_component(name: &str) -> bool {
     matches!(
@@ -61,22 +60,6 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         "dayofyear" => Kind::Uint16,
         _ => Kind::Uint8,
     })
-}
-
-pub(crate) fn in_query(query: &Query) -> bool {
-    struct Find;
-    impl Visitor for Find {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Function(f) if is_component(&f.name.to_string().to_ascii_lowercase()))
-            {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    query.visit(&mut Find).is_break()
 }
 
 fn check_fraction(text: &str) -> Result<()> {

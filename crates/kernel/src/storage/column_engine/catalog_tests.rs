@@ -34,7 +34,7 @@ fn field(name: &str) -> Field {
 fn frozen_schema_checks_fields_and_sql_index_identity() {
     let column = SchemaVersion::new(1, vec![field("v")], vec![]).unwrap();
     let mut sql: crate::types::Schema = serde_json::from_value(serde_json::json!({
-        "fields": [field("v")],
+        "fields": [field("v")], "primary": [],
         "indexes": [{"id": 7, "name": "idx", "columns": [0], "unique": true}]
     }))
     .unwrap();
@@ -56,8 +56,12 @@ fn gc_object_block(
     table: u64,
     id: u64,
 ) -> BlockMeta {
+    stage_block(tx, objects, table, id, id, &test_columns(&[0, 1, 2]))
+}
+
+fn test_columns(ids: &[u32]) -> Vec<(u32, Vec<u8>)> {
     let mut columns = Vec::new();
-    for column in 0..3 {
+    for &column in ids {
         let (kind, values) = if column < 2 {
             (
                 crate::types::Kind::Uint64,
@@ -74,26 +78,43 @@ fn gc_object_block(
             .bytes;
         columns.push((column, data));
     }
+    columns
+}
+
+/// Persist the same object layout that readers encounter after sealing.
+pub(crate) fn stage_columns(
+    tx: &WriteTransaction,
+    id: u64,
+    columns: &[(u32, Vec<u8>)],
+) -> Vec<ColumnRef> {
+    let objects = super::super::column_objects::ColumnObjects::open(
+        tx.column_read_snapshot()
+            .create_column_object_root()
+            .unwrap(),
+    )
+    .unwrap();
+    stage_block(tx, &objects, 2, id, id, columns).columns
+}
+
+fn stage_block(
+    tx: &WriteTransaction,
+    objects: &super::super::column_objects::ColumnObjects,
+    table: u64,
+    id: u64,
+    object: u64,
+    columns: &[(u32, Vec<u8>)],
+) -> BlockMeta {
     let inputs: Vec<_> = columns
         .iter()
         .map(|(column, data)| (id, *column, data.as_slice()))
         .collect();
-    let ranges = objects.persist(id, &inputs, 1024 * 1024).unwrap();
+    let ranges = objects.persist(object, &inputs, 1024 * 1024).unwrap();
     mark_object_block(tx, 1, table, id).unwrap();
     let mut refs = Vec::new();
     for range in ranges {
-        let location = ObjectLocation {
-            object_id: range.object_id,
-            block_id: range.block_id,
-            column_id: range.column_id,
-            offset: range.offset,
-            len: range.len,
-            checksum: range.checksum,
-            directory_index: range.directory_index,
-        };
         tx.column_put(
             column_key(1, table, id, range.column_id),
-            encode_object_location(&location).unwrap(),
+            encode_object_location(&range),
         )
         .unwrap();
         refs.push(ColumnRef {
@@ -113,9 +134,6 @@ fn gc_object_block(
         max_row_id: None,
         min_sort_key: None,
         max_sort_key: None,
-        coverage_token: None,
-        statistics: None,
-        filter: None,
         column_statistics: Vec::new(),
         columns: refs,
     }
@@ -594,7 +612,7 @@ fn gc_shared_block_keeps_columns_until_last_directory() {
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     let tx = db.begin_write().unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let block = stage_with_row_ids(&tx, 9);
+    let block = stage(&tx, 9, &[0, 1, 2]);
     publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
     publish(&tx, 1, 2, 1, &schema, &[block]).unwrap();
     publish(&tx, 1, 2, 2, &schema, &[]).unwrap();
@@ -634,7 +652,7 @@ fn gc_batch_keeps_parent_and_columns_atomic_for_new_root() {
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     let tx = db.begin_write().unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let blocks = [stage_with_row_ids(&tx, 9), stage_with_row_ids(&tx, 10)];
+    let blocks = [stage(&tx, 9, &[0, 1, 2]), stage(&tx, 10, &[0, 1, 2])];
     publish(&tx, 1, 2, 0, &schema, &blocks).unwrap();
     publish(&tx, 1, 2, 1, &schema, &[]).unwrap();
     tx.commit().unwrap();
@@ -716,20 +734,8 @@ fn gc_rejects_unknown_column_on_known_block_before_any_unlink() {
             .persist(99, &[(10, 99, extra.as_slice())], 1024 * 1024)
             .unwrap();
         let range = &ranges[0];
-        let location = ObjectLocation {
-            object_id: range.object_id,
-            block_id: range.block_id,
-            column_id: range.column_id,
-            offset: range.offset,
-            len: range.len,
-            checksum: range.checksum,
-            directory_index: range.directory_index,
-        };
-        tx.column_put(
-            column_key(1, 2, 10, 99),
-            encode_object_location(&location).unwrap(),
-        )
-        .unwrap();
+        tx.column_put(column_key(1, 2, 10, 99), encode_object_location(range))
+            .unwrap();
         tx.commit().unwrap();
         assert_eq!(
             reclaim_unreachable_objects(&db).unwrap_err().kind(),
@@ -841,7 +847,7 @@ fn named_pin_survives_publication_reopen_and_shared_release() {
             .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         create(&tx, 1, 2, &schema).unwrap();
-        let blocks = [stage_with_row_ids(&tx, 9), stage_with_row_ids(&tx, 10)];
+        let blocks = [stage(&tx, 9, &[0, 1, 2]), stage(&tx, 10, &[0, 1, 2])];
         publish(&tx, 1, 2, 0, &schema, &blocks).unwrap();
         tx.commit().unwrap();
         let tx = db.begin_write().unwrap();
@@ -1012,7 +1018,7 @@ fn frozen_delta_is_transactional_and_clearable() {
         .unwrap();
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let block = stage_with_row_ids(&tx, 5);
+    let block = stage(&tx, 5, &[0, 1, 2]);
     publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
     tx.commit().unwrap();
     let tx = db.begin_write().unwrap();
@@ -1168,41 +1174,7 @@ fn pin_and_retain_reject_missing_or_corrupt_objects() {
     let tx = db.begin_write().unwrap();
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let block = stage_with_row_ids(&tx, 9);
-    let columns: Vec<_> = block
-        .columns
-        .iter()
-        .map(|c| {
-            (
-                c.column_id,
-                tx.column_get(column_key(1, 2, 9, c.column_id))
-                    .unwrap()
-                    .unwrap(),
-            )
-        })
-        .collect();
-    let inputs: Vec<_> = columns
-        .iter()
-        .map(|(id, bytes)| (9, *id, bytes.as_slice()))
-        .collect();
-    let ranges = objects.persist(42, &inputs, 1024 * 1024).unwrap();
-    mark_object_block(&tx, 1, 2, 9).unwrap();
-    for range in ranges {
-        let location = ObjectLocation {
-            object_id: range.object_id,
-            block_id: range.block_id,
-            column_id: range.column_id,
-            offset: range.offset,
-            len: range.len,
-            checksum: range.checksum,
-            directory_index: range.directory_index,
-        };
-        tx.column_put(
-            column_key(1, 2, 9, range.column_id),
-            encode_object_location(&location).unwrap(),
-        )
-        .unwrap();
-    }
+    let block = stage_block(&tx, &objects, 2, 9, 42, &test_columns(&[0, 1, 2]));
     publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
     tx.commit().unwrap();
     let saved = std::fs::read(&object).unwrap();
@@ -1275,41 +1247,7 @@ fn gc_rejects_physical_keys_without_table_head() {
     let tx = db.begin_write().unwrap();
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let block = stage_with_row_ids(&tx, 9);
-    let columns: Vec<_> = block
-        .columns
-        .iter()
-        .map(|c| {
-            (
-                c.column_id,
-                tx.column_get(column_key(1, 2, 9, c.column_id))
-                    .unwrap()
-                    .unwrap(),
-            )
-        })
-        .collect();
-    let inputs: Vec<_> = columns
-        .iter()
-        .map(|(id, bytes)| (9, *id, bytes.as_slice()))
-        .collect();
-    let ranges = objects.persist(42, &inputs, 1024 * 1024).unwrap();
-    mark_object_block(&tx, 1, 2, 9).unwrap();
-    for range in ranges {
-        let location = ObjectLocation {
-            object_id: range.object_id,
-            block_id: range.block_id,
-            column_id: range.column_id,
-            offset: range.offset,
-            len: range.len,
-            checksum: range.checksum,
-            directory_index: range.directory_index,
-        };
-        tx.column_put(
-            column_key(1, 2, 9, range.column_id),
-            encode_object_location(&location).unwrap(),
-        )
-        .unwrap();
-    }
+    let block = stage_block(&tx, &objects, 2, 9, 42, &test_columns(&[0, 1, 2]));
     publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
     tx.commit().unwrap();
     let saved_object = std::fs::read(&object).unwrap();
@@ -1437,7 +1375,7 @@ fn pin_rejects_old_sequence_after_generation_advances() {
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     let tx = db.begin_write().unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let block = stage_with_row_ids(&tx, 9);
+    let block = stage(&tx, 9, &[0, 1, 2]);
     publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
     tx.column_put([1, 9, 1], 1u64.to_be_bytes()).unwrap();
     tx.commit().unwrap();
@@ -1475,7 +1413,7 @@ fn frozen_overlay_rejects_wrong_row_id_at_slot() {
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     let tx = db.begin_write().unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    let block = stage_with_row_ids(&tx, 9);
+    let block = stage(&tx, 9, &[0, 1, 2]);
     publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
     tx.commit().unwrap();
     let tx = db.begin_write().unwrap();
@@ -1590,7 +1528,7 @@ fn column_inspection_rejects_missing_segments_and_corrupt_roots() {
             .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         create(&tx, 1, 2, &schema).unwrap();
-        let block = stage_with_row_ids(&tx, 9);
+        let block = stage(&tx, 9, &[0, 1, 2]);
         publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
         tx.commit().unwrap();
         let tx = db.begin_write().unwrap();
@@ -1939,7 +1877,7 @@ fn table_gate_atomic_snapshots_rollback_and_reopen() {
 }
 
 #[test]
-fn table_gate_refuses_corruption_and_unvalidated_existing_tables() {
+fn table_gate_refuses_corruption_and_duplicate_sql_table_identities() {
     use super::super::column_mvcc::Publisher;
     let root = TestDir::new();
     let db = root.open();
@@ -1956,7 +1894,7 @@ fn table_gate_refuses_corruption_and_unvalidated_existing_tables() {
         activate_new_table(&tx, 1, 2)
             .unwrap_err()
             .to_string()
-            .contains("validated migration")
+            .contains("SQL table identity already in use")
     );
     drop(tx);
     let tx = db.begin_write().unwrap();
@@ -2143,86 +2081,35 @@ fn inspect_and_versioned_statistics_survive_reopen_and_detect_damage() {
     {
         let db = root.open();
         let view = db.begin_read().unwrap();
-        inspect_table(&view, 1, 2, 1, 10).unwrap();
+        inspect_table(&view, 1, 2, 1, crate::types::MAX_SCAN).unwrap();
         assert_eq!(statistics(&view, 1, 2, 1).unwrap(), stats);
-        assert!(inspect_table(&view, 1, 2, 0, 10).is_err());
+        assert!(inspect_table(&view, 1, 2, 0, crate::types::MAX_SCAN).is_err());
         assert!(inspect_table(&view, 1, 2, 1, 1).is_err());
         let tx = db.begin_write().unwrap();
         tx.column_delete(column_key(1, 2, 9, 2)).unwrap();
         tx.commit().unwrap();
-        assert!(inspect_table(&db.begin_read().unwrap(), 1, 2, 1, 10).is_err());
+        assert!(inspect_table(&db.begin_read().unwrap(), 1, 2, 1, crate::types::MAX_SCAN).is_err());
         // The original physical snapshot remains consistent.
-        inspect_table(&view, 1, 2, 1, 10).unwrap();
+        inspect_table(&view, 1, 2, 1, crate::types::MAX_SCAN).unwrap();
     }
 }
 fn stage(tx: &WriteTransaction, block: u64, ids: &[u32]) -> BlockMeta {
-    let columns: Vec<_> = ids
-        .iter()
-        .map(|&id| {
-            let data = vec![id as u8, 42];
-            tx.column_put(column_key(1, 2, block, id), &data).unwrap();
-            ColumnRef {
-                column_id: id,
-                bytes: data.len() as u64,
-                checksum: crc32fast::hash(&data),
-            }
-        })
-        .collect();
-    BlockMeta {
-        block_id: block,
-        schema_version: 1,
-        rows: 2,
-        encoded_bytes: columns.iter().map(|c| c.bytes).sum(),
-        block_indexed: false,
-        primary_columns: Vec::new(),
-        min_row_id: None,
-        max_row_id: None,
-        min_sort_key: None,
-        max_sort_key: None,
-        coverage_token: None,
-        statistics: None,
-        filter: None,
-        column_statistics: Vec::new(),
-        columns,
-    }
-}
-
-fn stage_with_row_ids(tx: &WriteTransaction, id: u64) -> BlockMeta {
-    let mut block = stage(tx, id, &[0, 1, 2]);
-    for column in 0..3 {
-        let (kind, values) = if column < 2 {
-            (
-                crate::types::Kind::Uint64,
-                vec![crate::types::Cell::UInt(2), crate::types::Cell::UInt(3)],
-            )
-        } else {
-            (
-                crate::types::Kind::Int,
-                vec![crate::types::Cell::Int(2), crate::types::Cell::Int(3)],
-            )
-        };
-        let data = super::super::column_format::encode_column(&kind, 1, &values)
-            .unwrap()
-            .bytes;
-        tx.column_put(column_key(1, 2, id, column), &data).unwrap();
-        block.columns[column as usize].bytes = data.len() as u64;
-        block.columns[column as usize].checksum = crc32fast::hash(&data);
-    }
-    block.encoded_bytes = block.columns.iter().map(|column| column.bytes).sum();
-    block
+    let objects = super::super::column_objects::ColumnObjects::open(
+        tx.column_read_snapshot()
+            .create_column_object_root()
+            .unwrap(),
+    )
+    .unwrap();
+    stage_block(tx, &objects, 2, block, block, &test_columns(ids))
 }
 
 #[test]
-fn lz4_inline_publication_reads_current_bytes_and_rejects_other_versions() {
+fn lz4_inline_publication_is_rejected_even_with_a_valid_column_checksum() {
     use crate::types::{Cell, Kind};
     let root = TestDir::new();
     let db = root.open();
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     let tx = db.begin_write().unwrap();
-    tx.open_table(crate::storage::FORMAT)
-        .unwrap()
-        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
-        .unwrap();
     create(&tx, 1, 2, &schema).unwrap();
     let mut block = stage(&tx, 9, &[0, 1, 2]);
     let values = vec![Cell::Int(42); 256];
@@ -2236,31 +2123,11 @@ fn lz4_inline_publication_reads_current_bytes_and_rejects_other_versions() {
     block.columns[2].bytes = bytes.len() as u64;
     block.columns[2].checksum = crc32fast::hash(&bytes);
     block.encoded_bytes = block.columns.iter().map(|c| c.bytes).sum();
-    publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
-    tx.commit().unwrap();
-    let view = db.begin_read().unwrap();
-    assert_eq!(
-        view.open_table(crate::storage::FORMAT)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        crate::storage::STORAGE_FORMAT_VERSION
-    );
-    inspect_table(&view, 1, 2, 1, crate::types::MAX_SCAN).unwrap();
-    drop(view);
-    let tx = db.begin_write().unwrap();
-    tx.open_table(crate::storage::FORMAT)
-        .unwrap()
-        .insert("version", crate::storage::STORAGE_FORMAT_VERSION + 1)
-        .unwrap();
-    tx.commit().unwrap();
-    let view = db.begin_read().unwrap();
-    assert!(read_column(&view, 1, 2, 9, &block.columns[2], crate::types::MAX_SCAN).is_ok());
-    drop(view);
-    let tx = db.begin_write().unwrap();
-    assert!(publish(&tx, 1, 2, 1, &schema, std::slice::from_ref(&block)).is_err());
+    let publish_block = || publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block));
+    assert!(publish_block().is_err());
+    tx.column_delete(object_block_key(1, 2, 9)).unwrap();
+    assert!(publish_block().is_err());
+    assert!(tx.column_get(block_key(1, 2, 1, 9)).unwrap().is_none());
 }
 
 #[test]
@@ -2339,18 +2206,9 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
             mark_object_block(&tx, 0, 2, block_id).unwrap();
             let mut refs = Vec::new();
             for (range, (id, bytes)) in ranges.iter().zip(&cols) {
-                let loc = ObjectLocation {
-                    object_id: range.object_id,
-                    block_id,
-                    column_id: *id,
-                    offset: range.offset,
-                    len: range.len,
-                    checksum: range.checksum,
-                    directory_index: range.directory_index,
-                };
                 tx.column_put(
                     column_key(0, 2, block_id, *id),
-                    encode_object_location(&loc).unwrap(),
+                    encode_object_location(range),
                 )
                 .unwrap();
                 refs.push(ColumnRef {
@@ -2370,9 +2228,6 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
                 max_row_id: None,
                 min_sort_key: None,
                 max_sort_key: None,
-                coverage_token: None,
-                statistics: None,
-                filter: None,
                 column_statistics: Vec::new(),
                 columns: refs,
             });
@@ -2556,20 +2411,8 @@ fn lz4_wide_50000_rows_object_measurement() {
     mark_object_block(&tx, 0, 2, 42).unwrap();
     let mut refs = Vec::new();
     for (range, (id, bytes)) in ranges.iter().zip(&columns) {
-        let loc = ObjectLocation {
-            object_id: range.object_id,
-            block_id: 42,
-            column_id: *id,
-            offset: range.offset,
-            len: range.len,
-            checksum: range.checksum,
-            directory_index: range.directory_index,
-        };
-        tx.column_put(
-            column_key(0, 2, 42, *id),
-            encode_object_location(&loc).unwrap(),
-        )
-        .unwrap();
+        tx.column_put(column_key(0, 2, 42, *id), encode_object_location(range))
+            .unwrap();
         refs.push(ColumnRef {
             column_id: *id,
             bytes: bytes.len() as u64,
@@ -2587,9 +2430,6 @@ fn lz4_wide_50000_rows_object_measurement() {
         max_row_id: None,
         min_sort_key: None,
         max_sort_key: None,
-        coverage_token: None,
-        statistics: None,
-        filter: None,
         column_statistics: Vec::new(),
         columns: refs,
     };
@@ -2615,10 +2455,17 @@ fn block_index_metadata_defaults_and_validation() {
         encoded_block_bytes(&block).unwrap(),
         encode_block(&block).unwrap().len()
     );
-    let legacy = serde_json::to_value(&block).unwrap();
-    assert!(legacy.get("block_indexed").is_none());
-    assert!(legacy.get("primary_columns").is_none());
-    let decoded: BlockMeta = serde_json::from_value(legacy).unwrap();
+    let binary = encode_block(&block).unwrap();
+    assert_eq!(
+        u16::from_le_bytes(binary[4..6].try_into().unwrap()),
+        BLOCK_BINARY_VERSION
+    );
+    let decoded = decode_block(&binary).unwrap();
+    let json = encode(&serde_json::json!({
+        "block_id":9, "schema_version":1, "rows":2, "encoded_bytes":6, "min_sort_key":null, "max_sort_key":null,
+        "coverage_token":null,"statistics":null,"filter":null,"column_statistics":[], "columns":[]
+    })).unwrap();
+    assert!(decode_block(&json).is_err());
     assert!(!decoded.block_indexed);
     assert!(decoded.primary_columns.is_empty());
     validate_block(&decoded, &schema).unwrap();
@@ -2962,10 +2809,28 @@ fn catalog_does_not_read_corrupt_unprojected_payload_after_reopen() {
     let page = catalog.block_pages().next_page(1).unwrap();
     let block = &page[0];
     assert_eq!(
-        read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 2).unwrap(),
-        [0, 42]
+        read_column(
+            &snapshot,
+            1,
+            2,
+            block.block_id,
+            &block.columns[0],
+            crate::types::MAX_SCAN
+        )
+        .unwrap(),
+        test_columns(&[0])[0].1
     );
-    assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[2], 2).is_err());
+    assert!(
+        read_column(
+            &snapshot,
+            1,
+            2,
+            block.block_id,
+            &block.columns[2],
+            crate::types::MAX_SCAN
+        )
+        .is_err()
+    );
     assert_eq!(
         read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 1)
             .unwrap_err()
@@ -3046,30 +2911,36 @@ fn object_location_rejects_damage_and_wrong_identity() {
         bytes: 49,
         checksum: 123,
     };
-    let location = ObjectLocation {
+    let location = ObjectRange {
         object_id: 7,
         block_id: 8,
         column_id: 2,
         offset: 64,
         len: 49,
         checksum: 123,
-        directory_index: None,
+        directory_index: 3,
     };
-    let encoded = encode_object_location(&location).unwrap();
+    let encoded = encode_object_location(&location);
+    assert_eq!(encoded.len(), LOCATION_BYTES);
+    for end in 0..encoded.len() {
+        assert!(object_location(&encoded[..end], 8, &reference).is_err());
+    }
+    let mut trailing = encoded.clone();
+    trailing.push(0);
+    assert!(object_location(&trailing, 8, &reference).is_err());
+    assert!(resolve_location(None, &encoded, 8, &reference).is_err());
     assert_eq!(
-        object_location(&encoded, 8, &reference).unwrap(),
-        Some(location)
+        resolve_location(Some(&[1]), &encoded, 8, &reference).unwrap(),
+        location
     );
+
+    assert_eq!(object_location(&encoded, 8, &reference).unwrap(), location);
     assert!(object_location(&encoded, 9, &reference).is_err());
     let mut damaged = encoded;
     *damaged.last_mut().unwrap() ^= 1;
     assert!(object_location(&damaged, 8, &reference).is_err());
-    assert!(
-        object_location(b"unknown", 8, &reference)
-            .unwrap()
-            .is_none()
-    );
-    assert!(object_location(b"MCOL", 8, &reference).unwrap().is_none());
+    assert!(object_location(b"unknown", 8, &reference).is_err());
+    assert!(object_location(b"MCOL", 8, &reference).is_err());
     assert!(resolve_location(Some(&[1]), b"MCOL", 8, &reference).is_err());
     assert!(resolve_location(Some(&[2]), b"MCOL", 8, &reference).is_err());
 }
@@ -3087,9 +2958,6 @@ fn block_meta_v2_binary_roundtrip_and_damage_rejection() {
         max_row_id: Some(8291),
         min_sort_key: Some(vec![0, 1, 2, 3]),
         max_sort_key: Some(vec![9, 8, 7, 6]),
-        coverage_token: Some(77),
-        statistics: Some(vec![11, 22]),
-        filter: None,
         column_statistics: vec![ColumnStatistics {
             column_id: 1,
             schema_version: 3,
@@ -3125,9 +2993,6 @@ fn block_meta_v2_binary_roundtrip_and_damage_rejection() {
     assert_eq!(decoded.max_row_id, block.max_row_id);
     assert_eq!(decoded.min_sort_key, block.min_sort_key);
     assert_eq!(decoded.max_sort_key, block.max_sort_key);
-    assert_eq!(decoded.coverage_token, block.coverage_token);
-    assert_eq!(decoded.statistics, block.statistics);
-    assert_eq!(decoded.filter, block.filter);
     assert_eq!(decoded.column_statistics.len(), 1);
     assert_eq!(decoded.column_statistics[0].payload, vec![0xAA; 64]);
     assert_eq!(decoded.columns.len(), 2);

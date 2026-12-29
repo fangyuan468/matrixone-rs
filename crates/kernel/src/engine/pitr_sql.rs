@@ -63,34 +63,26 @@ pub(super) fn catalog(
     let mut output = Vec::new();
     for policy in policies(view)? {
         check_cancel(cancel)?;
-        let account = match policy.account_name {
-            Some(name) => name,
-            None => publication::account_name(view, policy.owner)?,
-        };
-        let timestamp = |value: Option<u64>| -> Result<Cell> {
-            value
-                .map(|value| i64::try_from(value).map(Cell::Int).map_err(storage))
-                .unwrap_or(Ok(Cell::Null))
-        };
+        let timestamp = |value: u64| i64::try_from(value).map(Cell::Int).map_err(storage);
         let key = format!("{}/{}", policy.owner, policy.name);
         output.push((
             key,
             vec![
-                policy.uuid.map_or(Cell::Null, Cell::Text),
+                Cell::Text(policy.uuid),
                 Cell::Text(policy.name),
                 Cell::UInt(policy.owner),
-                timestamp(Some(policy.created))?,
+                timestamp(policy.created)?,
                 timestamp(policy.modified)?,
                 Cell::Text(policy.level),
                 Cell::UInt(policy.target),
-                Cell::Text(account),
+                Cell::Text(policy.account_name),
                 Cell::Text(policy.database),
                 Cell::Text(policy.table),
                 Cell::UInt(policy.object_id),
                 Cell::Int(i64::from(policy.length)),
                 Cell::Text(policy.unit),
                 Cell::Int(1),
-                timestamp(Some(policy.created))?,
+                timestamp(policy.created)?,
                 Cell::Text("user".into()),
             ],
         ));
@@ -136,8 +128,7 @@ pub(super) fn show(
     if !prepare {
         for policy in values {
             check_cancel(context.cancel)?;
-            let date = |ns: Option<u64>| -> Result<Cell> {
-                let Some(ns) = ns else { return Ok(Cell::Null) };
+            let date = |ns: u64| -> Result<Cell> {
                 let utc = chrono::DateTime::from_timestamp((ns / 1_000_000_000) as i64, 0)
                     .ok_or_else(|| storage("invalid PITR time"))?
                     .naive_utc();
@@ -149,16 +140,12 @@ pub(super) fn show(
                         .to_string(),
                 ))
             };
-            let account = match policy.account_name {
-                Some(name) => name,
-                None => publication::account_name(view, policy.owner)?,
-            };
             let row = vec![
                 Cell::Text(policy.name),
-                date(Some(policy.created))?,
+                date(policy.created)?,
                 date(policy.modified)?,
                 Cell::Text(policy.level),
-                Cell::Text(account),
+                Cell::Text(policy.account_name),
                 Cell::Text(if policy.database.is_empty() {
                     "*".into()
                 } else {
@@ -201,7 +188,7 @@ enum Statement {
     Create {
         name: String,
         target: Target,
-        hours: u32,
+        length: u32,
         unit: String,
         if_not_exists: bool,
     },
@@ -211,7 +198,7 @@ enum Statement {
     },
     Alter {
         name: String,
-        hours: u32,
+        length: u32,
         unit: String,
         if_exists: bool,
     },
@@ -287,7 +274,7 @@ fn parse(preparsed: &mut crate::sql::PreparsedSql<'_>) -> Result<Option<Statemen
         let Some(Token::Number(value, _)) = tokens.get(i) else {
             return Err(crate::types::bad("invalid PITR range"));
         };
-        let hours: u32 = value
+        let length: u32 = value
             .parse()
             .map_err(|_| crate::types::bad("invalid PITR range"))?;
         i += 1;
@@ -296,13 +283,13 @@ fn parse(preparsed: &mut crate::sql::PreparsedSql<'_>) -> Result<Option<Statemen
         if !["h", "d", "mo", "y"].contains(&unit.as_str()) {
             return Err(crate::types::bad("invalid PITR unit"));
         }
-        if !(1..=100).contains(&hours) {
+        if !(1..=100).contains(&length) {
             return Err(crate::types::bad("PITR range must be 1..100"));
         }
         Statement::Create {
             name,
             target,
-            hours,
+            length,
             unit,
             if_not_exists,
         }
@@ -322,17 +309,17 @@ fn parse(preparsed: &mut crate::sql::PreparsedSql<'_>) -> Result<Option<Statemen
             let Some(Token::Number(value, _)) = tokens.get(i) else {
                 return Err(crate::types::bad("invalid PITR range"));
             };
-            let hours: u32 = value
+            let length: u32 = value
                 .parse()
                 .map_err(|_| crate::types::bad("invalid PITR range"))?;
             i += 1;
             let unit = text(tokens, &mut i)?.to_ascii_lowercase();
-            if hours > 100 || !["h", "d", "mo", "y"].contains(&unit.as_str()) {
+            if length > 100 || !["h", "d", "mo", "y"].contains(&unit.as_str()) {
                 return Err(crate::types::bad("invalid PITR range"));
             }
             Statement::Alter {
                 name,
-                hours,
+                length,
                 unit,
                 if_exists,
             }
@@ -432,7 +419,7 @@ pub(super) fn execute(
             name,
             if_not_exists,
             target,
-            hours,
+            length,
             unit,
         } => {
             if name == "sys_mo_catalog_pitr" {
@@ -513,7 +500,7 @@ pub(super) fn execute(
                 policy_key: &crate::storage::tenant_key(session.tenant, name),
                 table: &physical,
                 id,
-                hours: *hours,
+                length: *length,
                 unit,
                 if_not_exists: *if_not_exists,
                 account_name: &account_name,
@@ -559,13 +546,13 @@ pub(super) fn execute(
         }
         Statement::Alter {
             name,
-            hours,
+            length,
             unit,
             if_exists,
         } => {
             tx.alter_history_policy(
                 &crate::storage::tenant_key(session.tenant, name),
-                *hours,
+                *length,
                 unit,
                 *if_exists,
             )

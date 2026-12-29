@@ -16,7 +16,7 @@ use crate::types::Schema;
 use sqlparser::ast::{Expr, Ident, Value};
 use std::sync::Arc;
 
-const JOIN_SLOT_PREFIX: &str = "__mors_join_";
+use crate::bind::columns::{bound_ident, input_slot, input_slot_name};
 const OUTER_SLOT_PREFIX: &str = "__mors_outer_";
 const SUBQUERY_PLACEHOLDER_PREFIX: &str = "__mors_subquery_";
 const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
@@ -29,6 +29,19 @@ pub(super) const PARAMETER_ALIAS: &str = "__mors_dependent_values";
 pub(super) const CANDIDATE_OUT_PREFIX: &str = "__mors_candidate_out_";
 pub(super) const ROW_KEY_NAME: &str = "__mors_row_key";
 pub(super) const UPDATE_ROW_KEY_NAME: &str = "__mors_update_row_key";
+
+pub(super) fn detached_probe(expr: &Expr) -> Option<(usize, &[Expr])> {
+    let Expr::InList { expr, list, .. } = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    let [marker] = list.as_slice() else {
+        return None;
+    };
+    let Expr::Tuple(args) = expr.as_ref() else {
+        return None;
+    };
+    Some((InternalRef::subquery_slot(marker)?, args))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::execute) enum InternalRef {
@@ -44,43 +57,16 @@ pub(in crate::execute) enum InternalRef {
 impl InternalRef {
     pub(super) fn parse(expr: &Expr) -> Option<Self> {
         match crate::bind::unparenthesized(expr) {
-            Expr::Identifier(id) => {
-                if let Some(idx) = id
-                    .value
-                    .strip_prefix(JOIN_SLOT_PREFIX)
-                    .and_then(|s| s.parse().ok())
-                {
-                    return Some(Self::JoinSlot(idx));
+            Expr::Identifier(id) if id.quote_style == Some('[') => {
+                if let Some(slot) = input_slot(id) {
+                    return Some(Self::JoinSlot(slot));
                 }
-                if let Some(idx) = id
-                    .value
-                    .strip_prefix(OUTER_SLOT_PREFIX)
-                    .and_then(|s| s.parse().ok())
-                {
-                    return Some(Self::OuterSlot(idx));
-                }
-                if let Some(idx) = id
-                    .value
-                    .strip_prefix(AGG_SLOT_PREFIX)
-                    .and_then(|s| s.parse().ok())
-                {
-                    return Some(Self::AggSlot(idx));
-                }
-                if let Some(idx) = id
-                    .value
-                    .strip_prefix(SCALAR_FALLBACK_PREFIX)
-                    .and_then(|s| s.parse().ok())
-                {
-                    return Some(Self::ScalarFallbackSlot(idx));
-                }
-                if let Some(idx) = id
-                    .value
-                    .strip_prefix(WINDOW_SLOT_PREFIX)
-                    .and_then(|s| s.parse().ok())
-                {
-                    return Some(Self::WindowSlot(idx));
-                }
-                None
+                let index = |prefix| id.value.strip_prefix(prefix)?.parse().ok();
+                index(OUTER_SLOT_PREFIX)
+                    .map(Self::OuterSlot)
+                    .or_else(|| index(AGG_SLOT_PREFIX).map(Self::AggSlot))
+                    .or_else(|| index(SCALAR_FALLBACK_PREFIX).map(Self::ScalarFallbackSlot))
+                    .or_else(|| index(WINDOW_SLOT_PREFIX).map(Self::WindowSlot))
             }
             Expr::Value(Value::Placeholder(tag)) => {
                 if let Some(idx) = tag
@@ -109,9 +95,9 @@ impl InternalRef {
 
     pub(super) fn to_expr(self) -> Expr {
         match self {
-            Self::JoinSlot(idx) => Expr::Identifier(Ident::new(format!("{JOIN_SLOT_PREFIX}{idx}"))),
+            Self::JoinSlot(idx) => Expr::Identifier(bound_ident(input_slot_name(idx))),
             Self::OuterSlot(idx) => {
-                Expr::Identifier(Ident::new(format!("{OUTER_SLOT_PREFIX}{idx}")))
+                Expr::Identifier(bound_ident(format!("{OUTER_SLOT_PREFIX}{idx}")))
             }
             Self::Subquery(idx) => Expr::Value(Value::Placeholder(format!(
                 "{SUBQUERY_PLACEHOLDER_PREFIX}{idx}"
@@ -123,36 +109,19 @@ impl InternalRef {
                 Expr::Value(Value::Placeholder(format!("{AGG_SLOT_PREFIX}{idx}")))
             }
             Self::ScalarFallbackSlot(idx) => {
-                Expr::Identifier(Ident::new(format!("{SCALAR_FALLBACK_PREFIX}{idx}")))
+                Expr::Identifier(bound_ident(format!("{SCALAR_FALLBACK_PREFIX}{idx}")))
             }
             Self::WindowSlot(idx) => {
-                Expr::Identifier(Ident::new(format!("{WINDOW_SLOT_PREFIX}{idx}")))
+                Expr::Identifier(bound_ident(format!("{WINDOW_SLOT_PREFIX}{idx}")))
             }
         }
     }
 
-    pub(super) fn outer_slot_from_name(name: &str) -> Option<usize> {
-        name.strip_prefix(OUTER_SLOT_PREFIX)?.parse().ok()
-    }
-
-    pub(super) fn join_slot_from_name(name: &str) -> Option<usize> {
-        name.strip_prefix(JOIN_SLOT_PREFIX)?.parse().ok()
-    }
-
-    pub(super) fn join_slot_name(idx: usize) -> String {
-        format!("{JOIN_SLOT_PREFIX}{idx}")
-    }
-
-    pub(super) fn is_join_slot_name(name: &str) -> bool {
-        name.starts_with(JOIN_SLOT_PREFIX)
-    }
-
-    pub(super) fn window_slot_from_name(name: &str) -> Option<usize> {
-        name.strip_prefix(WINDOW_SLOT_PREFIX)?.parse().ok()
-    }
-
-    pub(super) fn outer_slot_name(idx: usize) -> String {
-        format!("{OUTER_SLOT_PREFIX}{idx}")
+    pub(super) fn outer_slot_ident(id: &Ident) -> Option<usize> {
+        if id.quote_style != Some('[') {
+            return None;
+        }
+        id.value.strip_prefix(OUTER_SLOT_PREFIX)?.parse().ok()
     }
 
     pub(super) fn scalar_fallback_name(idx: usize) -> String {
@@ -895,17 +864,22 @@ mod tests {
             let nested = Expr::Nested(Box::new(expr));
             assert_eq!(InternalRef::parse(&nested), Some(r));
         }
-        assert_eq!(InternalRef::join_slot_name(4), "__mors_join_4");
+        assert_eq!(input_slot_name(4), "__mors_join_4");
         assert_eq!(
             crate::execute::window::window_slot_name(3),
             "__mors_window_3"
         );
-        assert_eq!(
-            InternalRef::window_slot_from_name("__mors_window_3"),
-            Some(3)
-        );
-        assert!(InternalRef::is_join_slot_name("__mors_join_0"));
-        assert!(!InternalRef::is_join_slot_name("id"));
+        for label in [
+            "__mors_join_0",
+            "__mors_outer_1",
+            "__mors_agg_2",
+            "__mors_sf_3",
+            "__mors_window_4",
+        ] {
+            for id in [Ident::new(label), Ident::with_quote('`', label)] {
+                assert_eq!(InternalRef::parse(&Expr::Identifier(id)), None);
+            }
+        }
         assert_eq!(
             InternalRef::parse(&Expr::Identifier(Ident::new("id"))),
             None

@@ -28,57 +28,57 @@ fn admin(engine: &Arc<Engine>, account: &str) -> Session {
     engine.session_for_tenant(tenant).unwrap()
 }
 
-fn legacy_empty_account_fixture() -> Fixture {
+fn empty_account_fixture() -> Fixture {
     let fixture = Fixture::new();
     let mut sys = fixture.session();
-    create_account(&mut sys, "legacy_empty");
+    create_account(&mut sys, "empty_account");
     sql(
         &mut sys,
-        "CREATE SNAPSHOT legacy_saved FOR ACCOUNT legacy_empty",
+        "CREATE SNAPSHOT empty_saved FOR ACCOUNT empty_account",
     );
     drop(sys);
     fixture
 }
 
 #[test]
-fn legacy_empty_account_restore_after_column_target_appears() {
-    let mut fixture = legacy_empty_account_fixture();
-    let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_empty");
+fn empty_account_restore_after_column_target_appears() {
+    let mut fixture = empty_account_fixture();
+    let mut target = admin(fixture.engine.as_ref().unwrap(), "empty_account");
     sql(&mut target, "CREATE DATABASE later");
     sql(&mut target, "CREATE TABLE later.t(id INT PRIMARY KEY)");
     sql(&mut target, "INSERT INTO later.t VALUES (1)");
     let mut sys = fixture.session();
     sql(
         &mut sys,
-        "RESTORE ACCOUNT legacy_empty{snapshot=legacy_saved}",
+        "RESTORE ACCOUNT empty_account{snapshot=empty_saved}",
     );
     assert!(target.execute("SELECT * FROM later.t", &[], false).is_err());
     drop(target);
     drop(sys);
     fixture.engine.take();
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_empty");
+    let mut target = admin(fixture.engine.as_ref().unwrap(), "empty_account");
     assert!(target.execute("SELECT * FROM later.t", &[], false).is_err());
 }
 
 #[test]
-fn legacy_cluster_restore_after_column_target_appears() {
+fn empty_cluster_restore_after_column_target_appears() {
     let fixture = Fixture::new();
     let mut sys = fixture.session();
-    create_account(&mut sys, "legacy_cluster");
-    sql(&mut sys, "CREATE SNAPSHOT legacy_cluster_saved FOR CLUSTER");
+    create_account(&mut sys, "empty_cluster");
+    sql(&mut sys, "CREATE SNAPSHOT empty_cluster_saved FOR CLUSTER");
     drop(sys);
-    let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_cluster");
+    let mut target = admin(fixture.engine.as_ref().unwrap(), "empty_cluster");
     sql(&mut target, "CREATE DATABASE later");
     sql(&mut target, "CREATE TABLE later.t(id INT PRIMARY KEY)");
     sql(&mut target, "INSERT INTO later.t VALUES (1)");
     let mut sys = fixture.session();
-    sql(&mut sys, "RESTORE CLUSTER{snapshot=legacy_cluster_saved}");
+    sql(&mut sys, "RESTORE CLUSTER{snapshot=empty_cluster_saved}");
     assert!(target.execute("SELECT * FROM later.t", &[], false).is_err());
 }
 
 #[test]
-fn restore_cluster_rejects_other_tenants_for_both_snapshot_formats() {
+fn restore_cluster_rejects_other_tenants_after_reopen() {
     let mut fixture = Fixture::new();
     let mut sys = fixture.session();
     for name in ["tenant_a", "tenant_b"] {
@@ -108,6 +108,41 @@ fn restore_cluster_rejects_other_tenants_for_both_snapshot_formats() {
 }
 
 #[test]
+fn snapshot_duplicate_names_still_require_account_authorization() {
+    let fixture = Fixture::new();
+    let mut sys = fixture.session();
+    create_account(&mut sys, "local_owner");
+    sql(&mut sys, "CREATE SNAPSHOT sys_only FOR ACCOUNT sys");
+    let mut account = admin(fixture.engine.as_ref().unwrap(), "local_owner");
+    sql(&mut account, "CREATE SNAPSHOT mine FOR ACCOUNT local_owner");
+    sql(
+        &mut account,
+        "CREATE SNAPSHOT IF NOT EXISTS mine FOR ACCOUNT local_owner",
+    );
+    for statement in [
+        "CREATE SNAPSHOT IF NOT EXISTS mine FOR ACCOUNT sys",
+        "CREATE SNAPSHOT IF NOT EXISTS mine FOR CLUSTER",
+        "CREATE SNAPSHOT IF NOT EXISTS sys_only FOR ACCOUNT local_owner",
+        "DROP SNAPSHOT IF EXISTS sys_only",
+    ] {
+        let error = account.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 20101, "{statement}");
+    }
+    let shown = sql(&mut account, "SHOW SNAPSHOTS");
+    assert_eq!(shown.rows.len(), 1);
+    assert_eq!(shown.rows[0][0], Cell::Text("mine".into()));
+    assert_eq!(sql(&mut sys, "SHOW SNAPSHOTS").rows.len(), 2);
+    sql(&mut account, "DROP SNAPSHOT IF EXISTS absent");
+    assert_eq!(
+        account
+            .execute("DROP SNAPSHOT absent", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+}
+
+#[test]
 fn v2_table_restore_rejects_session_temporary_shadow() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -134,7 +169,7 @@ fn v2_table_restore_rejects_session_temporary_shadow() {
 }
 
 #[test]
-fn legacy_restore_preserves_default_database_contents() {
+fn account_and_cluster_restore_preserve_default_database_contents() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(
@@ -231,7 +266,7 @@ fn database_snapshot_create_show_drop_rollback_and_reopen() {
 }
 
 #[test]
-fn legacy_snapshot_and_v2_database_coexist_after_reopen() {
+fn table_and_database_snapshots_preserve_independent_roots_after_reopen() {
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE DATABASE example");
@@ -262,7 +297,7 @@ fn legacy_snapshot_and_v2_database_coexist_after_reopen() {
 }
 
 #[test]
-fn row_only_v2_snapshot_preserves_service_layout_on_reopen() {
+fn column_snapshot_preserves_service_layout_on_reopen() {
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE source(id INT PRIMARY KEY)");

@@ -8,8 +8,8 @@ use crate::batch::{DataBatch, DataChunk, SelectionVector, SlotId};
 use crate::execute::expression::{BatchEvalCtx, BoundExpr, BoundPredicate, EvalEnv, ExprScratch};
 use crate::execute::spill::{self, HashPartitions, read_record};
 use crate::types::{Cell, Error, Kind, Result, Schema, bad, check_cancel};
+use once_cell::sync::OnceCell;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
 
 pub(in crate::execute) struct TableFunctionOp {
     pub(in crate::execute) table: sqlparser::ast::TableWithJoins,
@@ -470,7 +470,7 @@ enum SpoolStorage {
 pub(in crate::execute) struct SpoolNode {
     pub(in crate::execute) plan: PhysicalPlan,
     schema: Schema,
-    state: Mutex<Option<Arc<SpoolStorage>>>,
+    state: OnceCell<SpoolStorage>,
 }
 
 impl SpoolNode {
@@ -478,7 +478,7 @@ impl SpoolNode {
         Self {
             plan,
             schema,
-            state: Mutex::new(None),
+            state: OnceCell::new(),
         }
     }
 
@@ -519,8 +519,7 @@ impl SpoolNode {
                     || exec.budget.available() < AGG_HEADROOM_BYTES
                     || growth_unavailable
                 {
-                    let mut parts =
-                        HashPartitions::new("mors-exec-spool", 1)?.with_budget(exec.budget);
+                    let mut parts = HashPartitions::new("mors-exec-spool", 1, exec.budget)?;
                     let mut pos = 0usize;
                     while pos < mem.len() {
                         let rlen =
@@ -575,16 +574,7 @@ impl SpoolNode {
         if is_limit_stopped(exec) {
             return Ok(());
         }
-        let storage = {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| crate::types::storage("spool state lock poisoned"))?;
-            if guard.is_none() {
-                *guard = Some(Arc::new(self.materialize(exec)?));
-            }
-            guard.as_ref().expect("materialized spool").clone()
-        };
+        let storage = self.state.get_or_try_init(|| self.materialize(exec))?;
         let cols = self.schema.fields.len();
         let make_batch = || -> Result<(DataBatch, Reservation)> {
             let bytes = DataBatch::scan_allocation_bound(&self.schema, cols, CHUNK_ROWS, 0)?;
@@ -621,7 +611,7 @@ impl SpoolNode {
             Ok(!is_limit_stopped(exec))
         };
 
-        match storage.as_ref() {
+        match storage {
             SpoolStorage::Memory { bytes: mem, .. } => {
                 let mut pos = 0usize;
                 while pos < mem.len() {
@@ -635,10 +625,9 @@ impl SpoolNode {
                 }
             }
             SpoolStorage::Spilled(parts) => {
-                if let Some(mut reader) = parts.open_finished_partition(0)? {
-                    let mut rec = Vec::new();
-                    while read_record(&mut reader, &mut rec)? {
-                        if !push_rec(&rec)? {
+                if let Some(mut reader) = parts.open_partition(0)? {
+                    while let Some(rec) = read_record(&mut reader)? {
+                        if !push_rec(rec)? {
                             break;
                         }
                     }

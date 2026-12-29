@@ -1089,14 +1089,9 @@ mod tests {
             for (id, values) in column_values.iter().enumerate() {
                 let encoded = format::encode_column(&Kind::Uint64, 7, values)
                     .map_err(|error| io::Error::other(error.message))?;
-                let column_id = id as u32;
-                tx.column_put(format::column_key(1, 2, 3, column_id), &encoded.bytes)?;
-                columns.push(catalog::ColumnRef {
-                    column_id,
-                    bytes: encoded.bytes.len() as u64,
-                    checksum: crc32fast::hash(&encoded.bytes),
-                });
+                columns.push((id as u32, encoded.bytes));
             }
+            let columns = catalog::stage_columns(tx, 3, &columns);
             let block = catalog::BlockMeta {
                 block_id: 3,
                 schema_version: 7,
@@ -1108,9 +1103,6 @@ mod tests {
                 max_row_id: None,
                 min_sort_key: None,
                 max_sort_key: None,
-                coverage_token: None,
-                statistics: None,
-                filter: None,
                 column_statistics: Vec::new(),
                 columns,
             };

@@ -457,12 +457,8 @@ pub(super) fn catalog_id(id: u64) -> Result<i64> {
         .map_err(|_| Error::unsupported("principal ID cannot be represented in the catalog"))
 }
 
-fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    if tenant == 0 {
-        account_tables::initialize_empty_directory(tx)?;
-        crate::ownership::initialize(tx)?;
-        tx.open_table(RETIRED_ROLES).map_err(storage)?;
-    } else {
+fn check_role_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
+    if tenant != 0 {
         View::Write(tx, tenant, None).check_tenant()?;
         let start = tenant_key(tenant, "");
         let end = format!("\x01{tenant:016x}0");
@@ -479,39 +475,20 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
             return Err(Error::unsupported("roles require an existing account"));
         }
     }
+    Ok(())
+}
+
+pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(ROLES).map_err(storage)?;
     tx.open_table(USERS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    if format.get("last_principal_id").map_err(storage)?.is_none() {
-        format.insert("last_principal_id", 0).map_err(storage)?;
-    }
-    Ok(())
-}
-
-pub(super) fn initialize_system_catalog(tx: &WriteTransaction) -> Result<()> {
-    initialize(tx, 0)?;
+    tx.open_table(RETIRED_ROLES).map_err(storage)?;
+    tx.open_table(MEMBERSHIPS).map_err(storage)?;
+    tx.open_table(FORMAT)
+        .map_err(storage)?
+        .insert("last_principal_id", 0)
+        .map_err(storage)?;
     inheritance::initialize(tx)?;
-    crate::database_privileges::initialize_display(tx)
-}
-
-pub(super) fn prepare_privilege_cache_format(tx: &WriteTransaction) -> Result<()> {
-    initialize(tx, 0)?;
     grant_options::initialize(tx)
-}
-
-fn prepare_account_options_format(tx: &WriteTransaction) -> Result<()> {
-    prepare_privilege_cache_format(tx)?;
-    crate::table_privileges::initialize_all(tx)?;
-    crate::account_privileges::initialize_options(tx)?;
-
-    Ok(())
-}
-
-pub(super) fn prepare_view_objects_format(tx: &WriteTransaction) -> Result<()> {
-    prepare_account_options_format(tx)?;
-    super::user_locks::initialize(tx)?;
-    crate::database_privileges::initialize_view(tx)?;
-    crate::views::initialize(tx)
 }
 
 pub(super) fn system_name_conflict(tx: &WriteTransaction, name: &str) -> Result<bool> {
@@ -555,13 +532,13 @@ pub(super) fn stage_password_change(
     let policy = super::password_policy::read(&View::Write(tx, tenant, None))?;
     let key = tenant_key(tenant, name);
     let mut found = false;
-    if tenant == 0 && super::bootstrap::matches(tx, name)? {
+    if tenant == 0 && account_tables::bootstrap_matches(tx, name)? {
         if ordinary_actor {
             return Err(denied());
         }
         super::password_policy::validate(policy, password, name, actor_name)?;
         super::password_history::change(tx, tenant, name, true, verifier, policy, false)?;
-        super::bootstrap::set_verifier(tx, &verifier)?;
+        account_tables::set_bootstrap_verifier(tx, &verifier)?;
         found = true;
     }
     if tenant != 0 {
@@ -602,24 +579,6 @@ pub(super) fn stage_password_change(
 pub(super) fn commit(tx: WriteTransaction) -> Result<()> {
     tx.commit()
         .map_err(|e| storage(format!("role catalog commit outcome unknown: {e}")))
-}
-
-fn upgrade_memberships(tx: &WriteTransaction) -> Result<()> {
-    let high_water = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("last_principal_id")
-        .map_err(storage)?
-        .ok_or_else(|| storage("missing principal ID high-water mark"))?
-        .value();
-    if high_water == PUBLIC_ROLE_ID {
-        return Err(Error::resource("principal IDs exhausted"));
-    }
-    crate::ownership::initialize(tx)?;
-    tx.open_table(RETIRED_ROLES).map_err(storage)?;
-    tx.open_table(MEMBERSHIPS).map_err(storage)?;
-
-    Ok(())
 }
 
 fn membership_key(tenant: u64, user: u64, role: u64) -> String {
@@ -677,7 +636,7 @@ fn remove_memberships(
                 && role_suffix.as_ref().is_none_or(|s| key.ends_with(s)))
         })
         .map_err(storage)?;
-    super::role_rules::remove_grants(tx, tenant, user, role)
+    grant_options::remove_times(tx, tenant, user, role)
 }
 
 impl Engine {
@@ -736,7 +695,7 @@ impl Engine {
         )?;
 
         let key = tenant_key(tenant, name);
-        let bootstrap = tenant == 0 && super::bootstrap::matches(&tx, name)?;
+        let bootstrap = tenant == 0 && account_tables::bootstrap_matches(&tx, name)?;
         let admin = tenant != 0
             && tx
                 .open_table(account_tables::ADMINS)
@@ -815,7 +774,11 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::AlterUser,
         )?;
-        let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
+        let actor_name = super::password_policy::actor_name(
+            &tx,
+            tenant,
+            actor.map(|(identity, ..)| identity.user.as_str()),
+        )?;
         let found = stage_password_change(
             &tx,
             tenant,
@@ -862,7 +825,7 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::CreateRole,
         )?;
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         for name in names {
             if !valid_name(name) {
                 return Err(Error::unsupported("role name is not supported"));
@@ -880,7 +843,7 @@ impl Engine {
                 .is_some()
             {
                 Some(format!("the role {name} exists"))
-            } else if (tenant == 0 && super::bootstrap::matches_if_present(&tx, name)?)
+            } else if (tenant == 0 && account_tables::bootstrap_matches(&tx, name)?)
                 || tx
                     .open_table(USERS)
                     .map_err(storage)?
@@ -977,7 +940,11 @@ impl Engine {
             return Err(denied());
         }
         let policy = super::password_policy::read(&View::Write(&tx, tenant, None))?;
-        let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
+        let actor_name = super::password_policy::actor_name(
+            &tx,
+            tenant,
+            actor.map(|(identity, ..)| identity.user.as_str()),
+        )?;
         if matches!(role_name, "moadmin" | "accountadmin") {
             let belongs_to_tenant = (tenant == 0 && role_name == "moadmin")
                 || (tenant != 0 && role_name == "accountadmin");
@@ -991,7 +958,7 @@ impl Engine {
             };
             return Err(Error::new(20101, "HY000", message));
         }
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         let role_id = if role_name == "public" {
             PUBLIC_ROLE_ID
         } else {
@@ -1024,7 +991,7 @@ impl Engine {
                     .get(key.as_str())
                     .map_err(storage)?
                     .is_some()
-                || (tenant == 0 && super::bootstrap::matches_if_present(&tx, name)?);
+                || (tenant == 0 && account_tables::bootstrap_matches(&tx, name)?);
             let role_exists = tx
                 .open_table(ROLES)
                 .map_err(storage)?
@@ -1043,18 +1010,6 @@ impl Engine {
                 return Err(Error::new(20101, "HY000", message));
             }
             super::password_policy::validate(policy, password, name, &actor_name)?;
-            if role_id == PUBLIC_ROLE_ID && !changed {
-                upgrade_memberships(&tx)?;
-            }
-            if !valid_name(name) {
-                prepare_account_options_format(&tx)?;
-                super::user_locks::initialize(&tx)?;
-            }
-            if host.is_some() {
-                prepare_view_objects_format(&tx)?;
-                super::login_control::initialize(&tx)?;
-                super::password_history::initialize(&tx)?;
-            }
             let user = User {
                 id: next_id(&tx)?,
                 role: role_name.to_owned(),
@@ -1121,7 +1076,7 @@ impl Engine {
                 crate::database_privileges::Privilege::AccountAll,
             )?;
         }
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         let mut changed = false;
         {
             let mut roles = tx.open_table(ROLES).map_err(storage)?;
@@ -1186,7 +1141,7 @@ impl Engine {
             ));
         }
         let (tx, _permit) = self.write()?;
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         if actor.is_some() {
             if !grant {
                 return Err(denied());
@@ -1230,34 +1185,6 @@ impl Engine {
         };
         if ids.is_empty() || privileges.is_empty() {
             return Ok(());
-        }
-        inheritance::initialize(&tx)?;
-        crate::database_privileges::initialize_display(&tx)?;
-        let minimum = if privileges.iter().any(|p| {
-            matches!(
-                p,
-                AccountPrivilege::Management(crate::account_privileges::Privilege::AlterRole)
-            )
-        }) {
-            24
-        } else if privileges
-            .iter()
-            .any(|p| matches!(p, AccountPrivilege::Management(_)))
-        {
-            19
-        } else {
-            16
-        };
-        if minimum >= 19 {
-            super::bootstrap::prepare_v18(&tx)?;
-            crate::table_privileges::initialize(&tx)?;
-            crate::account_privileges::initialize(&tx)?;
-        }
-        if minimum >= 24 {
-            prepare_privilege_cache_format(&tx)?;
-        }
-        if with_option {
-            prepare_account_options_format(&tx)?;
         }
         for id in ids {
             for privilege in privileges {
@@ -1344,7 +1271,7 @@ impl Engine {
                 check_scoped_privilege_grant(&tx, tenant, actor, scope, privilege)?;
             }
         }
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         if privileges.iter().any(|privilege| !privilege.is_account())
             && scope != "*"
             && scope != "*.*"
@@ -1372,37 +1299,6 @@ impl Engine {
         };
         if role_ids.is_empty() {
             return Ok(());
-        }
-        inheritance::initialize(&tx)?;
-        for &privilege in privileges {
-            if privilege == crate::database_privileges::Privilege::CreateTable {
-                crate::database_privileges::initialize(&tx)?;
-            } else {
-                crate::database_privileges::initialize_display(&tx)?;
-            }
-            if privilege.is_extended() {
-                prepare_account_options_format(&tx)?;
-                super::user_locks::initialize(&tx)?;
-                crate::database_privileges::initialize_view(&tx)?;
-                if privilege == crate::database_privileges::Privilege::AlterTable {
-                    prepare_view_objects_format(&tx)?;
-                    super::login_control::initialize(&tx)?;
-                    super::password_history::initialize(&tx)?;
-                }
-            } else if matches!(
-                privilege,
-                crate::database_privileges::Privilege::AccountAll
-                    | crate::database_privileges::Privilege::DatabaseAll
-            ) {
-                prepare_privilege_cache_format(&tx)?;
-            } else if privilege.is_drop() {
-                grant_options::initialize(&tx)?;
-            } else if with_option {
-                crate::database_privileges::initialize_display(&tx)?;
-                super::bootstrap::prepare_v18(&tx)?;
-                crate::table_privileges::initialize(&tx)?;
-                crate::account_privileges::initialize(&tx)?;
-            }
         }
         for id in role_ids {
             for &privilege in privileges {
@@ -1445,7 +1341,7 @@ impl Engine {
             return Err(Error::resource("account grants exceed transaction budget"));
         }
         let (tx, _permit) = self.write()?;
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         if actor.is_some() {
             if !grant {
                 return Err(denied());
@@ -1487,22 +1383,6 @@ impl Engine {
         };
         if ids.is_empty() {
             return Ok(());
-        }
-        if matches!(
-            privilege,
-            crate::account_privileges::Privilege::AlterRole
-                | crate::account_privileges::Privilege::ManageGrants
-        ) {
-            prepare_privilege_cache_format(&tx)?;
-        } else {
-            inheritance::initialize(&tx)?;
-            crate::database_privileges::initialize_display(&tx)?;
-            super::bootstrap::prepare_v18(&tx)?;
-            crate::table_privileges::initialize(&tx)?;
-            crate::account_privileges::initialize(&tx)?;
-        }
-        if with_option && privilege != crate::account_privileges::Privilege::ManageGrants {
-            prepare_account_options_format(&tx)?;
         }
         for id in ids {
             check_cancel(cancel)?;
@@ -1595,7 +1475,7 @@ impl Engine {
                 return Err(denied());
             }
         }
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
             let mut ids = Vec::with_capacity(names.len());
@@ -1698,15 +1578,6 @@ impl Engine {
         if ids.is_empty() {
             return Ok(());
         }
-        if object == OwnershipObject::View || table_view_alias {
-            prepare_view_objects_format(&tx)?;
-            super::login_control::initialize(&tx)?;
-            super::password_history::initialize(&tx)?;
-            crate::table_privileges::initialize_extended(&tx)?;
-            crate::table_privileges::initialize_options(&tx)?;
-        } else {
-            prepare_account_options_format(&tx)?;
-        }
         for id in ids {
             check_cancel(cancel)?;
             if object == OwnershipObject::View || table_view_alias {
@@ -1776,14 +1647,12 @@ impl Engine {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         let mut is_view = view_object;
-        let mut system_scope = false;
         if scope != "*" {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
             let view = View::Write(&tx, tenant, None);
-            system_scope = view.virtual_system_database(database)?;
-            if system_scope
+            if view.virtual_system_database(database)?
                 && tenant != 0
                 && matches!(
                     scope,
@@ -1849,32 +1718,7 @@ impl Engine {
         if ids.is_empty() {
             return Ok(());
         }
-        if system_scope && !is_view {
-            // Older readers validate grant targets only against physical tables.
-            // Initialize all earlier format tables before raising the reader gate.
-            prepare_view_objects_format(&tx)?;
-            super::login_control::initialize(&tx)?;
-            let shared_catalog = matches!(
-                scope,
-                crate::storage::SYSTEM_DATABASE_TABLE
-                    | crate::storage::SYSTEM_TABLES_TABLE
-                    | crate::storage::SYSTEM_COLUMNS_TABLE
-            );
-            if shared_catalog {
-                super::password_history::initialize(&tx)?;
-            }
-            if scope == crate::storage::SYSTEM_INDEXES_TABLE {
-                crate::indexes::initialize(&tx)?;
-            }
-        }
         if is_view {
-            prepare_view_objects_format(&tx)?;
-            if with_option {
-                super::login_control::initialize(&tx)?;
-                super::password_history::initialize(&tx)?;
-                crate::table_privileges::initialize_extended(&tx)?;
-                crate::table_privileges::initialize_options(&tx)?;
-            }
             for id in ids {
                 check_cancel(cancel)?;
                 crate::views::set_grant(&tx, tenant, scope, local, id, granted, with_option)?;
@@ -1888,29 +1732,6 @@ impl Engine {
             #[cfg(test)]
             lifecycle_checkpoint("view_grant_after_commit")?;
             return Ok(());
-        }
-        inheritance::initialize(&tx)?;
-        crate::database_privileges::initialize_display(&tx)?;
-        super::bootstrap::prepare_v18(&tx)?;
-        crate::table_privileges::initialize(&tx)?;
-        if bits == crate::table_privileges::ALL {
-            prepare_privilege_cache_format(&tx)?;
-            crate::table_privileges::initialize_all(&tx)?;
-        }
-        if bits
-            & (crate::table_privileges::TRUNCATE
-                | crate::table_privileges::REFERENCE
-                | crate::table_privileges::INDEX)
-            != 0
-            || (with_option && bits != crate::table_privileges::ALL)
-        {
-            prepare_view_objects_format(&tx)?;
-            super::login_control::initialize(&tx)?;
-            super::password_history::initialize(&tx)?;
-            crate::table_privileges::initialize_extended(&tx)?;
-            if with_option && bits != crate::table_privileges::ALL {
-                crate::table_privileges::initialize_options(&tx)?;
-            }
         }
         for id in ids {
             check_cancel(cancel)?;
@@ -1975,7 +1796,7 @@ impl Engine {
             return Err(Error::unsupported("role or user name is not supported"));
         }
         let (tx, _permit) = self.write()?;
-        initialize(&tx, tenant)?;
+        check_role_tenant(&tx, tenant)?;
         enum Target {
             User(u64),
             Role(u64, String),
@@ -1999,7 +1820,7 @@ impl Engine {
                 } else if if_exists {
                     if reserved_role(name)
                         || admins.get(key.as_str()).map_err(storage)?.is_some()
-                        || (tenant == 0 && super::bootstrap::matches_if_present(&tx, name)?)
+                        || (tenant == 0 && account_tables::bootstrap_matches(&tx, name)?)
                     {
                         return Err(denied());
                     }
@@ -2041,16 +1862,9 @@ impl Engine {
         if targets.is_empty() {
             return Ok(());
         }
-        upgrade_memberships(&tx)?;
         let has_role_targets = targets
             .iter()
             .any(|target| matches!(target, Target::Role(..)));
-        if has_role_targets {
-            inheritance::initialize(&tx)?;
-        }
-        if with_option {
-            grant_options::initialize(&tx)?;
-        }
         {
             let mut memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
             for target in targets {
@@ -2063,25 +1877,19 @@ impl Engine {
                                 .get(key.as_str())
                                 .map_err(storage)?
                                 .is_some_and(|value| value.value());
-                            super::role_rules::update_grant(
+                            grant_options::update_time(
                                 &tx,
-                                tenant,
-                                *user_id,
-                                *role_id,
-                                false,
-                                super::role_rules::GrantTransition {
-                                    active,
-                                    granted,
-                                    option: with_option,
-                                },
+                                key.as_str(),
+                                USER_OPTIONS,
+                                active,
+                                granted,
+                                with_option,
                             )?;
                             memberships.insert(key.as_str(), granted).map_err(storage)?;
                             grant_options::set(
                                 &tx,
-                                tenant,
-                                *user_id,
-                                *role_id,
-                                false,
+                                key.as_str(),
+                                USER_OPTIONS,
                                 granted && with_option,
                             )?;
                             #[cfg(test)]
@@ -2095,17 +1903,13 @@ impl Engine {
                                 .get(key.as_str())
                                 .map_err(storage)?
                                 .is_some();
-                            super::role_rules::update_grant(
+                            grant_options::update_time(
                                 &tx,
-                                tenant,
-                                *id,
-                                *role_id,
-                                true,
-                                super::role_rules::GrantTransition {
-                                    active,
-                                    granted,
-                                    option: with_option,
-                                },
+                                key.as_str(),
+                                ROLE_OPTIONS,
+                                active,
+                                granted,
+                                with_option,
                             )?;
                             inheritance::set(
                                 &tx,
@@ -2117,10 +1921,8 @@ impl Engine {
                             )?;
                             grant_options::set(
                                 &tx,
-                                tenant,
-                                *id,
-                                *role_id,
-                                true,
+                                key.as_str(),
+                                ROLE_OPTIONS,
                                 granted && with_option,
                             )?;
                         }
@@ -2174,7 +1976,7 @@ impl Engine {
             if !is_role && !valid_user_name(name) {
                 return Err(invalid_user_name(name));
             }
-            if !is_role && tenant == 0 && super::bootstrap::matches_if_present(&tx, name)? {
+            if !is_role && tenant == 0 && account_tables::bootstrap_matches(&tx, name)? {
                 return Err(Error::new(
                     20101,
                     "HY000",
@@ -2233,13 +2035,12 @@ impl Engine {
                     &AtomicBool::new(false),
                 )?;
                 crate::views::remove_role(&tx, tenant, role.id)?;
-                super::role_rules::remove_role(&tx, tenant, role.id)?;
+                super::role_rule_catalog::remove_role(&tx, tenant, role.id)?;
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_database_grants")?;
                 remove_memberships(&tx, tenant, None, Some(role.id))?;
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_memberships")?;
-                crate::ownership::initialize(&tx)?;
                 crate::ownership::remove_role(&tx, role.id)?;
                 tx.open_table(RETIRED_ROLES)
                     .map_err(storage)?
@@ -2507,10 +2308,7 @@ fn direct_roles_ordered(
         View::Read(tx, _, _) => {
             let memberships = Some(tx.open_table(MEMBERSHIPS).map_err(storage)?);
             let grant_times = if rewrite_order {
-                Some(
-                    tx.open_table(super::role_rules::GRANT_TIMES)
-                        .map_err(storage)?,
-                )
+                Some(tx.open_table(grant_options::GRANT_TIMES).map_err(storage)?)
             } else {
                 None
             };
@@ -2526,10 +2324,7 @@ fn direct_roles_ordered(
         View::Write(tx, _, _) => {
             let memberships = Some(tx.open_table(MEMBERSHIPS).map_err(storage)?);
             let grant_times = if rewrite_order {
-                Some(
-                    tx.open_table(super::role_rules::GRANT_TIMES)
-                        .map_err(storage)?,
-                )
+                Some(tx.open_table(grant_options::GRANT_TIMES).map_err(storage)?)
             } else {
                 None
             };
@@ -2887,7 +2682,7 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     crate::account_privileges::remove_tenant(tx, tenant)?;
     grant_options::remove_tenant(tx, tenant, cancel)?;
     crate::views::remove_tenant(tx, tenant)?;
-    super::role_rules::remove_tenant(tx, tenant, cancel)?;
+    super::role_rule_catalog::remove_tenant(tx, tenant, cancel)?;
     tx.open_table(RETIRED_ROLES)
         .map_err(storage)?
         .retain_in(0..=u64::MAX, |_, owner| {
@@ -3021,7 +2816,8 @@ pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
         &tx.open_table(RETIRED_ROLES).map_err(storage)?,
         &tenants,
     )?;
-    super::role_rules::validate(tx, &role_ids, &user_ids, &admins)?;
+    super::role_rule_catalog::validate(tx, &role_ids, &tables)?;
+    grant_options::validate_times(tx, &role_ids, &user_ids, &admins)?;
     drop(role_ids);
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;
     drop(ids);

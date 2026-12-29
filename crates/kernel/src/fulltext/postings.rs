@@ -130,12 +130,13 @@ pub(crate) fn backfill_run(
     index: &Index,
     cancel: &AtomicBool,
 ) -> Result<Option<(IndexAlgorithm, Changes)>> {
-    use crate::batch::{BatchValue, DataBatch};
+    use crate::batch::BatchValue;
     let (&[key], &[column]) = (schema.primary.as_slice(), index.columns.as_slice()) else {
         return Ok(None);
     };
     if !matches!(index.parser.as_str(), "" | "default")
         || !matches!(schema.fields[key].kind, Kind::Int | Kind::Int32)
+        || !schema.fields[column].kind.is_text()
         || view.cold_rows_hint(table, cancel)?.unwrap_or(0) < 4096
     {
         return Ok(None);
@@ -143,9 +144,6 @@ pub(crate) fn backfill_run(
     let mut projection = vec![false; schema.fields.len()];
     projection[key] = true;
     projection[column] = true;
-    if !DataBatch::supports(schema, Some(&projection)) {
-        return Ok(None);
-    }
     let (mut first, mut last, mut count) = (i64::MAX, i64::MIN, 0u64);
     let mut text = None;
     let mut uniform = true;

@@ -82,9 +82,6 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     if !present {
         return Err(storage("missing or unexpected login attempt metadata"));
     }
-    if !present {
-        return Ok(());
-    }
     let attempts = tx.open_table(ATTEMPTS).map_err(storage)?;
     let users = tx.open_table(account_tables::USERS).map_err(storage)?;
     let admins = tx.open_table(account_tables::ADMINS).map_err(storage)?;

@@ -180,7 +180,7 @@ fn column_non_primary_sequence_checks_unique_keys_after_allocation() {
 }
 
 #[test]
-fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
+fn slots_survive_column_reordering_and_invalid_metadata_fails_closed() {
     let mut f = Fixture::new();
     let mut s = f.session();
     sql(
@@ -208,7 +208,13 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
         schema.as_object_mut().unwrap().remove("created_time");
         original = serde_json::to_vec(&schema).unwrap();
     }
-    for corruption in ["version", "duplicate", "non-auto", "out-of-range"] {
+    for corruption in [
+        "version",
+        "duplicate",
+        "missing",
+        "non-auto",
+        "out-of-range",
+    ] {
         {
             let db = crate::common::physical::open(&f.path);
             let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
@@ -219,6 +225,12 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
                         58u64.to_le_bytes(),
                     )
                     .unwrap(),
+                "missing" => {
+                    schema["fields"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("sequence_slot");
+                }
                 "duplicate" => schema["fields"][2]["sequence_slot"] = 0.into(),
                 "non-auto" => schema["fields"][0]["sequence_slot"] = 3.into(),
                 "out-of-range" => schema["fields"][1]["sequence_slot"] = 64.into(),

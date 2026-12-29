@@ -2,7 +2,7 @@
 
 按问题找入口。完整文件列表和物理行数由 [make inventory](code-size-report.md) 维护。设计边界看[系统架构](architecture.md)，开发顺序看[路线图](roadmap.md)。查询执行路径按[统一查询执行入口](adr/0200-single-query-executor.md)核对。
 
-主线结构风险和后续拆分顺序见[基础架构审计](architecture-foundation-audit.md)。当前清单能证明顶层模块无直接依赖环，拆分大文件前仍须补做函数级调用图、Tarjan SCC、外部引用和逐段等价性核对。
+主线结构风险和后续拆分顺序见[基础架构审计](architecture-foundation-audit.md)。当前清单检查顶层及十个子目录的显式模块依赖，拆分大文件前仍须补做函数级调用图、Tarjan SCC、外部引用和逐段等价性核对。
 
 ## 从客户端追到查询结果
 
@@ -11,28 +11,30 @@
 | 服务启动、版本和关闭 | [cmd/mors](../cmd/mors/) | [网关](../internal/gateway/)的握手、连接与协议处理 |
 | 结果类型或二进制编码不对 | [gateway/result.go](../internal/gateway/result.go) | Rust 返回的列类型、长度和符号。不要在 Go 猜 SQL 返回类型 |
 | ABI 版本、请求、释放或取下一帧 | [internal/kernel](../internal/kernel/) | [桥接层](../crates/bridge/src/database.rs)的句柄、pending、fetch 和 token，见[接口契约](native-api.md) |
-| Go↔Rust 通道成本或结果分帧 | [internal/kernel/database.go](../internal/kernel/database.go) | 当前 JSON request/reply、8 MiB 帧、`fetch` 累积和 C buffer 所有权。C-09.0 先建立真实网关基线 |
+| Go↔Rust 通道成本或结果分帧 | [internal/kernel/database.go](../internal/kernel/database.go) | 核对 JSON 请求、[TypedBatch 解码](../internal/kernel/typed_batch.go)、JSON 应答与 C 缓冲区所有权。分帧 Fetch 仍可能读取 Rust 端已预编码的全部帧 |
 | 会话、权限和预处理不一致 | [engine.rs](../crates/kernel/src/engine.rs) | [SQL PREPARE](../crates/kernel/src/engine/session_prepare.rs)、[来源授权与路由](../crates/kernel/src/engine/select_source.rs) |
 | 列名、类型、参数或表达式错误 | 薄门面 [sql.rs](../crates/kernel/src/sql.rs) 与按前端阶段拆分的 [sql/](../crates/kernel/src/sql/)（`frontend`、`command`、`dialect`、`snapshot`、`relation`、`normalize`、`parse`、`bind_params`、`classify`、`cte`、`executable_comment`）、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
 
-S-01b 已完成。`sql.rs` 保留编译入口和重导出，共 584 行。方言、解析、规整、参数绑定、语句分类、CTE 和快照等职责已移入 `sql/`，外部调用方保持不变。
+S-01b 已完成。`sql.rs` 保留编译入口和重导出。方言、解析、规整、参数绑定、语句分类、CTE 和快照等职责已移入 `sql/`，外部调用方保持不变。
 
 ## 物理计划与执行
 
-以下路径相对 [crates/kernel/src/](../crates/kernel/src/)。编译入口已拆入 [execute/compile/](../crates/kernel/src/execute/compile/)，执行时沿 [execute/physical/](../crates/kernel/src/execute/physical/) 的算子树核实真正命中的路径。目录中 `mod` 负责计划、共享上下文和算子分发，`runtime_filter`、`scan`、`pipeline`、`hash_join`、`aggregate`、`sort` 分别负责运行时过滤、扫描、流水线、哈希连接、聚合以及窗口与排序。
+以下路径相对 [crates/kernel/src/](../crates/kernel/src/)。编译入口已拆入 [execute/compile/](../crates/kernel/src/execute/compile/)，执行时沿 [execute/physical/](../crates/kernel/src/execute/physical/) 的算子树核实真正命中的路径。目录中 `mod` 负责计划、共享上下文和算子分发，`runtime_filter`、`scan`、`pipeline`、`hash_join`、`aggregate`、`sort`、`window` 分别负责运行时过滤、扫描、流水线、哈希连接、聚合、排序与窗口。编译递归统一由 SharedCompile 调度，来源绑定在 `execute/compile/source.rs`，语法识别在 `execute/compile/syntax.rs`。
 
 | 职责 | 关键文件 | 排查重点 |
 |---|---|---|
 | 准入与准备 | `execute/route.rs`、`execute/compile/mod.rs`、`execute/compile/select.rs` | 共同绑定、准备列定义、执行期读视图，以及不支持形状的错误 |
 | 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs`、`arithmetic.rs` | 列槽、参数身份、类型化常量、求值时点、标量和列批共用的算术结果类型 |
-| JOIN、聚合与窗口 | `execute/compile/join.rs`、`execute/join/`、`execute/aggregate.rs`、`aggregate/core.rs`、`execute/window.rs` | 候选键、空组、排序、预算与溢写 |
-| 集合、派生来源、视图 | `execute/compile/set.rs`、`execute/set.rs`、`execute/compile/select.rs`、`engine/view_binding.rs` | 分支类型对齐、来源权限、共享物化及读者生命周期 |
-| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 外层依赖槽、中间块、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑、语句内复用及候选读取上限 |
-| 批次与资源 | `batch.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`execute/spill.rs` | 批量传递、内存租约、任务与文件释放 |
+| JOIN、聚合与窗口 | `execute/compile/join.rs`、`execute/join.rs`、`execute/physical/nested_loop.rs`、`execute/aggregate.rs`、`aggregate/core.rs`、`execute/window.rs`、`execute/physical/window.rs` | 候选键、空组、排序、预算与溢写 |
+| 集合、派生来源、视图 | `execute/compile/set.rs`、`execute/set.rs`、`execute/physical/set.rs`、`execute/compile/select.rs`、`engine/view_binding.rs` | 分支类型对齐、来源权限、共享物化及读者生命周期 |
+| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs`、`execute/physical/subquery.rs` | 外层依赖槽、中间块、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑、语句内复用及候选读取上限 |
+| 批次与资源 | `batch.rs`、`batch/compact.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`execute/spill.rs` | 批量传递、内存租约、任务与文件释放 |
+
+角色规则目录在 `engine/role_rule_catalog.rs`，授权选项在 `engine/role_grant_options.rs`。行头和当前位置的编码在 `storage/column_engine/row_metadata.rs`，发布与位置变更归 `storage/column_engine/layout.rs`。
 
 列槽解析归 [bind/columns.rs](../crates/kernel/src/bind/columns.rs)，标量哈希键归 [keys.rs](../crates/kernel/src/keys.rs)，行大小估算归 [types.rs](../crates/kernel/src/types.rs)，连接顺序规划归 [execute/compile/join_order.rs](../crates/kernel/src/execute/compile/join_order.rs)。
 
-**子查询执行。** [语句上下文](../crates/kernel/src/engine/subquery.rs) 负责描述、视图授权、缓存和统计。[编译器](../crates/kernel/src/execute/compile/subquery.rs) 解析依赖，[物理探测入口](../crates/kernel/src/execute/route.rs) 向 [SINGLE 和 MARK](../crates/kernel/src/execute/subquery.rs) 传递槽值。`query.rs` 保存投影元数据、锁源标识、EXPLAIN 与扫描谓词辅助。`aggregate.rs` 保存聚合签名、类型规则和关联绑定诊断。聚合的读取、状态和结果均由物理算子驱动。`exec_guard.rs` 的物理执行计数仅在测试构建启用。
+**子查询执行。** [语句上下文](../crates/kernel/src/engine/subquery.rs) 负责描述、视图授权、缓存和统计。[编译器](../crates/kernel/src/execute/compile/subquery.rs) 解析依赖，[物理探测入口](../crates/kernel/src/execute/route.rs) 向 [SINGLE 和 MARK](../crates/kernel/src/execute/physical/subquery.rs) 传递槽值。`query.rs` 保存投影元数据、锁源标识、EXPLAIN 与扫描谓词辅助。`aggregate.rs` 保存聚合签名、类型规则和关联绑定诊断。聚合的读取、状态和结果均由物理算子驱动。`exec_guard.rs` 的物理执行计数仅在测试构建启用。
 
 ## 写入、可见性与检索
 
@@ -51,19 +53,16 @@ S-01b 已完成。`sql.rs` 保留编译入口和重导出，共 584 行。方言
 - 客户端三入口看 [query_source_test.go](../internal/gateway/query_source_test.go)。句柄与恢复看 [internal/kernel](../internal/kernel/)。只测内部求值无法证明协议结果正确。
 - 只在 [mors-kernel](../crates/kernel/) 和 [mors-bridge](../crates/bridge/) 内按职责组织 Rust 实现。共同维护一份状态或资源的代码放在一起，保持依赖无环。文件行数仅作审查提示。门禁、工具链和测试环境见[开发门禁](development-gates.md)。
 
-[write/execute.rs](../crates/kernel/src/write/execute.rs) 共 1,642 行，保留互递归的 `execute` 和 `execute_with_columns`。`guard` 负责保护和克隆，`input` 定义输入和目标，`prepare` 提供删除排序、值数量和主键辅助，`bulk_load` 和 `alter` 分别负责批量装载和表结构变更。
+[write/execute.rs](../crates/kernel/src/write/execute.rs) 保留互递归的 `execute` 和 `execute_with_columns`。`guard` 负责保护和克隆，`input` 定义输入和目标，`prepare` 提供删除排序、值数量和主键辅助，`bulk_load` 和 `alter` 分别负责批量装载和表结构变更。
 
-S-01d 已完成。[engine.rs](../crates/kernel/src/engine.rs) 保留 768 行，作为稳定入口，持有 Engine、Session、事务和写门状态、析构逻辑、测试钩子及重导出。[engine/](../crates/kernel/src/engine/) 中新增的实现按以下职责查找。
+S-01d 已完成。[engine.rs](../crates/kernel/src/engine.rs) 作为稳定入口，持有 Engine、Session、事务和写门状态、析构逻辑、测试钩子及重导出。[engine/](../crates/kernel/src/engine/) 中新增的实现按以下职责查找。
 
 - `lifecycle` 管打开、格式校验、租户初始化和会话创建，`admission` 管写入准入、停止和取消唤醒。
 - `metadata` 管关系授权、虚拟系统行和视图定义者，`session_view` 管 CTE、读取视图和临时表版本。
-- `session_execute` 管语句入口和分派，保留与 `session_prepare` 的双向调用。`session_transaction` 管隔离、快照刷新、锁升级和事务结束，`write_commit` 管持久写路由、列存发布及恢复提交。
+- `session_execute` 管语句入口和分派，SQL 预处理由 `session_prepare` 处理，它通过 Session 的 `execute_inner` 再次进入绑定或执行。此处仍有方法层递归。`session_transaction` 管隔离、快照刷新、锁升级和事务结束，`write_commit` 管持久写路由、列存发布及恢复提交。
 
 ## 当前结构集中点
 
-| 文件 | 行数 | 当前判断 |
-| --- | ---: | --- |
-| [expr.rs](../crates/kernel/src/expr.rs) | 4,473 | 暂不拆，等实际表达式改造 |
-| [storage.rs](../crates/kernel/src/storage.rs) | 4,116 | 暂不拆，先保护存储 owner、格式和恢复语义 |
+[代码清单](code-size-report.md)由 `make inventory` 生成，列出文件、行数和显式依赖。[标量求值](../crates/kernel/src/expr.rs)仍服务于写入、默认值和部分表达式。[存储入口](../crates/kernel/src/storage.rs)管理视图和表目录访问。继续拆分时须核对调用链、事务与数据归属，行数只用于定位。
 
-代码行数来自当前主线的 [代码清单](code-size-report.md)。这些数值用于发现职责集中，不能单独作为质量门槛。
+[冷块目录](../crates/kernel/src/storage/column_engine/catalog.rs)管理二进制块描述符、对象位置和固定代次。[热行元数据](../crates/kernel/src/storage/column_engine/row_metadata.rs)管理行头和当前位置的有界编解码。只有一个开发库布局，旧库须重建。

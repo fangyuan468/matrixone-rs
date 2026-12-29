@@ -43,10 +43,10 @@ pub(super) fn current(engine: &Engine, tenant: u64) -> Result<Policy> {
 pub(super) fn actor_name(
     tx: &WriteTransaction,
     tenant: u64,
-    actor: roles::Actor<'_>,
+    actor: Option<&str>,
 ) -> Result<String> {
-    if let Some((identity, _, _)) = actor {
-        return Ok(identity.user.clone());
+    if let Some(name) = actor {
+        return Ok(name.to_owned());
     }
     if tenant == 0 {
         if !super::account_tables::bootstrap_initialized(tx)? {
@@ -243,13 +243,6 @@ pub(super) fn execute(
         .ok_or_else(|| Error::new(20101, "HY000", "invalid password policy value"))?;
     let (tx, _permit) = session.engine.write()?;
     View::Write(&tx, session.tenant, None).check_tenant()?;
-    roles::prepare_view_objects_format(&tx)?;
-    if setting >= 8 {
-        super::login_control::initialize(&tx)?;
-    }
-    if setting >= 10 {
-        super::password_history::initialize(&tx)?;
-    }
     {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         format

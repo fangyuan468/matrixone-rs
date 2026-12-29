@@ -435,6 +435,7 @@ struct TypeScope {
     database: *const u8,
     schema: Option<*const Schema>,
     columns: Option<*const OuterColumn>,
+    bound_slots_only: bool,
     outer: Option<*const u8>,
 }
 
@@ -444,6 +445,7 @@ impl EvaluationCache {
             database: context.database.as_ptr(),
             schema: schema.map(std::ptr::from_ref),
             columns: context.scope_columns.map(|columns| columns.as_ptr()),
+            bound_slots_only: context.bound_slots_only,
             outer: context
                 .outer
                 .map(|outer| std::ptr::from_ref(outer) as *const u8),
@@ -485,14 +487,7 @@ impl EvaluationCache {
         schema: Option<&Schema>,
         context: EvalContext<'_>,
     ) -> Option<Kind> {
-        let scope = TypeScope {
-            database: context.database.as_ptr(),
-            schema: schema.map(std::ptr::from_ref),
-            columns: context.scope_columns.map(|columns| columns.as_ptr()),
-            outer: context
-                .outer
-                .map(|outer| std::ptr::from_ref(outer) as *const u8),
-        };
+        let scope = Self::type_scope(schema, context);
         self.kinds
             .borrow()
             .get(expr)?
@@ -508,14 +503,7 @@ impl EvaluationCache {
         context: EvalContext<'_>,
         kind: Kind,
     ) {
-        let scope = TypeScope {
-            database: context.database.as_ptr(),
-            schema: schema.map(std::ptr::from_ref),
-            columns: context.scope_columns.map(|columns| columns.as_ptr()),
-            outer: context
-                .outer
-                .map(|outer| std::ptr::from_ref(outer) as *const u8),
-        };
+        let scope = Self::type_scope(schema, context);
         let mut kinds = self.kinds.borrow_mut();
         let entry = kinds.entry(expr.clone()).or_default();
         if !entry.iter().any(|(candidate, _)| *candidate == scope) {
@@ -589,6 +577,9 @@ pub(crate) struct EvalContext<'a> {
     pub outer: Option<&'a OuterScope<'a>>,
     // Visible relation columns for the current SELECT's expression scope.
     pub scope_columns: Option<&'a [OuterColumn]>,
+    // A window or scalar expression can see its input slots only through
+    // compiler-bound references. SQL names may still refer to the outer row.
+    pub bound_slots_only: bool,
     // Applies only to the current SELECT, never to its derived/view sources.
     pub evaluation_cache: Option<&'a EvaluationCache>,
     pub validate_in_range_constants: ValidateInRangeConstants,
@@ -599,4 +590,25 @@ pub(crate) struct EvalContext<'a> {
     pub binding_only: bool,
     pub group_bindings: Option<&'a GroupBindings>,
     pub lock_trace: Option<&'a crate::row_identity::Trace>,
+}
+
+impl<'a> EvalContext<'a> {
+    pub(crate) fn for_bound_slots(self) -> Self {
+        Self {
+            bound_slots_only: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn can_read_local(self, name: &Ident) -> bool {
+        !self.bound_slots_only || name.quote_style == Some('[')
+    }
+
+    pub(crate) fn regexp(self) -> crate::regexp::Context<'a> {
+        crate::regexp::Context {
+            patterns: self.regexp_patterns,
+            cancel: self.cancel,
+            time_zone: self.time_zone,
+        }
+    }
 }

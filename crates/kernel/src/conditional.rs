@@ -1,7 +1,6 @@
 //! Binding and result coercion for the supported conditional expressions.
 use crate::types::*;
-use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Value, Visit, Visitor};
-use std::ops::ControlFlow;
+use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator, Value};
 
 pub(crate) fn null_literal(expr: &Expr) -> bool {
     match expr {
@@ -746,25 +745,4 @@ pub(crate) fn if_truth(value: Cell) -> Result<bool> {
             _ => Err(Error::unsupported("IF condition type is not implemented")),
         },
     }
-}
-
-// Older binaries cannot execute these expressions in persisted SQL views.
-pub(crate) fn in_query(query: &Query) -> bool {
-    struct Find;
-    impl Visitor for Find {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Case { .. })
-                || matches!(expr, Expr::Function(f) if matches!(
-                    f.name.to_string().to_ascii_lowercase().as_str(),
-                    "if" | "iff" | "ifnull" | "nullif" | "coalesce"
-                ))
-            {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    query.visit(&mut Find).is_break()
 }

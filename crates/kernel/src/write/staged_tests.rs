@@ -71,6 +71,7 @@ fn staged_dml(column: bool) {
         evaluation_cache: None,
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: None,
+        bound_slots_only: false,
         join_reorder_forbidden: false,
         binding_only: false,
         group_bindings: None,
@@ -241,7 +242,7 @@ fn staged_dml(column: bool) {
             vec![Cell::Int(3), Cell::Int(30), Cell::Int(300)]
         ]
     );
-    let Command::Select(range, _) = crate::sql::compile(
+    let Command::Select(range, _, _) = crate::sql::compile(
         "SELECT id, u, v FROM t WHERE id >= 1 AND id < 3",
         &[],
         false,
@@ -251,7 +252,7 @@ fn staged_dml(column: bool) {
     };
     let range_reply = crate::execute::route::Route::new()
         .select(
-            &range,
+            crate::sql::SelectInput::plain(&range),
             &view,
             crate::execute::SystemTableAccess::new(&sequences, |_, _, _, _| Ok(None)),
             context,

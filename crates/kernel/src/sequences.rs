@@ -1,29 +1,36 @@
 //! Autonomous sequence commits must survive rollback of the main row transaction.
 use crate::kv::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
+use crate::lock_order::{LockLevel, OrderedMutex, OrderedMutexGuard};
 use crate::storage::{CATALOG, FORMAT};
 use crate::types::*;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, hash_map::RandomState},
     hash::BuildHasher,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
 };
 
 const COUNTERS: TableDefinition<&str, u64> = TableDefinition::new("counters_v1");
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
 type Identity = (u64, u64);
 
-/// Reject ambiguous or incorrectly versioned counter identities at open.
+fn counter_key(object: u64, field: &Field) -> Result<String> {
+    let slot = field
+        .sequence_slot
+        .ok_or_else(|| storage("missing auto-increment counter slot"))?;
+    Ok(format!("{object}/{slot}"))
+}
+
 pub(crate) fn validate_slots(tx: &WriteTransaction) -> Result<()> {
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
     for entry in catalog.iter().map_err(storage)? {
         let (_, data) = entry.map_err(storage)?;
         let schema: Schema = serde_json::from_slice(data.value()).map_err(storage)?;
         let mut slots = HashSet::new();
-        for (index, field) in schema.fields.iter().enumerate() {
-            if field.sequence_slot.is_some_and(|slot| {
-                !field.auto_increment || schema.sequence.is_none() || slot >= 64
-            }) || (field.auto_increment && !slots.insert(field.sequence_slot.unwrap_or(index)))
+        for field in &schema.fields {
+            if field.auto_increment != field.sequence_slot.is_some()
+                || field.sequence_slot.is_some_and(|slot| {
+                    schema.sequence.is_none() || slot >= 64 || !slots.insert(slot)
+                })
             {
                 return Err(storage("invalid auto-increment counter slot"));
             }
@@ -34,14 +41,14 @@ pub(crate) fn validate_slots(tx: &WriteTransaction) -> Result<()> {
 
 pub(crate) struct Sequences {
     path: Option<PathBuf>,
-    db: Mutex<Option<Database>>,
+    db: OrderedMutex<Option<Database>>,
 }
 
 impl Sequences {
     pub(crate) fn open(path: &Path, expected: Option<Identity>) -> Result<Self> {
         let sequences = Self {
             path: Some(path.join("sequences.rocks")),
-            db: Mutex::new(None),
+            db: OrderedMutex::new(LockLevel::SequenceStore, None),
         };
         if let Some(expected) = expected {
             let guard = sequences.lock(false)?;
@@ -56,7 +63,7 @@ impl Sequences {
     pub(crate) fn memory() -> Self {
         Self {
             path: None,
-            db: Mutex::new(None),
+            db: OrderedMutex::new(LockLevel::SequenceStore, None),
         }
     }
 
@@ -72,7 +79,7 @@ impl Sequences {
         Ok(())
     }
 
-    fn lock(&self, create: bool) -> Result<MutexGuard<'_, Option<Database>>> {
+    fn lock(&self, create: bool) -> Result<OrderedMutexGuard<'_, Option<Database>>> {
         let mut guard = self
             .db
             .lock()
@@ -164,19 +171,17 @@ impl Sequences {
             let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
             for (index, field) in schema
                 .fields
-                .iter()
+                .iter_mut()
                 .enumerate()
                 .filter(|(_, f)| f.auto_increment)
             {
+                field.sequence_slot = Some(index);
                 let start = starts
                     .and_then(|starts| starts.get(&index))
                     .copied()
                     .unwrap_or(default_start);
                 counters
-                    .insert(
-                        format!("{object}/{}", field.sequence_slot.unwrap_or(index)).as_str(),
-                        start,
-                    )
+                    .insert(counter_key(object, field)?.as_str(), start)
                     .map_err(storage)?;
             }
         }
@@ -207,18 +212,13 @@ impl Sequences {
         let Some(object) = schema.sequence else {
             return Ok(None);
         };
-        let Some((index, field)) = schema
-            .fields
-            .iter()
-            .enumerate()
-            .find(|(_, field)| field.auto_increment)
-        else {
+        let Some(field) = schema.fields.iter().find(|field| field.auto_increment) else {
             return Ok(None);
         };
         let guard = self.lock(false)?;
         let tx = guard.as_ref().unwrap().begin_read().map_err(storage)?;
         let counters = tx.open_table(COUNTERS).map_err(storage)?;
-        let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
+        let key = counter_key(object, field)?;
         required(&counters, &key).map(Some)
     }
 
@@ -236,7 +236,7 @@ impl Sequences {
             .enumerate()
             .filter(|(_, field)| field.auto_increment)
             .map(|(index, field)| {
-                let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
+                let key = counter_key(object, field)?;
                 Ok((index, required(&counters, &key)?))
             })
             .collect()
@@ -311,7 +311,7 @@ impl Sequences {
                 else {
                     return Err(storage("invalid auto-increment update column"));
                 };
-                let key = format!("{object}/{}", field.sequence_slot.unwrap_or(*index));
+                let key = counter_key(object, field)?;
                 let mut next = required(&counters, &key)?;
                 if field.kind == Kind::Uint64 {
                     if next != 0 && *high >= next {
@@ -353,7 +353,7 @@ impl Sequences {
                 .filter(|(_, f)| f.auto_increment)
             {
                 last = 0;
-                let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
+                let key = counter_key(object, field)?;
                 let mut next = required(&counters, &key)?;
                 if field.kind == Kind::Uint64 {
                     #[cfg(test)]

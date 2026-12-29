@@ -1,17 +1,122 @@
 use crate::types::{Cell, Error, Result};
-use crate::vector::decode;
+use crate::vector::{VectorView, decode};
 
 pub(crate) fn is_metric(name: &str) -> bool {
-    matches!(
-        name,
-        "summation"
-            | "l1_norm"
-            | "l2_norm"
-            | "inner_product"
-            | "cosine_similarity"
-            | "cosine_distance"
-            | "normalize_l2"
-    )
+    matches!(name, "normalize_l2")
+        || matches!(
+            Metric::parse(name),
+            Some(Metric::Sum | Metric::L1 | Metric::L2 | Metric::Product | Metric::Cosine { .. })
+        )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Metric {
+    Dimensions,
+    Sum,
+    L1,
+    L2,
+    Product,
+    Cosine { distance: bool },
+    Distance { squared: bool },
+}
+
+impl Metric {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "vector_dims" => Self::Dimensions,
+            "summation" => Self::Sum,
+            "l1_norm" => Self::L1,
+            "l2_norm" => Self::L2,
+            "inner_product" => Self::Product,
+            "cosine_similarity" | "cosine_distance" => Self::Cosine {
+                distance: name == "cosine_distance",
+            },
+            "l2_distance" | "l2_distance_sq" => Self::Distance {
+                squared: name == "l2_distance_sq",
+            },
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn arity(self) -> usize {
+        match self {
+            Self::Dimensions | Self::Sum | Self::L1 | Self::L2 => 1,
+            Self::Product | Self::Cosine { .. } | Self::Distance { .. } => 2,
+        }
+    }
+
+    pub(crate) fn wide(self, has_single: bool, has_double: bool) -> bool {
+        has_double && (!has_single || matches!(self, Self::Distance { .. }))
+    }
+
+    pub(crate) fn eval_cells(self, a: Cell, b: Option<Cell>) -> Result<Cell> {
+        if a == Cell::Null || b == Some(Cell::Null) {
+            return Ok(Cell::Null);
+        }
+        let wide = self.wide(
+            matches!(a, Cell::Vector(_)) || matches!(b, Some(Cell::Vector(_))),
+            matches!(a, Cell::Vector64(_)) || matches!(b, Some(Cell::Vector64(_))),
+        );
+        let a = decode(a, wide)?;
+        let b = b.map(|v| decode(v, wide)).transpose()?;
+        self.evaluate(
+            VectorView::Double(&a),
+            b.as_deref().map(VectorView::Double),
+            wide,
+        )
+    }
+
+    // Both callers validate and round each operand before arithmetic.
+    pub(crate) fn evaluate(
+        self,
+        a: VectorView<'_>,
+        b: Option<VectorView<'_>>,
+        wide: bool,
+    ) -> Result<Cell> {
+        if b.is_some_and(|b| a.len() != b.len()) {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: vector dimension not matched",
+            ));
+        }
+        let rhs = || b.ok_or_else(|| crate::types::bad("missing vector metric operand"));
+        let value = match self {
+            Self::Dimensions => return Ok(Cell::Int(a.len() as i64)),
+            Self::Sum if a.len() == 0 => 0.0,
+            Self::Sum => a.iter().sum(),
+            Self::L1 => {
+                if wide {
+                    l1_64(a)
+                } else {
+                    l1_32(a)
+                }
+            }
+            Self::L2 => {
+                if wide {
+                    l2_64(a)
+                } else {
+                    l2_32(a)
+                }
+            }
+            Self::Product => {
+                if wide {
+                    dot64(a, rhs()?)
+                } else {
+                    dot32(a, rhs()?)
+                }
+            }
+            Self::Cosine { distance } => cosine_views(a, rhs()?, wide, distance)?,
+            Self::Distance { squared } => {
+                let distance = crate::vector::distance_views(a, rhs()?, wide, squared);
+                if !distance.is_finite() {
+                    return Err(Error::new(1264, "22003", "vector distance overflow"));
+                }
+                distance
+            }
+        };
+        finite(value).map(Cell::Float)
+    }
 }
 
 // MO accumulates scalar vector products in the input type and groups the
@@ -19,11 +124,11 @@ pub(crate) fn is_metric(name: &str) -> bool {
 // in that type instead of widening f32 inputs before every multiplication.
 macro_rules! metric_arithmetic {
     ($dot:ident, $cosine:ident, $l1:ident, $l2:ident, $t:ty) => {
-        fn $dot(a: &[f64], b: &[f64]) -> f64 {
+        fn $dot(a: VectorView<'_>, b: VectorView<'_>) -> f64 {
             let mut sum: $t = 0.0;
             let mut i = 0;
             while i + 8 <= a.len() {
-                let product = |j: usize| (a[j] as $t) * (b[j] as $t);
+                let product = |j: usize| (a.at(j) as $t) * (b.at(j) as $t);
                 sum += product(i)
                     + product(i + 1)
                     + product(i + 2)
@@ -35,18 +140,20 @@ macro_rules! metric_arithmetic {
                 i += 8;
             }
             while i < a.len() {
-                sum += (a[i] as $t) * (b[i] as $t);
+                sum += (a.at(i) as $t) * (b.at(i) as $t);
                 i += 1;
             }
             f64::from(-sum)
         }
 
-        fn $cosine(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+        fn $cosine(a: VectorView<'_>, b: VectorView<'_>) -> (f64, f64, f64) {
             let (mut dot, mut aa, mut bb): ($t, $t, $t) = (0.0, 0.0, 0.0);
             let mut i = 0;
             while i + 4 <= a.len() {
-                let product = |x: &[f64], y: &[f64], j: usize| (x[j] as $t) * (y[j] as $t);
-                let group = |x: &[f64], y: &[f64]| {
+                let product = |x: VectorView<'_>, y: VectorView<'_>, j: usize| {
+                    (x.at(j) as $t) * (y.at(j) as $t)
+                };
+                let group = |x: VectorView<'_>, y: VectorView<'_>| {
                     product(x, y, i)
                         + product(x, y, i + 1)
                         + product(x, y, i + 2)
@@ -58,8 +165,8 @@ macro_rules! metric_arithmetic {
                 i += 4;
             }
             while i < a.len() {
-                let x = a[i] as $t;
-                let y = b[i] as $t;
+                let x = a.at(i) as $t;
+                let y = b.at(i) as $t;
                 dot += x * y;
                 aa += x * x;
                 bb += y * y;
@@ -68,19 +175,19 @@ macro_rules! metric_arithmetic {
             (f64::from(dot), f64::from(aa), f64::from(bb))
         }
 
-        fn $l1(values: &[f64]) -> f64 {
+        fn $l1(values: VectorView<'_>) -> f64 {
             let mut sum: $t = 0.0;
-            for value in values {
-                sum += (*value as $t).abs();
+            for value in values.iter() {
+                sum += (value as $t).abs();
             }
             f64::from(sum)
         }
 
-        fn $l2(values: &[f64]) -> f64 {
+        fn $l2(values: VectorView<'_>) -> f64 {
             let mut scale: $t = 0.0;
             let mut squares: $t = 1.0;
-            for value in values {
-                let value = (*value as $t).abs();
+            for value in values.iter() {
+                let value = (value as $t).abs();
                 if value == 0.0 {
                     continue;
                 }
@@ -108,21 +215,6 @@ fn finite(value: f64) -> Result<f64> {
     }
 }
 
-pub(crate) fn unary(name: &str, cell: Cell) -> Result<f64> {
-    let wide = matches!(cell, Cell::Vector64(_));
-    let values = decode(cell, wide)?;
-    let value = match (name, wide) {
-        ("summation", _) if values.is_empty() => 0.0,
-        ("summation", _) => values.iter().sum(),
-        ("l1_norm", false) => l1_32(&values),
-        ("l1_norm", true) => l1_64(&values),
-        ("l2_norm", false) => l2_32(&values),
-        ("l2_norm", true) => l2_64(&values),
-        _ => unreachable!(),
-    };
-    finite(value)
-}
-
 pub(crate) fn normalize(cell: Cell) -> Result<Cell> {
     let wide = matches!(cell, Cell::Vector64(_));
     let mut values = decode(cell, wide)?;
@@ -140,32 +232,21 @@ pub(crate) fn normalize(cell: Cell) -> Result<Cell> {
     })
 }
 
-pub(crate) fn binary(name: &str, a: Cell, b: Cell) -> Result<f64> {
-    let wide = !matches!(a, Cell::Vector(_))
-        && !matches!(b, Cell::Vector(_))
-        && (matches!(a, Cell::Vector64(_)) || matches!(b, Cell::Vector64(_)));
-    let a = decode(a, wide)?;
-    let b = decode(b, wide)?;
-    if a.len() != b.len() {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: vector dimension not matched",
-        ));
-    }
-    if name == "inner_product" {
-        return finite(if wide { dot64(&a, &b) } else { dot32(&a, &b) });
-    }
-    cosine(&a, &b, wide, name == "cosine_distance")
+pub(crate) fn max_abs(values: &[f64]) -> f64 {
+    max_abs_view(VectorView::Double(values))
 }
 
-pub(crate) fn max_abs(values: &[f64]) -> f64 {
+fn max_abs_view(values: VectorView<'_>) -> f64 {
     values.iter().fold(0.0, |max, x| max.max(x.abs()))
 }
 
 // Inputs are finite, decoded at column precision and dimension-checked by the caller.
 pub(crate) fn cosine(a: &[f64], b: &[f64], wide: bool, distance: bool) -> Result<f64> {
-    if a.is_empty() {
+    cosine_views(VectorView::Double(a), VectorView::Double(b), wide, distance)
+}
+
+fn cosine_views(a: VectorView<'_>, b: VectorView<'_>, wide: bool, distance: bool) -> Result<f64> {
+    if a.len() == 0 {
         return Ok(0.0);
     }
     let (mut dot, aa, bb) = if wide { cosine64(a, b) } else { cosine32(a, b) };
@@ -177,14 +258,14 @@ pub(crate) fn cosine(a: &[f64], b: &[f64], wide: bool, distance: bool) -> Result
         f64::from(f32::MIN_POSITIVE)
     };
     if !dot.is_finite() || !denominator.is_finite() || aa < min || bb < min {
-        let (left, right) = (max_abs(a), max_abs(b));
+        let (left, right) = (max_abs_view(a), max_abs_view(b));
         if left == 0.0 || right == 0.0 {
             denominator = 0.0;
         } else {
             // Divide directly: the reciprocal of a subnormal can overflow.
             let (mut xx, mut yy) = (0.0, 0.0);
             dot = 0.0;
-            for (&x, &y) in a.iter().zip(b) {
+            for (x, y) in a.iter().zip(b.iter()) {
                 let (x, y) = (x / left, y / right);
                 dot += x * y;
                 xx += x * x;

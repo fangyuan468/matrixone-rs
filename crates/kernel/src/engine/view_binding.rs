@@ -52,7 +52,7 @@ fn authorize_source(
     let mut select = crate::sql::empty_select();
     select.from.push(source);
     let query = crate::sql::bare_query(SetExpr::Select(Box::new(select)));
-    let command = crate::sql::Command::Select(query, 0);
+    let command = crate::sql::Command::Select(query, 0, Default::default());
     match security {
         SecurityContext::Administrator => Ok(()),
         SecurityContext::Session(identity) => {
@@ -85,12 +85,7 @@ pub(super) fn authorize_derived_sources(
             if stack.len() >= 32 || !stack.insert(name.clone()) {
                 return Err(Error::unsupported("cyclic or excessively nested view"));
             }
-            let crate::sql::Command::Select(inner, 0) =
-                crate::sql::compile_stored(&definition.sql, false)
-                    .map_err(|_| storage("invalid stored view query"))?
-            else {
-                return Err(storage("invalid stored view query"));
-            };
+            let inner = definition.query()?;
             let inner_security = if definition.invoker {
                 security
             } else {
@@ -109,7 +104,7 @@ pub(super) fn authorize_derived_sources(
     Ok(())
 }
 
-pub(super) fn authorize_create_subqueries(
+pub(super) fn authorize_create_sources(
     session: &Session,
     view: &View<'_>,
     query: &Query,
@@ -126,14 +121,13 @@ pub(super) fn authorize_create_subqueries(
             &mut HashSet::new(),
         );
     }
+    // A simple view needs CREATE VIEW here. Its base SELECT privilege is
+    // checked when the view is read, under the stored security mode.
     if !crate::bind::has_subquery(query) && !crate::sql::is_multi(query) {
         return Ok(());
     }
     let durable = view.without_temporary();
-    let security = session
-        .principal
-        .as_ref()
-        .map_or(SecurityContext::Administrator, SecurityContext::Session);
+    let security = session_security(session);
     authorize_subqueries(&durable, query, context, &session.cancel, security)?;
     for source in crate::sql::sources(query)? {
         authorize_source(&durable, source, context, &session.cancel, security)?;

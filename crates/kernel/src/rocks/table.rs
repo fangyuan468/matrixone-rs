@@ -7,8 +7,6 @@ use std::{
     ops::{Bound, RangeBounds},
 };
 
-const DATABASE_IDS_WITH_CREATE_SQL: &[u8] = b"&str:u64/database-create-sql-v1";
-
 #[derive(Clone, Copy)]
 pub(super) enum Source<'a> {
     Read(&'a ReadTransaction),
@@ -230,13 +228,14 @@ impl<'a> Source<'a> {
         // internal static descriptors and cannot contain a NUL.
         let name = def.name().as_bytes();
         let marker = [b"\0".as_slice(), name].concat();
-        let types = format!("{}:{}", K::NAME, V::NAME);
-        let valid = |found: &[u8]| {
-            found == types.as_bytes()
-                || (def.name() == super::DATABASE_IDS.name()
-                    && types == "&str:u64"
-                    && found == DATABASE_IDS_WITH_CREATE_SQL)
-        };
+        let mut types = format!("{}:{}", K::NAME, V::NAME);
+        let is_format = def.name() == super::FORMAT.name();
+        if is_format {
+            // ADR 0220. Readers must agree on the row layout before they
+            // can see the version or any counters. Extra keys can be ignored.
+            types.push_str("/MHDRMPOS");
+        }
+        let valid = |found: &[u8]| found == types.as_bytes();
         // The table marker is outside the data namespace. On a read
         // snapshot, validate the borrowed RocksDB value before any copying.
         // Staged overlays retain the ordinary owner path and its semantics.
@@ -250,7 +249,17 @@ impl<'a> Source<'a> {
         };
         match marker_valid {
             Some(true) => {}
-            Some(false) => return Err(io::Error::other(format!("wrong types for {}", def.name()))),
+            Some(false) => {
+                let kind = if is_format {
+                    io::ErrorKind::Unsupported
+                } else {
+                    io::ErrorKind::Other
+                };
+                return Err(io::Error::new(
+                    kind,
+                    format!("wrong types for {}", def.name()),
+                ));
+            }
             None => match self {
                 Self::Read(_) => {
                     return Err(io::Error::other(format!("missing table {}", def.name())));
@@ -420,21 +429,6 @@ impl ReadTransaction {
     }
 }
 impl WriteTransaction {
-    /// Stored in the same batch as the database identity and its creation text.
-    pub(crate) fn database_create_sql_enabled(&self) -> Result<bool> {
-        let marker = [b"\0".as_slice(), super::DATABASE_IDS.name().as_bytes()].concat();
-        Ok(Source::Write(self).get(&marker)?.as_deref() == Some(DATABASE_IDS_WITH_CREATE_SQL))
-    }
-
-    pub(crate) fn enable_database_create_sql(&self) -> Result<()> {
-        if !self.database_create_sql_enabled()? {
-            self.open_table(super::DATABASE_IDS)?;
-            let marker = [b"\0".as_slice(), super::DATABASE_IDS.name().as_bytes()].concat();
-            self.physical_put(marker, DATABASE_IDS_WITH_CREATE_SQL)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
         def: TableDefinition<K, V>,
@@ -772,6 +766,79 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_or_wrong_row_layout_refuses_open_and_verification_before_writes() -> Result<()> {
+        use crate::engine::{Engine, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!("mors-row-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO t VALUES(1)", &[], false)
+            .unwrap();
+        drop(session);
+        let tx = engine.test_db().begin_write()?;
+        tx.open_table(FORMAT)?.insert("probe", 42)?;
+        tx.commit()?;
+        drop(engine);
+
+        let store = path.join(crate::storage::DATABASE_FILE);
+        let marker = b"\0format";
+        let db = Database::builder().open(&store)?;
+        let valid = db.0.db.get(marker).map_err(io::Error::other)?.unwrap();
+        assert_eq!(valid, b"&str:u64/MHDRMPOS");
+        drop(db);
+        for broken in [b"&str:u64".as_slice(), b"&str:u64/MHDR????", b""] {
+            let db = Database::builder().open(&store)?;
+            db.0.db.put(marker, broken).map_err(io::Error::other)?;
+            drop(db);
+            for error in [
+                Engine::open(&path).err().unwrap(),
+                Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+                    .err()
+                    .unwrap(),
+                Engine::verify_storage(&path).unwrap_err(),
+            ] {
+                assert_eq!(error.code, 1235);
+                assert_eq!(
+                    error.message,
+                    "unsupported storage format; rebuild the development database for the current format"
+                );
+            }
+            let db = Database::builder().open(&store)?;
+            assert_eq!(
+                db.0.db.get(marker).map_err(io::Error::other)?.unwrap(),
+                broken
+            );
+            let tx = db.begin_write()?;
+            assert!(tx.open_table(FORMAT).is_err());
+            drop(tx);
+            db.0.db.put(marker, &valid).map_err(io::Error::other)?;
+            let read = db.begin_read()?;
+            let format = read.open_table(FORMAT)?;
+            assert_eq!(
+                format.get("version")?.unwrap().value(),
+                crate::storage::STORAGE_FORMAT_VERSION
+            );
+            assert_eq!(format.get("probe")?.unwrap().value(), 42);
+        }
+        let engine = Engine::open(&path).unwrap();
+        assert_eq!(
+            engine
+                .session()
+                .execute("SELECT id FROM t", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![crate::types::Cell::Int(1)]]
+        );
+        drop(engine);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
 
     #[test]
     fn w4_r5_marker_open_uses_borrowed_snapshot() -> Result<()> {

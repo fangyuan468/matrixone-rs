@@ -75,7 +75,7 @@ pub(crate) fn authorize_query_relations(
         roles::authorize(
             view,
             principal,
-            &crate::sql::Command::Select(one, 0),
+            &crate::sql::Command::Select(one, 0, Default::default()),
             &session.database,
             session.secondary_roles,
             &session.cancel,

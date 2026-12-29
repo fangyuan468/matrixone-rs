@@ -75,6 +75,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             evaluation_cache: Some(&evaluation_cache),
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,
+            bound_slots_only: false,
             join_reorder_forbidden: false,
             binding_only: false,
             group_bindings: None,

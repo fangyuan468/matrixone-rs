@@ -111,7 +111,7 @@ fn slice_positions_use_exact_decimal_and_shared_signed_casts() {
 }
 
 #[test]
-fn slices_keep_failed_writes_atomic_and_reject_persisted_views() {
+fn slices_keep_failed_writes_atomic_and_work_in_persisted_views() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(
@@ -144,16 +144,9 @@ fn slices_keep_failed_writes_atomic_and_reject_persisted_views() {
         sql(&mut session, "SELECT * FROM slice_target ORDER BY id").rows,
         before
     );
-    assert_eq!(
-        session
-            .execute(
-                "CREATE VIEW slice_view AS SELECT substring(s,1,1) FROM slice_target",
-                &[],
-                false
-            )
-            .unwrap_err()
-            .code,
-        1235
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW slice_view AS SELECT substring(s,1,1) FROM slice_target",
     );
 }
 

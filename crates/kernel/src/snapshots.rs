@@ -1,17 +1,17 @@
-//! Durable relation snapshots in an internal namespace outside account catalogs.
+//! Named column snapshots, restores and independent data branch protection.
 use crate::branch_metadata::{BRANCHES, Branch};
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::sequences::Sequences;
-use crate::sql::{Command, SnapshotTarget};
+use crate::sql::Command;
 use crate::storage::{CATALOG, DATABASES, FORMAT, TENANTS, View, tenant_key};
 use crate::types::{
     Cell, Column, Error, Kind, Reply, Result, ResultColumnMetadata, check_cancel, storage,
 };
-use serde::{Deserialize, Serialize};
-use sqlparser::ast::{Expr, Ident, ObjectName, Query, SetExpr, TableFactor, TableVersion, Value};
+use sqlparser::ast::{Ident, ObjectName};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
+use v2::Scope;
 
 #[cfg(test)]
 thread_local! {
@@ -58,16 +58,16 @@ pub(crate) fn validate_branches(tx: &WriteTransaction) -> Result<()> {
     let mut protection_ids = HashSet::new();
     for entry in branches.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let branch: Branch = serde_json::from_slice(value.value()).map_err(storage)?;
+        let branch: Branch = serde_json::from_slice(value.value())
+            .map_err(|_| storage("invalid data branch metadata"))?;
         let database = branch_database(branch.child);
         if branch.tenant == INTERNAL_TENANT
             || branch.parent <= 100
             || branch.parent >= branch.child
             || branch.child != key.value()
             || branch.protection_id <= branch.child
-            || branch
-                .clone_order
-                .is_none_or(|order| order <= branch.parent || order > branch.child)
+            || branch.clone_order <= branch.parent
+            || branch.clone_order > branch.child
             || !protection_ids.insert(branch.protection_id)
             || crate::timestamp::primary(&branch.created_time).is_err()
             || databases
@@ -96,56 +96,19 @@ pub(crate) fn validate_branches(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-enum Scope {
-    Account,
-    Cluster,
-    Database,
-    Table,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Database {
-    tenant: u64,
-    name: String,
-    internal: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_ids: Option<BTreeMap<String, u64>>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Record {
-    name: String,
-    id: u64,
-    owner: u64,
-    scope: Scope,
-    databases: Vec<Database>,
-    #[serde(default)]
-    created_time: Option<String>,
-    #[serde(default)]
-    account_name: String,
-    #[serde(default)]
-    database: Option<String>,
-    #[serde(default)]
-    table: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    snapshot_order: Option<u64>,
-}
-
-fn internal_database(id: u64, ordinal: usize) -> String {
-    format!("__mors_s{id:x}d{ordinal:x}")
-}
-
-fn decode(bytes: &[u8]) -> Result<Record> {
-    serde_json::from_slice(bytes).map_err(storage)
+fn visit_headers(
+    headers: &impl ReadableTable<&'static str, &'static [u8]>,
+    mut visit: impl FnMut(&str, &[u8]) -> Result<()>,
+) -> Result<()> {
+    for entry in headers.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        visit(key.value(), value.value())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
-    let snapshots = tx.open_table(SNAPSHOTS).map_err(storage)?;
-    let databases = tx.open_table(DATABASES).map_err(storage)?;
-    let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    let view = View::Write(tx, 0, None);
     let relation_high_water = tx
         .open_table(FORMAT)
         .map_err(storage)?
@@ -153,117 +116,20 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
         .map_err(storage)?
         .map_or(100, |value| value.value());
     let mut ids = HashSet::new();
-    let mut internal_names = HashSet::new();
     let mut high_water = 0;
-    let mut v2_catalogs = Vec::new();
-    for entry in snapshots.iter().map_err(storage)? {
-        let (key, value) = entry.map_err(storage)?;
-        if value.value().starts_with(b"MSH2") {
-            let view = View::Write(tx, 0, None);
-            let catalog =
-                v2::load(&view, key.value())?.ok_or_else(|| storage("missing V2 snapshot"))?;
+    let mut catalogs = Vec::new();
+    visit_headers(
+        &tx.open_table(SNAPSHOTS).map_err(storage)?,
+        |name, bytes| {
+            let catalog = v2::read_catalog(&view, name, bytes)?;
             if !ids.insert(catalog.header.id) || catalog.header.order > relation_high_water {
-                return Err(storage("invalid V2 snapshot identity"));
+                return Err(storage("invalid snapshot identity"));
             }
             high_water = high_water.max(catalog.header.id);
-            v2_catalogs.push(catalog);
-            continue;
-        }
-        let record = decode(value.value())?;
-        let mut source_ids_seen = HashSet::new();
-        let valid_scope = match &record.scope {
-            Scope::Account => {
-                record.database.is_none()
-                    && record.table.is_none()
-                    && (record.owner == 0 || !record.account_name.is_empty())
-            }
-            Scope::Cluster => {
-                record.database.is_none()
-                    && record.table.is_none()
-                    && record.account_name.is_empty()
-            }
-            Scope::Database => false, // Database records are V2 only.
-            Scope::Table => {
-                !record.account_name.is_empty()
-                    && record.databases.len() == 1
-                    && record.database.as_deref() == Some(record.databases[0].name.as_str())
-                    && record.table.as_ref().is_some_and(|table| {
-                        crate::schema::ident(table).ok().as_deref() == Some(table.as_str())
-                    })
-            }
-        };
-        if record.name != key.value()
-            || crate::schema::ident(&record.name)? != record.name
-            || record.id == 0
-            || (record.scope == Scope::Cluster && record.owner != 0)
-            || !ids.insert(record.id)
-            || record
-                .created_time
-                .as_ref()
-                .is_some_and(|time| crate::timestamp::primary(time).is_err())
-            || !valid_scope
-            || record
-                .snapshot_order
-                .is_some_and(|order| order <= 100 || order > relation_high_water)
-            || record
-                .databases
-                .iter()
-                .any(|database| database.source_ids.is_some() != record.snapshot_order.is_some())
-        {
-            return Err(storage("invalid snapshot metadata"));
-        }
-        high_water = high_water.max(record.id);
-        for (ordinal, database) in record.databases.iter().enumerate() {
-            if database.tenant == INTERNAL_TENANT
-                || crate::schema::ident(&database.name)? != database.name
-                || database.internal != internal_database(record.id, ordinal)
-                || !internal_names.insert(database.internal.clone())
-                || (matches!(record.scope, Scope::Account | Scope::Table)
-                    && database.tenant != record.owner)
-                || databases
-                    .get(tenant_key(INTERNAL_TENANT, &database.internal).as_str())
-                    .map_err(storage)?
-                    .map(|marker| marker.value())
-                    != Some(1)
-            {
-                return Err(storage("invalid snapshot database metadata"));
-            }
-            if let (Some(order), Some(source_ids)) = (record.snapshot_order, &database.source_ids) {
-                for (table, id) in source_ids {
-                    if crate::schema::ident(table).ok().as_deref() != Some(table.as_str())
-                        || *id <= 100
-                        || *id >= order
-                        || !source_ids_seen.insert(*id)
-                    {
-                        return Err(storage("invalid snapshot source identity"));
-                    }
-                    let key =
-                        tenant_key(INTERNAL_TENANT, &format!("{}.{}", database.internal, table));
-                    let value = catalog
-                        .get(key.as_str())
-                        .map_err(storage)?
-                        .ok_or_else(|| storage("missing snapshot source copy"))?;
-                    let schema: crate::types::Schema =
-                        serde_json::from_slice(value.value()).map_err(storage)?;
-                    if schema.id.is_none_or(|copy_id| copy_id <= order) {
-                        return Err(storage("invalid snapshot source copy identity"));
-                    }
-                }
-            }
-        }
-        if let (Scope::Table, Some(table), [database]) =
-            (&record.scope, &record.table, record.databases.as_slice())
-            && catalog
-                .get(
-                    tenant_key(INTERNAL_TENANT, &format!("{}.{}", database.internal, table))
-                        .as_str(),
-                )
-                .map_err(storage)?
-                .is_none()
-        {
-            return Err(storage("missing table snapshot relation"));
-        }
-    }
+            catalogs.push(catalog);
+            Ok(())
+        },
+    )?;
     let current = tx
         .open_table(FORMAT)
         .map_err(storage)?
@@ -273,8 +139,8 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     if current < high_water {
         return Err(storage("snapshot ID high-water mark is too small"));
     }
-    v2::validate_member_keys(tx, &v2_catalogs)?;
-    v2::validate_roots(tx, &v2_catalogs)?;
+    v2::validate_member_keys(tx, &catalogs)?;
+    v2::validate_roots(tx, &catalogs)?;
     Ok(())
 }
 
@@ -294,65 +160,6 @@ pub(crate) fn has_snapshot_or_branch(tx: &WriteTransaction) -> Result<bool> {
             .is_some())
 }
 
-fn get(view: &View<'_>, name: &str) -> Result<Option<Record>> {
-    match view {
-        View::Read(tx, _, _) => tx
-            .open_table(SNAPSHOTS)
-            .map_err(storage)?
-            .get(name)
-            .map_err(storage)?
-            .map(|value| decode(value.value()))
-            .transpose(),
-        View::Write(tx, _, _) => tx
-            .open_table(SNAPSHOTS)
-            .map_err(storage)?
-            .get(name)
-            .map_err(storage)?
-            .map(|value| decode(value.value()))
-            .transpose(),
-    }
-}
-
-fn exists(view: &View<'_>, name: &str) -> Result<bool> {
-    match view {
-        View::Read(tx, _, _) => Ok(tx
-            .open_table(SNAPSHOTS)
-            .map_err(storage)?
-            .get(name)
-            .map_err(storage)?
-            .is_some()),
-        View::Write(tx, _, _) => Ok(tx
-            .open_table(SNAPSHOTS)
-            .map_err(storage)?
-            .get(name)
-            .map_err(storage)?
-            .is_some()),
-    }
-}
-
-fn required(view: &View<'_>, name: &str) -> Result<Record> {
-    if exists(view, name)? && v2::load(view, name)?.is_some() {
-        return Err(Error::unsupported(
-            "V2 snapshot restore and legacy binding are not implemented",
-        ));
-    }
-    get(view, name)?.ok_or_else(|| {
-        Error::new(
-            20101,
-            "HY000",
-            format!("internal error: snapshot {name} does not exist"),
-        )
-    })
-}
-
-fn record_account(record: &Record) -> &str {
-    if record.scope == Scope::Account && record.account_name.is_empty() {
-        "sys"
-    } else {
-        &record.account_name
-    }
-}
-
 fn creation_time(context: EvalContext<'_>) -> Result<String> {
     let now = crate::temporal_conversion::utc_timestamp(context.statement_time, 6)?;
     let Cell::Timestamp(value) =
@@ -366,77 +173,50 @@ fn creation_time(context: EvalContext<'_>) -> Result<String> {
 pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> Result<Reply> {
     authorize(context)?;
     let mut records = Vec::new();
+    let collect = |name: &str, bytes: &[u8]| {
+        check_cancel(context.cancel)?;
+        let catalog = v2::read_catalog(view, name, bytes)?;
+        let h = &catalog.header;
+        if !prepare
+            && (context.tenant == 0 || h.scope != Scope::Cluster && h.owner == context.tenant)
+        {
+            records.push(catalog.into_display());
+        }
+        Ok(())
+    };
     match view {
         View::Read(tx, _, _) => {
-            for entry in tx
-                .open_table(SNAPSHOTS)
-                .map_err(storage)?
-                .iter()
-                .map_err(storage)?
-            {
-                check_cancel(context.cancel)?;
-                let (key, value) = entry.map_err(storage)?;
-                records.push(if value.value().starts_with(b"MSH2") {
-                    v2::show_record(
-                        v2::load(view, key.value())?
-                            .ok_or_else(|| storage("missing V2 snapshot"))?,
-                    )
-                } else {
-                    decode(value.value())?
-                });
-            }
+            visit_headers(&tx.open_table(SNAPSHOTS).map_err(storage)?, collect)?
         }
         View::Write(tx, _, _) => {
-            for entry in tx
-                .open_table(SNAPSHOTS)
-                .map_err(storage)?
-                .iter()
-                .map_err(storage)?
-            {
-                check_cancel(context.cancel)?;
-                let (key, value) = entry.map_err(storage)?;
-                records.push(if value.value().starts_with(b"MSH2") {
-                    v2::show_record(
-                        v2::load(view, key.value())?
-                            .ok_or_else(|| storage("missing V2 snapshot"))?,
-                    )
-                } else {
-                    decode(value.value())?
-                });
-            }
+            visit_headers(&tx.open_table(SNAPSHOTS).map_err(storage)?, collect)?
         }
     }
-    records.retain(|record| {
-        context.tenant == 0 || record.scope != Scope::Cluster && record.owner == context.tenant
-    });
     records.sort_by(|left, right| {
         right
             .created_time
             .cmp(&left.created_time)
             .then_with(|| right.id.cmp(&left.id))
     });
-    let mut rows = Vec::new();
-    if !prepare {
-        for record in records {
-            check_cancel(context.cancel)?;
-            let account_name = record_account(&record).to_owned();
-            rows.push(vec![
-                Cell::Text(record.name),
-                record.created_time.map_or(Cell::Null, Cell::Text),
-                Cell::Text(
-                    match record.scope {
-                        Scope::Account => "account",
-                        Scope::Cluster => "cluster",
-                        Scope::Database => "database",
-                        Scope::Table => "table",
-                    }
-                    .into(),
-                ),
-                Cell::Text(account_name),
-                Cell::Text(record.database.unwrap_or_default()),
-                Cell::Text(record.table.unwrap_or_default()),
-            ]);
-        }
+    let mut rows = Vec::with_capacity(records.len());
+    for record in records {
+        check_cancel(context.cancel)?;
+        rows.push(vec![
+            Cell::Text(record.name),
+            Cell::Text(record.created_time),
+            Cell::Text(
+                match record.scope {
+                    Scope::Account => "account",
+                    Scope::Cluster => "cluster",
+                    Scope::Database => "database",
+                    Scope::Table => "table",
+                }
+                .into(),
+            ),
+            Cell::Text(record.account_name),
+            Cell::Text(record.database),
+            Cell::Text(record.table),
+        ]);
     }
     Ok(Reply {
         columns: [
@@ -455,137 +235,34 @@ pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> 
     })
 }
 
-/// Return the original qualified relation and folded snapshot name for the
-/// single-source shape admitted by the SQL compiler.
-pub(crate) fn source(query: &Query, database: &str) -> Result<Option<(String, String)>> {
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return Ok(None);
-    };
-    let [table] = select.from.as_slice() else {
-        return Ok(None);
-    };
-    let TableFactor::Table {
-        name,
-        version: Some(TableVersion::ForSystemTimeAsOf(snapshot)),
-        ..
-    } = &table.relation
-    else {
-        return Ok(None);
-    };
-    let snapshot = match snapshot {
-        Expr::Value(Value::SingleQuotedString(name) | Value::DoubleQuotedString(name)) => {
-            crate::schema::ident(name)?
-        }
-        Expr::Identifier(name) => crate::schema::ident(&name.value)?,
-        _ => {
-            return Err(Error::unsupported("snapshot name must be a string literal"));
-        }
-    };
-    Ok(Some((crate::schema::table_name(name, database)?, snapshot)))
-}
-
-/// Clear the version for original-relation authorization, or replace both the
-/// relation and version with the authorized internal copy for execution.
-pub(crate) fn rewrite(query: &Query, internal: Option<&str>) -> Result<Query> {
-    let mut query = query.clone();
-    let SetExpr::Select(select) = query.body.as_mut() else {
-        return Err(storage("invalid snapshot query"));
-    };
-    let [table] = select.from.as_mut_slice() else {
-        return Err(storage("invalid snapshot query source"));
-    };
-    let TableFactor::Table {
-        name,
-        version: version @ Some(_),
-        ..
-    } = &mut table.relation
-    else {
-        return Err(storage("invalid snapshot table factor"));
-    };
-    if let Some(internal) = internal {
-        let (database, table) = internal
-            .split_once('.')
-            .ok_or_else(|| storage("invalid internal snapshot relation"))?;
-        *name = ObjectName(vec![Ident::new(database), Ident::new(table)]);
-    }
-    *version = None;
-    Ok(query)
-}
-
-pub(crate) fn bind(view: &View<'_>, tenant: u64, relation: &str, snapshot: &str) -> Result<String> {
-    let record = required(view, snapshot)?;
-    if record.scope != Scope::Cluster && record.owner != tenant && tenant != 0 {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "snapshot is not visible to this account",
-        ));
-    }
-    let (database_name, table) = relation
-        .split_once('.')
-        .ok_or_else(|| storage("invalid qualified snapshot relation"))?;
-    if record.table.as_deref().is_some_and(|saved| saved != table) {
-        return Err(Error::new(
-            1146,
-            "42S02",
-            format!("no such table {relation}"),
-        ));
-    }
-    let database = record
-        .databases
-        .iter()
-        .find(|database| {
-            database.tenant
-                == if record.scope == Scope::Cluster {
-                    tenant
-                } else {
-                    record.owner
-                }
-                && database.name == database_name
-        })
-        .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database_name}")))?;
-    let internal = format!("{}.{}", database.internal, table);
-    let snapshot_view = view.with_tenant(INTERNAL_TENANT);
-    snapshot_view.schema(&internal).map_err(|error| {
-        if error.code == 1146 {
-            Error::new(1146, "42S02", format!("no such table {relation}"))
-        } else {
-            error
-        }
-    })?;
-    Ok(internal)
-}
-
-fn bind_branch_snapshot(
+/// Ordinary historical reads can span accounts for sys. Branch lineage cannot.
+fn bind_branch_source(
     view: &View<'_>,
     tenant: u64,
-    relation: &str,
-    snapshot: &str,
-) -> Result<(String, u64, u64)> {
-    let internal = bind(view, tenant, relation, snapshot)?;
-    let record = required(view, snapshot)?;
-    // bind permits sys to inspect another account's snapshot for ordinary
-    // SELECT; branch lineage must never mix identities from different tenants.
-    if record.scope != Scope::Cluster && record.owner != tenant {
+    name: String,
+    snapshot: Option<&str>,
+    bindings: &mut BTreeMap<String, crate::storage::SnapshotRelation>,
+) -> Result<(String, u64, Option<u64>)> {
+    let Some(snapshot) = snapshot else {
+        let id = view
+            .schema(&name)?
+            .id
+            .ok_or_else(|| storage("source table has no identity"))?;
+        return Ok((name, id, None));
+    };
+    let catalog = v2::load(view, snapshot)?;
+    if catalog.header.scope != Scope::Cluster && catalog.header.owner != tenant {
         return Err(Error::unsupported(
             "cross-account snapshot branches are not implemented",
         ));
     }
-    let (database, table) = relation
-        .split_once('.')
-        .ok_or_else(|| storage("invalid qualified snapshot relation"))?;
-    let id = record
-        .databases
-        .iter()
-        .find(|entry| entry.tenant == tenant && entry.name == database)
-        .and_then(|entry| entry.source_ids.as_ref())
-        .and_then(|ids| ids.get(table))
-        .copied()
-        .ok_or_else(|| Error::unsupported("snapshot has no reliable source identity"))?;
-    let order = record
-        .snapshot_order
-        .ok_or_else(|| Error::unsupported("snapshot has no reliable source order"))?;
-    Ok((internal, id, order))
+    let order = catalog.header.order;
+    let member = catalog.relation(view, tenant, false, &name)?;
+    let id = member.table_id;
+    // A diff can refer to two snapshots of the same relation.
+    let key = format!("{snapshot}\n{name}");
+    bindings.insert(key.clone(), v2::row_binding(view, snapshot, member)?);
+    Ok((key, id, Some(order)))
 }
 
 fn next_id(tx: &WriteTransaction) -> Result<u64> {
@@ -647,31 +324,6 @@ fn clone_table(
     cancel: &AtomicBool,
     owner: Option<u64>,
 ) -> Result<()> {
-    clone_table_with_starts(
-        source_view,
-        source,
-        target_view,
-        target,
-        tx,
-        sequences,
-        cancel,
-        owner,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn clone_table_with_starts(
-    source_view: &View<'_>,
-    source: &str,
-    target_view: &View<'_>,
-    target: &str,
-    tx: &WriteTransaction,
-    sequences: &Sequences,
-    cancel: &AtomicBool,
-    owner: Option<u64>,
-    frozen_starts: Option<&BTreeMap<usize, u64>>,
-) -> Result<()> {
     check_cancel(cancel)?;
     let source_schema = source_view.schema(source)?;
     if source_schema.view || !source_schema.foreign_keys.is_empty() {
@@ -680,10 +332,7 @@ fn clone_table_with_starts(
         ));
     }
     let created_time = source_schema.created_time.clone();
-    let starts = match frozen_starts {
-        Some(starts) => starts.iter().map(|(&k, &v)| (k, v)).collect(),
-        None => sequences.clone_starts(&source_schema)?,
-    };
+    let starts = sequences.clone_starts(&source_schema)?;
     let mut target_schema = crate::schema::create_like_schema(source_schema.clone(), source)?;
     target_schema.created_time = created_time;
     if target_schema
@@ -691,11 +340,7 @@ fn clone_table_with_starts(
         .iter()
         .any(|field| field.auto_increment)
     {
-        if frozen_starts.is_some() {
-            sequences.create_with_starts(tx, &mut target_schema, 1, Some(&starts))?;
-        } else {
-            sequences.create_cloned(tx, &mut target_schema, 1, &starts)?;
-        }
+        sequences.create_cloned(tx, &mut target_schema, 1, &starts)?;
     }
     let target_database = target
         .split_once('.')
@@ -739,9 +384,6 @@ fn clone_table_with_starts(
         .map_err(storage)?
         .insert(target_key.as_str(), data.as_slice())
         .map_err(storage)?;
-    let id = target_schema
-        .id
-        .ok_or_else(|| storage("missing table identity"))?;
     tx.record_new_column_table(target_view.tenant(), id);
     crate::write::clone_column_data(
         crate::write::CloneRelation {
@@ -795,48 +437,14 @@ fn create_branch(
         ));
     }
     let mut snapshot_relations = BTreeMap::new();
-    let (source, parent, snapshot_order, from_v2) = if let Some(snapshot) = &source.snapshot {
-        if let Some(catalog) = v2::load(view, snapshot)? {
-            if catalog.header.scope != v2::Scope::Cluster && catalog.header.owner != context.tenant
-            {
-                return Err(Error::unsupported(
-                    "cross-account snapshot branches are not implemented",
-                ));
-            }
-            let member = v2::lookup_relation(
-                view,
-                context.tenant,
-                context.tenant == 0,
-                snapshot,
-                &source_name,
-            )?
-            .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {source_name}")))?;
-            let id = member.table_id;
-            let order = catalog.header.order;
-            snapshot_relations.insert(
-                source_name.clone(),
-                v2::row_binding(view, snapshot, member)?,
-            );
-            (source_name, id, Some(order), true)
-        } else {
-            let (internal, id, order) =
-                bind_branch_snapshot(view, context.tenant, &source_name, snapshot)?;
-            (internal, id, Some(order), false)
-        }
-    } else {
-        let id = view
-            .schema(&source_name)?
-            .id
-            .ok_or_else(|| storage("source table has no identity"))?;
-        (source_name, id, None, false)
-    };
-    let source_view = if from_v2 {
-        view.with_snapshot_relations(&snapshot_relations)
-    } else if snapshot_order.is_some() {
-        view.with_tenant(INTERNAL_TENANT)
-    } else {
-        view.with_tenant(context.tenant)
-    };
+    let (source, parent, snapshot_order) = bind_branch_source(
+        view,
+        context.tenant,
+        source_name,
+        source.snapshot.as_deref(),
+        &mut snapshot_relations,
+    )?;
+    let source_view = view.with_snapshot_relations(&snapshot_relations);
     let source_schema = source_view.schema(&source)?;
     if source_schema.view
         || source_schema.primary.is_empty()
@@ -906,7 +514,7 @@ fn create_branch(
         child,
         created_time,
         protection_id,
-        clone_order: Some(clone_order),
+        clone_order,
     };
     let bytes = serde_json::to_vec(&record).map_err(storage)?;
     tx.open_table(BRANCHES)
@@ -946,19 +554,18 @@ fn branch_result_text(name: String) -> Column {
     column
 }
 
-fn branch_compatible(a: &crate::types::Schema, b: &crate::types::Schema) -> Result<bool> {
-    let normalize_indexes = |schema: &crate::types::Schema| {
-        let mut indexes = schema.indexes.clone();
-        for index in &mut indexes {
-            index.id = None;
-            index.ivfflat_catalog_ids = None;
-        }
-        serde_json::to_vec(&indexes).map_err(storage)
+fn branch_compatible(a: &crate::types::Schema, b: &crate::types::Schema) -> bool {
+    let definition = |index: &crate::types::Index| crate::types::Index {
+        id: None,
+        ivfflat_catalog_ids: None,
+        ..index.clone()
     };
-    Ok(a.primary == b.primary
-        && serde_json::to_vec(&a.fields).map_err(storage)?
-            == serde_json::to_vec(&b.fields).map_err(storage)?
-        && normalize_indexes(a)? == normalize_indexes(b)?)
+    a.primary == b.primary
+        && a.fields == b.fields
+        && a.indexes
+            .iter()
+            .map(definition)
+            .eq(b.indexes.iter().map(definition))
 }
 
 fn branch_rows(
@@ -1039,61 +646,23 @@ fn compare_branches(
         }
     }
     let mut snapshot_relations = BTreeMap::new();
-    let (source_v2, target_v2) = {
-        let mut bind_v2 = |relation: &crate::sql::BranchRelation,
-                           name: &str|
-         -> Result<Option<(String, u64, u64)>> {
-            let Some(snapshot) = &relation.snapshot else {
-                return Ok(None);
-            };
-            let Some(catalog) = v2::load(view, snapshot)? else {
-                return Ok(None);
-            };
-            if catalog.header.scope != v2::Scope::Cluster && catalog.header.owner != context.tenant
-            {
-                return Err(Error::unsupported(
-                    "cross-account snapshot branches are not implemented",
-                ));
-            }
-            let member =
-                v2::lookup_relation(view, context.tenant, context.tenant == 0, snapshot, name)?
-                    .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
-            let id = member.table_id;
-            let order = catalog.header.order;
-            let key = format!("{snapshot}\n{name}");
-            snapshot_relations.insert(key.clone(), v2::row_binding(view, snapshot, member)?);
-            Ok(Some((key, id, order)))
-        };
-        let source_v2 = bind_v2(source, &source_name)?;
-        let target_v2 = bind_v2(target, &target_name)?;
-        (source_v2, target_v2)
-    };
-    let snapshot_view = view.with_snapshot_relations(&snapshot_relations);
-    let internal_view = view.with_tenant(INTERNAL_TENANT);
-    let tenant_view = view.with_tenant(context.tenant);
-    let resolve = |relation: &crate::sql::BranchRelation,
-                   name: &str,
-                   prepared: Option<(String, u64, u64)>|
-     -> Result<(&View<'_>, String, u64, Option<u64>)> {
-        if let Some((key, id, order)) = prepared {
-            return Ok((&snapshot_view, key, id, Some(order)));
-        }
-        if let Some(snapshot) = &relation.snapshot {
-            let (name, id, order) = bind_branch_snapshot(view, context.tenant, name, snapshot)?;
-            return Ok((&internal_view, name, id, Some(order)));
-        }
-        let id = view
-            .schema(name)?
-            .id
-            .ok_or_else(|| storage("table has no identity"))?;
-        Ok((&tenant_view, name.to_owned(), id, None))
-    };
-    let (source_view, source_name, source_id, source_order) =
-        resolve(source, &source_name, source_v2)?;
-    let (target_view, target_name, target_id, target_order) =
-        resolve(target, &target_name, target_v2)?;
-    let src = source_view.schema(&source_name)?;
-    let dst = target_view.schema(&target_name)?;
+    let (source_name, source_id, source_order) = bind_branch_source(
+        view,
+        context.tenant,
+        source_name,
+        source.snapshot.as_deref(),
+        &mut snapshot_relations,
+    )?;
+    let (target_name, target_id, target_order) = bind_branch_source(
+        view,
+        context.tenant,
+        target_name,
+        target.snapshot.as_deref(),
+        &mut snapshot_relations,
+    )?;
+    let bound = view.with_snapshot_relations(&snapshot_relations);
+    let src = bound.schema(&source_name)?;
+    let dst = bound.schema(&target_name)?;
     if src.view
         || dst.view
         || (src.primary.is_empty()
@@ -1102,7 +671,7 @@ fn compare_branches(
                     .fields
                     .iter()
                     .any(|f| !f.kind.is_integer() && !matches!(f.kind, Kind::Varchar(_)))))
-        || !branch_compatible(&src, &dst)?
+        || !branch_compatible(&src, &dst)
         || [&src, &dst].iter().any(|s| {
             s.fields.iter().any(|f| {
                 f.auto_increment
@@ -1187,14 +756,14 @@ fn compare_branches(
             if schema.id != Some(edge.protection_id) {
                 return Err(storage("invalid data branch protection table"));
             }
-            if !branch_compatible(&src, &schema)? {
+            if !branch_compatible(&src, &schema) {
                 return Err(Error::unsupported("data branch protection schema differs"));
             }
             let rows = branch_rows(&internal, &name, &src, &mut column_bytes, cancel)?;
             if side == 0 && Some(edge.child) == source_edges.last().map(|e| e.child) {
-                source_anchor = Some((edge.clone_order.unwrap_or(edge.child), rows));
+                source_anchor = Some((edge.clone_order, rows));
             } else if side == 1 && Some(edge.child) == target_edges.last().map(|e| e.child) {
-                target_anchor = Some((edge.clone_order.unwrap_or(edge.child), rows));
+                target_anchor = Some((edge.clone_order, rows));
             }
         }
         let mut anchors = Vec::new();
@@ -1207,7 +776,7 @@ fn compare_branches(
         {
             anchors.push((
                 order,
-                branch_rows(source_view, &source_name, &src, &mut column_bytes, cancel)?,
+                branch_rows(&bound, &source_name, &src, &mut column_bytes, cancel)?,
             ));
         }
         if target_edges.is_empty()
@@ -1215,7 +784,7 @@ fn compare_branches(
         {
             anchors.push((
                 order,
-                branch_rows(target_view, &target_name, &src, &mut column_bytes, cancel)?,
+                branch_rows(&bound, &target_name, &src, &mut column_bytes, cancel)?,
             ));
         }
         anchors
@@ -1226,8 +795,8 @@ fn compare_branches(
         None
     };
     Ok(BranchComparison {
-        source: branch_rows(source_view, &source_name, &src, &mut column_bytes, cancel)?,
-        target: branch_rows(target_view, &target_name, &src, &mut column_bytes, cancel)?,
+        source: branch_rows(&bound, &source_name, &src, &mut column_bytes, cancel)?,
+        target: branch_rows(&bound, &target_name, &src, &mut column_bytes, cancel)?,
         schema: dst,
         base,
     })
@@ -1521,239 +1090,6 @@ fn merge_branch(
     Ok(Reply::default())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn create(
-    tx: &WriteTransaction,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-    catalog: &CatalogAccess,
-    name: String,
-    account: String,
-    scope: Scope,
-    object: Option<(String, String)>,
-    if_not_exists: bool,
-    sequences: &Sequences,
-    creator: &crate::views::Creator,
-    cancel: &AtomicBool,
-) -> Result<Reply> {
-    if scope == Scope::Cluster && context.tenant != 0 {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "non-sys account can't create cluster level snapshot",
-        ));
-    }
-    let account = if scope == Scope::Cluster || !account.is_empty() {
-        account
-    } else {
-        (catalog.account_name)(view, context.tenant)?
-    };
-    let owner = if account.is_empty() || account == "sys" {
-        0
-    } else {
-        (catalog.account_tenant)(view, &account)?.ok_or_else(|| {
-            Error::new(
-                20101,
-                "HY000",
-                format!("internal error: account {account} does not exist"),
-            )
-        })?
-    };
-    if context.tenant != 0 && owner != context.tenant {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "snapshot is not visible to this account",
-        ));
-    }
-    if exists(view, &name)? {
-        return if if_not_exists {
-            Ok(Reply::default())
-        } else {
-            Err(Error::new(20101, "HY000", "snapshot already exists"))
-        };
-    }
-
-    // Validate the complete source closure before allocating IDs or copying.
-    let mut plan = Vec::new();
-    if scope == Scope::Table {
-        let Some((database, table)) = &object else {
-            return Err(storage("missing table snapshot target"));
-        };
-        let source_view = View::Write(tx, owner, None);
-        let _access = source_view.column_access();
-        if source_view.virtual_system_database(database)? {
-            return Err(Error::unsupported(
-                "snapshots of system databases are not implemented",
-            ));
-        }
-        if source_view.subscription(owner, database)?.is_some() {
-            return Err(Error::unsupported(
-                "snapshots of subscribed databases are not implemented",
-            ));
-        }
-        source_view.database_exists(database)?;
-        source_view.schema(&format!("{database}.{table}"))?;
-        plan.push((owner, database.clone(), vec![table.clone()]));
-    } else {
-        if object.is_some() {
-            return Err(storage("unexpected table snapshot target"));
-        }
-        for tenant in source_tenants(tx, scope, owner)? {
-            let source_view = View::Write(tx, tenant, None);
-            for database in source_databases(&source_view, tenant)? {
-                let tables = source_view.tables(&database)?;
-                plan.push((tenant, database, tables));
-            }
-        }
-    }
-    for (tenant, database, tables) in &plan {
-        let source_view = View::Write(tx, *tenant, None);
-        let _access = source_view.column_access();
-        for table in tables {
-            let schema = source_view.schema(&format!("{database}.{table}"))?;
-            let column = source_view
-                .column_table(&format!("{database}.{table}"))?
-                .is_some();
-            if !schema.foreign_keys.is_empty()
-                && (!column || scope == Scope::Table || database == "default")
-            {
-                return Err(Error::unsupported(
-                    "snapshot requires complete column database dependencies",
-                ));
-            }
-        }
-    }
-
-    let target = match scope {
-        Scope::Account => SnapshotTarget::Account(account),
-        Scope::Cluster => SnapshotTarget::Cluster,
-        Scope::Table => {
-            let (database, table) =
-                object.ok_or_else(|| storage("missing table snapshot target"))?;
-            SnapshotTarget::Table { database, table }
-        }
-        Scope::Database => return Err(storage("unexpected database snapshot route")),
-    };
-    v2::create(
-        tx,
-        view,
-        context,
-        catalog,
-        name,
-        target,
-        if_not_exists,
-        sequences,
-        creator,
-        cancel,
-    )
-}
-
-fn drop(
-    tx: &WriteTransaction,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-    name: String,
-    if_exists: bool,
-    cancel: &AtomicBool,
-) -> Result<Reply> {
-    if exists(view, &name)? && v2::drop_catalog(tx, view, context, &name, cancel)? {
-        return Ok(Reply::default());
-    }
-    let Some(record) = get(view, &name)? else {
-        return if if_exists {
-            Ok(Reply::default())
-        } else {
-            Err(Error::new(
-                20101,
-                "HY000",
-                format!("internal error: snapshot {name} does not exist"),
-            ))
-        };
-    };
-    authorize_record(&record, context)?;
-    for database in record.databases {
-        let start = tenant_key(INTERNAL_TENANT, &format!("{}.", database.internal));
-        let end = tenant_key(INTERNAL_TENANT, &format!("{}/", database.internal));
-        crate::indexes::cleanup_range(tx, &start, &end)?;
-        tx.open_table(CATALOG)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-            .map_err(storage)?;
-        let key = tenant_key(INTERNAL_TENANT, &database.internal);
-        tx.open_table(DATABASES)
-            .map_err(storage)?
-            .remove(key.as_str())
-            .map_err(storage)?;
-        crate::object_ids::remove_database(tx, &key)?;
-    }
-    tx.open_table(SNAPSHOTS)
-        .map_err(storage)?
-        .remove(name.as_str())
-        .map_err(storage)?;
-    Ok(Reply::default())
-}
-
-fn restore_database_copy(
-    tx: &WriteTransaction,
-    context: EvalContext<'_>,
-    database: &str,
-    saved: &str,
-    sequences: &Sequences,
-    creator: &crate::views::Creator,
-    cancel: &AtomicBool,
-) -> Result<bool> {
-    let target = View::Write(tx, context.tenant, None);
-    let existed = match target.database_exists(database) {
-        Ok(()) => {
-            crate::write::execute(
-                (Command::DropDatabase(database.to_owned(), false), None),
-                (tx, &target),
-                context,
-                cancel,
-                sequences,
-                creator,
-            )?;
-            true
-        }
-        Err(error) if error.code == 1049 => false,
-        Err(error) => return Err(error),
-    };
-    crate::write::execute(
-        (
-            Command::CreateDatabase(
-                database.to_owned(),
-                false,
-                crate::object_ids::database_create_sql(tx, &tenant_key(INTERNAL_TENANT, saved))?,
-            ),
-            None,
-        ),
-        (tx, &target),
-        context,
-        cancel,
-        sequences,
-        creator,
-    )?;
-    let saved_view = View::Write(tx, INTERNAL_TENANT, None);
-    for table in saved_view.tables(saved)? {
-        clone_table(
-            &saved_view,
-            &format!("{saved}.{table}"),
-            &target,
-            &format!("{database}.{table}"),
-            tx,
-            sequences,
-            cancel,
-            creator.role,
-        )?;
-    }
-    Ok(existed)
-}
-
-fn authorize_record(record: &Record, context: EvalContext<'_>) -> Result<()> {
-    authorize_scope(record.scope, record.owner, context)
-}
-
 fn authorize_scope(scope: Scope, owner: u64, context: EvalContext<'_>) -> Result<()> {
     if scope == Scope::Cluster && context.tenant != 0
         || scope != Scope::Cluster && owner != context.tenant && context.tenant != 0
@@ -1765,74 +1101,6 @@ fn authorize_scope(scope: Scope, owner: u64, context: EvalContext<'_>) -> Result
         ));
     }
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn restore_database(
-    tx: &WriteTransaction,
-    source_view: &View<'_>,
-    context: EvalContext<'_>,
-    catalog: &CatalogAccess,
-    account: String,
-    database: String,
-    snapshot: String,
-    sequences: &Sequences,
-    creator: &crate::views::Creator,
-    cancel: &AtomicBool,
-) -> Result<Reply> {
-    let current_account = (catalog.account_name)(source_view, context.tenant)?;
-    let account = if account.is_empty() {
-        current_account.clone()
-    } else {
-        account
-    };
-    if account != current_account {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: can't restore database from other account's snapshot",
-        ));
-    }
-    if source_view.virtual_system_database(&database)? {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            format!("internal error: can't restore db: {database}"),
-        ));
-    }
-    let record = required(source_view, &snapshot)?;
-    authorize_record(&record, context)?;
-    if record.scope != Scope::Cluster && record.owner != context.tenant {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: can't restore database from other account's snapshot",
-        ));
-    }
-    if record.scope != Scope::Cluster && record_account(&record) != account {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            format!(
-                "internal error: accountName({account}) does not match snapshot.accountName({})",
-                record_account(&record)
-            ),
-        ));
-    }
-    if record.scope == Scope::Table {
-        return Err(Error::unsupported(
-            "database restore from a table snapshot is not implemented",
-        ));
-    }
-    let saved = record
-        .databases
-        .iter()
-        .find(|saved| saved.tenant == context.tenant && saved.name == database)
-        .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database}")))?
-        .internal
-        .clone();
-    restore_database_copy(tx, context, &database, &saved, sequences, creator, cancel)?;
-    Ok(Reply::default())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1874,127 +1142,23 @@ fn restore_table(
             format!("internal error: can't restore db: {database}"),
         ));
     }
-    if let Some(saved) = v2::load(source_view, &snapshot)? {
-        tx.enable_restore_write_limit().map_err(storage)?;
-        return restore_v2_row_table(
-            tx,
-            &target,
-            source_view,
-            context,
-            catalog,
-            &account,
-            &database,
-            &table,
-            saved,
-            sequences,
-            creator,
-            cancel,
-            staged_restore,
-        );
-    }
-    let record = required(source_view, &snapshot)?;
-    authorize_record(&record, context)?;
-    if record.scope != Scope::Cluster && record.owner != context.tenant {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: can't restore table from other account's snapshot",
-        ));
-    }
-    if record.scope != Scope::Cluster && record_account(&record) != account {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            format!(
-                "internal error: accountName({account}) does not match snapshot.accountName({})",
-                record_account(&record)
-            ),
-        ));
-    }
-    if record.scope == Scope::Cluster {
-        return Err(Error::unsupported(
-            "table restore from a cluster snapshot is not implemented",
-        ));
-    }
-    if record.scope == Scope::Table
-        && (record.database.as_deref() != Some(database.as_str())
-            || record.table.as_deref() != Some(table.as_str()))
-    {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "table does not match the table snapshot target",
-        ));
-    }
-    let saved = record
-        .databases
-        .iter()
-        .find(|saved| saved.tenant == context.tenant && saved.name == database)
-        .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database}")))?
-        .internal
-        .clone();
-    let saved_view = View::Write(tx, INTERNAL_TENANT, None);
-    let source = format!("{saved}.{table}");
-    let source_schema = saved_view.schema(&source)?;
-    if source_schema.view || !source_schema.foreign_keys.is_empty() {
-        return Err(Error::unsupported(
-            "snapshots containing stored views or foreign keys are not implemented",
-        ));
-    }
-    (catalog.reject_subscription_write)(&target, context.tenant, &database)?;
-    match target.database_exists(&database) {
-        Ok(()) => {}
-        Err(error) if error.code == 1049 => {
-            crate::write::execute(
-                (
-                    Command::CreateDatabase(
-                        database.clone(),
-                        false,
-                        crate::object_ids::database_create_sql(tx, &saved_view.key(&saved))?,
-                    ),
-                    None,
-                ),
-                (tx, &target),
-                context,
-                cancel,
-                sequences,
-                creator,
-            )?;
-        }
-        Err(error) => return Err(error),
-    }
-    let qualified = format!("{database}.{table}");
-    match target.schema(&qualified) {
-        Ok(_) => {
-            crate::write::execute(
-                (
-                    Command::Drop(
-                        ObjectName(vec![Ident::new(&database), Ident::new(&table)]),
-                        false,
-                    ),
-                    None,
-                ),
-                (tx, &target),
-                context,
-                cancel,
-                sequences,
-                creator,
-            )?;
-        }
-        Err(error) if error.code == 1146 => {}
-        Err(error) => return Err(error),
-    }
-    clone_table(
-        &saved_view,
-        &source,
-        &target,
-        &qualified,
+    let saved = v2::load(source_view, &snapshot)?;
+    tx.enable_restore_write_limit().map_err(storage)?;
+    restore_column_table(
         tx,
+        &target,
+        source_view,
+        context,
+        catalog,
+        &account,
+        &database,
+        &table,
+        saved,
         sequences,
+        creator,
         cancel,
-        creator.role,
-    )?;
-    Ok(Reply::default())
+        staged_restore,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2060,22 +1224,9 @@ fn stage_column_table_restore(
         schema.clone(),
         limits,
     )?;
-    let source = match &member.storage {
-        v2::RelationStorage::View(_) => return Err(storage("cannot stage view as a table")),
-        v2::RelationStorage::Column { .. } => crate::storage::SnapshotRows::Column {
-            tenant: member.tenant,
-            table: member.table_id,
-            snapshot: member.snapshot_id,
-            staged: false,
-        },
-        v2::RelationStorage::LegacyCopy { relation } => crate::storage::SnapshotRows::Copy {
-            tenant: INTERNAL_TENANT,
-            name: relation.clone(),
-        },
-    };
     let binding = crate::storage::SnapshotRelation {
         schema: member.schema.clone(),
-        source,
+        source: member.column_rows(false)?,
     };
     let mut rows = Vec::new();
     let mut bytes = 0usize;
@@ -2197,7 +1348,7 @@ impl RestoreBudget {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn restore_v2_row_table(
+fn restore_column_table(
     tx: &WriteTransaction,
     target: &View<'_>,
     session_view: &View<'_>,
@@ -2253,9 +1404,11 @@ fn restore_v2_row_table(
             "table does not match the table snapshot target",
         ));
     }
-    if staged_restore.is_none() {
+    let staged_restore = staged_restore
+        .ok_or_else(|| Error::unsupported("V2 column snapshot restore requires autocommit"))?;
+    if matches!(member.storage, v2::RelationStorage::View(_)) {
         return Err(Error::unsupported(
-            "V2 column snapshot restore requires autocommit",
+            "table restore of views is not implemented",
         ));
     }
     v2::validate_restore_column(tx, member, cancel)?;
@@ -2314,22 +1467,7 @@ fn restore_v2_row_table(
             }
         }
     }
-    let internal_view = target.with_tenant(INTERNAL_TENANT);
-    let source_view = internal_view.without_temporary();
-    let source_schema = match &member.storage {
-        v2::RelationStorage::LegacyCopy { relation } => source_view.schema(relation)?,
-        v2::RelationStorage::View(_) => {
-            return Err(Error::unsupported(
-                "table restore of views is not implemented",
-            ));
-        }
-        v2::RelationStorage::Column { .. } => member.schema.clone(),
-    };
-    if member.schema.view
-        || !member.schema.foreign_keys.is_empty()
-        || source_schema.view
-        || !source_schema.foreign_keys.is_empty()
-    {
+    if member.schema.view || !member.schema.foreign_keys.is_empty() {
         return Err(Error::unsupported(
             "V2 restore with views or foreign keys is not implemented",
         ));
@@ -2421,10 +1559,7 @@ fn restore_v2_row_table(
         cancel,
         &mut RestoreBudget::default(),
     )?;
-    staged_restore
-        .expect("column restore requires autocommit")
-        .get_or_insert_with(Vec::new)
-        .push(staged);
+    staged_restore.get_or_insert_with(Vec::new).push(staged);
     #[cfg(test)]
     if CANCEL_RESTORE_AFTER_STAGE.with(|armed| armed.replace(false)) {
         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -2440,135 +1575,6 @@ fn restore_v2_row_table(
     Ok(Reply::default())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn restore_account(
-    tx: &WriteTransaction,
-    source_view: &View<'_>,
-    context: EvalContext<'_>,
-    catalog: &CatalogAccess,
-    account: String,
-    to_account: Option<String>,
-    snapshot: String,
-    sequences: &Sequences,
-    creator: &crate::views::Creator,
-    cancel: &AtomicBool,
-) -> Result<(Reply, Vec<(u64, String)>)> {
-    let _column_access = source_view.column_access();
-    if to_account.is_some() && context.tenant != 0 {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: non-sys account can't restore snapshot to another account",
-        ));
-    }
-    let record = required(source_view, &snapshot)?;
-    authorize_record(&record, context)?;
-    if record.scope != Scope::Account {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: can't restore account from db or table level snapshot",
-        ));
-    }
-    let snapshot_account = record_account(&record);
-    if snapshot_account != account {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            format!(
-                "internal error: accountName({account}) does not match snapshot.accountName({snapshot_account})"
-            ),
-        ));
-    }
-    let current_account = (catalog.account_name)(source_view, context.tenant)?;
-    if context.tenant != 0 && account != current_account {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: non-sys account can't restore another account",
-        ));
-    }
-    let target_account = to_account.as_deref().unwrap_or(&account);
-    if target_account == "sys" && record.owner != 0 {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: non-sys account's snapshot can't restore to sys account",
-        ));
-    }
-    let target_tenant =
-        (catalog.account_tenant)(source_view, target_account)?.ok_or_else(|| {
-            Error::new(
-                20101,
-                "HY000",
-                format!("internal error: account {target_account} does not exist"),
-            )
-        })?;
-    let target = View::Write(tx, target_tenant, None);
-    let dropped = restorable_databases(&target)?;
-    for database in &dropped {
-        (catalog.check_protected_database)(&target, database)?;
-        crate::write::preflight_drop_database(tx, &target, target_tenant, database, cancel)?;
-    }
-    let saved_view = View::Write(tx, INTERNAL_TENANT, None);
-    for database in &record.databases {
-        for table in saved_view.tables(&database.internal)? {
-            let schema = saved_view.schema(&format!("{}.{table}", database.internal))?;
-            if schema.view || !schema.foreign_keys.is_empty() {
-                return Err(storage("invalid account snapshot relation"));
-            }
-        }
-    }
-    let target_context = EvalContext {
-        tenant: target_tenant,
-        ..context
-    };
-    let target_creator = crate::views::Creator {
-        role: if target_tenant == context.tenant {
-            creator.role
-        } else {
-            None
-        },
-        user: if target_tenant == context.tenant {
-            creator.user
-        } else {
-            None
-        },
-        definer: creator.definer.clone(),
-    };
-    for database in &dropped {
-        crate::write::execute(
-            (Command::DropDatabase(database.clone(), false), None),
-            (tx, &target),
-            target_context,
-            cancel,
-            sequences,
-            &target_creator,
-        )?;
-    }
-    for database in &record.databases {
-        if database.name == "default" {
-            continue;
-        }
-        restore_database_copy(
-            tx,
-            target_context,
-            &database.name,
-            &database.internal,
-            sequences,
-            &target_creator,
-            cancel,
-        )?;
-    }
-    Ok((
-        Reply::default(),
-        dropped
-            .into_iter()
-            .map(|database| (target_tenant, database))
-            .collect(),
-    ))
-}
-
 fn restorable_databases(view: &View<'_>) -> Result<Vec<String>> {
     let mut databases = Vec::new();
     for database in view.databases()? {
@@ -2577,92 +1583,6 @@ fn restorable_databases(view: &View<'_>) -> Result<Vec<String>> {
         }
     }
     Ok(databases)
-}
-
-fn restore_cluster(
-    tx: &WriteTransaction,
-    source_view: &View<'_>,
-    context: EvalContext<'_>,
-    snapshot: String,
-    sequences: &Sequences,
-    creator: &crate::views::Creator,
-    cancel: &AtomicBool,
-) -> Result<(Reply, Vec<(u64, String)>)> {
-    let _column_access = source_view.column_access();
-    let record = required(source_view, &snapshot)?;
-    if record.scope != Scope::Cluster {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "cluster restore requires a cluster snapshot",
-        ));
-    }
-    let current_tenants = source_tenants(tx, Scope::Cluster, 0)?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-    let saved_tenants = record
-        .databases
-        .iter()
-        .map(|database| database.tenant)
-        .collect::<BTreeSet<_>>();
-    if current_tenants != saved_tenants {
-        return Err(Error::unsupported(
-            "cluster restore with account topology changes is not implemented",
-        ));
-    }
-
-    let mut dropped = Vec::new();
-    for &tenant in &current_tenants {
-        let target = View::Write(tx, tenant, None);
-        for database in restorable_databases(&target)? {
-            crate::write::preflight_drop_database(tx, &target, tenant, &database, cancel)?;
-            dropped.push((tenant, database));
-        }
-    }
-    let saved_view = View::Write(tx, INTERNAL_TENANT, None);
-    for database in &record.databases {
-        if database.name == "default" {
-            continue;
-        }
-        for table in saved_view.tables(&database.internal)? {
-            let schema = saved_view.schema(&format!("{}.{table}", database.internal))?;
-            if schema.view || !schema.foreign_keys.is_empty() {
-                return Err(storage("invalid cluster snapshot relation"));
-            }
-        }
-    }
-
-    for (tenant, database) in &dropped {
-        crate::write::execute(
-            (Command::DropDatabase(database.clone(), false), None),
-            (tx, source_view),
-            EvalContext {
-                tenant: *tenant,
-                ..context
-            },
-            cancel,
-            sequences,
-            creator,
-        )?;
-    }
-    for database in &record.databases {
-        if database.name == "default" {
-            continue;
-        }
-        restore_database_copy(
-            tx,
-            EvalContext {
-                tenant: database.tenant,
-                ..context
-            },
-            &database.name,
-            &database.internal,
-            sequences,
-            creator,
-            cancel,
-        )?;
-    }
-    Ok((Reply::default(), dropped))
 }
 
 fn authorize(context: EvalContext<'_>) -> Result<()> {
@@ -2718,30 +1638,25 @@ pub(crate) fn execute(
     if matches!(&command, Command::RestoreCluster { .. }) {
         authorize_scope(Scope::Cluster, 0, context)?;
     }
-    let scoped_snapshot = match &command {
-        Command::RestoreDatabase { snapshot, .. }
-        | Command::RestoreAccount { snapshot, .. }
-        | Command::RestoreCluster { snapshot } => Some(snapshot),
-        _ => None,
-    };
-    if let Some(snapshot) = scoped_snapshot
-        && let Some(saved) = v2::load(source_view, snapshot)?
-    {
-        tx.enable_restore_write_limit().map_err(storage)?;
-        return restore_scopes::execute(
-            &command,
-            &saved,
-            tx,
-            source_view,
-            context,
-            catalog,
-            sequences,
-            creator,
-            cancel,
-            staged_restore,
-        );
-    }
     let reply = match command {
+        Command::RestoreDatabase { ref snapshot, .. }
+        | Command::RestoreAccount { ref snapshot, .. }
+        | Command::RestoreCluster { ref snapshot } => {
+            let saved = v2::load(source_view, snapshot)?;
+            tx.enable_restore_write_limit().map_err(storage)?;
+            return restore_scopes::execute(
+                &command,
+                &saved,
+                tx,
+                source_view,
+                context,
+                catalog,
+                sequences,
+                creator,
+                cancel,
+                staged_restore,
+            );
+        }
         Command::MergeDataBranch {
             source,
             target,
@@ -2761,81 +1676,22 @@ pub(crate) fn execute(
             name,
             target,
             if_not_exists,
-        } => {
-            let (account, scope, object) = match target {
-                SnapshotTarget::Account(account) => (account, Scope::Account, None),
-                SnapshotTarget::Cluster => (String::new(), Scope::Cluster, None),
-                SnapshotTarget::Table { database, table } => {
-                    (String::new(), Scope::Table, Some((database, table)))
-                }
-                SnapshotTarget::Database(database) => {
-                    let reply = v2::create(
-                        tx,
-                        source_view,
-                        context,
-                        catalog,
-                        name,
-                        SnapshotTarget::Database(database),
-                        if_not_exists,
-                        sequences,
-                        creator,
-                        cancel,
-                    )?;
-                    return Ok((reply, Vec::new()));
-                }
-            };
-            create(
-                tx,
-                source_view,
-                context,
-                catalog,
-                name,
-                account,
-                scope,
-                object,
-                if_not_exists,
-                sequences,
-                creator,
-                cancel,
-            )?
-        }
-        Command::DropSnapshot { name, if_exists } => {
-            drop(tx, source_view, context, name, if_exists, cancel)?
-        }
-        Command::RestoreAccount {
-            account,
-            to_account,
-            snapshot,
-        } => {
-            return restore_account(
-                tx,
-                source_view,
-                context,
-                catalog,
-                account,
-                to_account,
-                snapshot,
-                sequences,
-                creator,
-                cancel,
-            );
-        }
-        Command::RestoreDatabase {
-            account,
-            database,
-            snapshot,
-        } => restore_database(
+        } => v2::create(
             tx,
             source_view,
             context,
             catalog,
-            account,
-            database,
-            snapshot,
+            name,
+            target,
+            if_not_exists,
             sequences,
             creator,
             cancel,
         )?,
+        Command::DropSnapshot { name, if_exists } => {
+            v2::drop_catalog(tx, source_view, context, &name, if_exists, cancel)?;
+            Reply::default()
+        }
         Command::RestoreTable {
             account,
             database,
@@ -2855,17 +1711,6 @@ pub(crate) fn execute(
             cancel,
             staged_restore,
         )?,
-        Command::RestoreCluster { snapshot } => {
-            return restore_cluster(
-                tx,
-                source_view,
-                context,
-                snapshot,
-                sequences,
-                creator,
-                cancel,
-            );
-        }
         _ => return Err(storage("invalid snapshot write command")),
     };
     Ok((reply, Vec::new()))

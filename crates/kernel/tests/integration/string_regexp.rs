@@ -201,13 +201,9 @@ fn regexp_dml_atomicity_binding_and_statement_cache_lifetime() {
         )
         .is_err()
     );
-    assert!(
-        s.execute(
-            "CREATE VIEW regex_view AS SELECT REGEXP_SUBSTR(v,'a') FROM regex_rows",
-            &[],
-            false
-        )
-        .is_err()
+    crate::common::check_view(
+        &mut s,
+        "CREATE VIEW regex_view AS SELECT REGEXP_SUBSTR(v,'a') FROM regex_rows",
     );
     assert!(s.execute("SELECT REGEXP_LIKE('a')", &[], false).is_err());
     // Statement budget is reset even after a resource error.
@@ -378,9 +374,15 @@ fn regexp_instr_replace_reject_invalid_arguments_and_bind_before_execution() {
         sql(&mut s, "SELECT v FROM regex_edits ORDER BY id").rows,
         vec![vec![text("abc")], vec![text("abc")]]
     );
+    crate::common::check_view_row_error(
+        &mut s,
+        "CREATE VIEW regex_edit_view AS SELECT REGEXP_REPLACE(v,p,'X') FROM regex_edits",
+        20203,
+        "HY000",
+        "invalid argument regexp_replace have invalid regexp pattern arg, bad value [*]",
+    );
     for q in [
         "SELECT REGEXP_INSTR(missing,'a') FROM regex_edits WHERE FALSE",
-        "CREATE VIEW regex_edit_view AS SELECT REGEXP_REPLACE(v,p,'X') FROM regex_edits",
         "SELECT REGEXP_REPLACE('a','a')",
         "SELECT REGEXP_INSTR('a','a',1,1,0,'c')",
     ] {

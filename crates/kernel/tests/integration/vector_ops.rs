@@ -188,3 +188,147 @@ fn vector_errors_are_checked_before_mutation_and_survive_restart() {
         Cell::Vector(vec![1., 2., 3.])
     );
 }
+
+#[test]
+fn vector_sets_align_precision_before_counting_duplicates() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE vs (id INT PRIMARY KEY, a VECF32(2), b VECF64(2))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO vs VALUES (1,'[16777216,0]','[16777217,-0]'),(2,'[16777216,0]','[16777218,0]'),(3,NULL,NULL),(4,NULL,NULL),(5,'[2,1]','[2,2]')",
+    );
+    let v = Cell::Vector(vec![16777216., 0.]);
+    for (q, expected) in [
+        (
+            "SELECT a FROM vs EXCEPT SELECT b FROM vs",
+            vec![vec![Cell::Vector(vec![2., 1.])]],
+        ),
+        (
+            "SELECT b FROM vs INTERSECT SELECT a FROM vs ORDER BY 1",
+            vec![vec![Cell::Null], vec![v.clone()]],
+        ),
+        (
+            "SELECT a FROM vs INTERSECT ALL SELECT b FROM vs ORDER BY 1",
+            vec![vec![Cell::Null], vec![Cell::Null], vec![v.clone()]],
+        ),
+        (
+            "SELECT b FROM vs WHERE id=1 UNION SELECT a FROM vs WHERE id=2",
+            vec![vec![v.clone()]],
+        ),
+        (
+            "SELECT b FROM vs WHERE id=1 UNION ALL SELECT a FROM vs WHERE id=2",
+            vec![vec![v.clone()], vec![v]],
+        ),
+    ] {
+        let reply = sql(&mut s, q);
+        assert_eq!(reply.rows, expected, "{q}");
+        assert_eq!(reply.columns[0].dimension, Some(2));
+    }
+    sql(&mut s, "INSERT INTO vs VALUES (6,NULL,'[1e300,1]')");
+    let err = s
+        .execute("SELECT a FROM vs UNION SELECT b FROM vs", &[], false)
+        .unwrap_err();
+    assert_eq!((err.code, err.state), (1366, "22018"));
+    for q in [
+        "SELECT min(a) FROM vs",
+        "SELECT a FROM vs UNION SELECT CAST('[1]' AS VECF64(1))",
+    ] {
+        assert_eq!(s.execute(q, &[], false).unwrap_err().code, 1235, "{q}");
+    }
+}
+
+#[test]
+fn vector_limits_and_invalid_columns_keep_specific_errors() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE vx(a int)");
+    for (q, code, state, msg) in [
+        (
+            "CREATE TABLE bad(v VECF32(0))",
+            1690,
+            "22001",
+            "data out of range: data type vecf32,  typeLen cannot be less than 1",
+        ),
+        (
+            "CREATE TABLE bad(v VECF64(65536))",
+            1690,
+            "22001",
+            "data out of range: data type vecf64,  typeLen is over the MaxVectorLen : 65535",
+        ),
+        (
+            "CREATE TABLE bad(v VECF64(4097))",
+            1235,
+            "0A000",
+            "vector dimension must be 1..4096",
+        ),
+        (
+            "CREATE TABLE bad(a int primary key,b vecf32(3) primary key)",
+            20105,
+            "HY000",
+            "not supported: VECTOR column 'b' cannot be in primary key",
+        ),
+        (
+            "CREATE TABLE bad(a int primary key,b int primary key)",
+            1068,
+            "42000",
+            "Multiple primary key defined",
+        ),
+        (
+            "SELECT * FROM vx l JOIN vx r ON r.b=l.a",
+            20301,
+            "HY000",
+            "invalid input: column 'r.b' does not exist",
+        ),
+        (
+            "SELECT l.b FROM vx l",
+            20301,
+            "HY000",
+            "invalid input: column b does not exist",
+        ),
+    ] {
+        let err = s.execute(q, &[], false).unwrap_err();
+        assert_eq!(
+            (err.code, err.state, err.message.as_str()),
+            (code, state, msg),
+            "{q}"
+        );
+    }
+    sql(&mut s, "CREATE TABLE bad(v VECF64(4096))");
+}
+
+#[test]
+fn vector_decimal_column_arithmetic_preserves_failed_writes_and_rollback() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY, v VECF32(2), d DECIMAL(4,2), wide DECIMAL(19,2))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,'[1,2]',0.25,1),(2,'[3,4]',0,1)",
+    );
+    let before = sql(&mut s, "SELECT v FROM t ORDER BY id").rows;
+    for (query, code, state) in [
+        ("SELECT d-v FROM t", 20203, "HY000"),
+        ("SELECT v+wide FROM t", 1235, "0A000"),
+        ("SELECT v/d FROM t", 1365, "22001"),
+        ("UPDATE t SET v=v/d", 1365, "22001"),
+    ] {
+        let err = s.execute(query, &[], false).unwrap_err();
+        assert_eq!((err.code, err.state), (code, state), "{query}");
+    }
+    assert_eq!(sql(&mut s, "SELECT v FROM t ORDER BY id").rows, before);
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE t SET v=v/d WHERE id=1");
+    assert_eq!(
+        sql(&mut s, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Vector(vec![4., 8.])]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, "SELECT v FROM t ORDER BY id").rows, before);
+}

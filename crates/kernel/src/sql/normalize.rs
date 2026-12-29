@@ -1,4 +1,4 @@
-use super::command::RankMode;
+use super::command::{ParsedQueryMeta, RankMode};
 use super::dialect::{INDEX_HINT_MARKER_PREFIX, PARENTHESIZED_IN_SET_MARKER, syntax_error};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -7,7 +7,7 @@ use sqlparser::parser::ParserError;
 use sqlparser::tokenizer::{Token, TokenWithSpan, Whitespace, Word};
 use std::ops::ControlFlow;
 
-pub(super) fn normalize_rank(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<RankMode>> {
+pub(super) fn normalize_rank(tokens: &mut Vec<TokenWithSpan>) -> Result<ParsedQueryMeta> {
     let positions = tokens
         .iter()
         .enumerate()
@@ -19,41 +19,65 @@ pub(super) fn normalize_rank(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<R
         matches!(&tokens[index].token,
         Token::Word(word) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
     };
-    let mut depth = 0usize;
-    let mut rank = None;
-    for n in 0..positions.len() {
-        match tokens[positions[n]].token {
-            Token::LParen => depth += 1,
-            Token::RParen => depth = depth.saturating_sub(1),
+    let mut meta = ParsedQueryMeta::default();
+    let mut scopes = Vec::new();
+    let mut owner = None;
+    let mut removals = Vec::new();
+    for (n, &index) in positions.iter().enumerate() {
+        match &tokens[index].token {
+            Token::LParen => scopes.push(owner.take()),
+            Token::RParen => owner = scopes.pop().flatten(),
+            Token::Word(word) if word.keyword == Keyword::SELECT && word.quote_style.is_none() => {
+                owner = Some(tokens[index].span.start);
+            }
             _ => {}
         }
-        if n + 3 < positions.len()
-            && is_word(positions[n], "BY")
-            && is_word(positions[n + 1], "RANK")
-            && is_word(positions[n + 2], "WITH")
-            && is_word(positions[n + 3], "OPTION")
+        if n + 3 >= positions.len()
+            || !is_word(index, "BY")
+            || !is_word(positions[n + 1], "RANK")
+            || !is_word(positions[n + 2], "WITH")
+            || !is_word(positions[n + 3], "OPTION")
         {
-            if depth != 0 || rank.is_some() {
-                return Err(Error::unsupported(
-                    "nested or multiple BY RANK clauses are not implemented",
-                ));
-            }
-            rank = Some(n);
+            continue;
         }
+        let select = owner.ok_or_else(|| Error::unsupported("BY RANK requires SELECT LIMIT"))?;
+        let mut end = n + 4;
+        while end < positions.len()
+            && !matches!(
+                tokens[positions[end]].token,
+                Token::RParen | Token::SemiColon
+            )
+        {
+            end += 1;
+        }
+        let mode = rank_options(tokens, &positions[n + 4..end])?;
+        if meta.ranks.insert(select, mode).is_some() {
+            return Err(Error::unsupported("duplicate BY RANK clause"));
+        }
+        removals.push(index..=positions[end - 1]);
     }
-    let Some(n) = rank else {
-        return Ok(None);
-    };
-    let end = if positions
-        .last()
-        .is_some_and(|&i| tokens[i].token == Token::SemiColon)
-    {
-        positions.len() - 1
-    } else {
-        positions.len()
-    };
+    if !removals.is_empty() {
+        let mut remove = removals.into_iter().peekable();
+        let mut index = 0;
+        tokens.retain(|_| {
+            let keep = !remove.peek().is_some_and(|range| range.contains(&index));
+            if remove.peek().is_some_and(|range| *range.end() == index) {
+                remove.next();
+            }
+            index += 1;
+            keep
+        });
+    }
+    Ok(meta)
+}
+
+fn rank_options(tokens: &[TokenWithSpan], positions: &[usize]) -> Result<RankMode> {
+    if positions.is_empty() {
+        return Err(Error::unsupported("BY RANK requires options"));
+    }
+    let end = positions.len();
     let mut mode = RankMode::Default;
-    let mut i = n + 4;
+    let mut i = 0;
     while i < end {
         let value = match &tokens[positions[i]].token {
             Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value,
@@ -86,39 +110,7 @@ pub(super) fn normalize_rank(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<R
             i += 1;
         }
     }
-    if i == n + 4 {
-        return Err(Error::unsupported("BY RANK requires options"));
-    }
-    tokens.drain(positions[n]..positions[end - 1] + 1);
-    Ok(Some(mode))
-}
-
-const RANK_MODE_PRE: &str = "__mors_rank_mode_pre";
-const RANK_MODE_POST: &str = "__mors_rank_mode_post";
-const RANK_MODE_FORCE: &str = "__mors_rank_mode_force";
-const RANK_MODE_DEFAULT: &str = "__mors_rank_mode_default";
-
-pub(super) fn encode_rank_mode(query: &mut Query, mode: RankMode) {
-    let tag = match mode {
-        RankMode::Pre => RANK_MODE_PRE,
-        RankMode::Post => RANK_MODE_POST,
-        RankMode::Force => RANK_MODE_FORCE,
-        RankMode::Default => RANK_MODE_DEFAULT,
-    };
-    query.limit_by.push(Expr::Identifier(Ident::new(tag)));
-}
-
-pub(crate) fn rank_mode(query: &Query) -> Option<RankMode> {
-    match query.limit_by.as_slice() {
-        [Expr::Identifier(id)] if id.quote_style.is_none() => match id.value.as_str() {
-            RANK_MODE_PRE => Some(RankMode::Pre),
-            RANK_MODE_POST => Some(RankMode::Post),
-            RANK_MODE_FORCE => Some(RankMode::Force),
-            RANK_MODE_DEFAULT => Some(RankMode::Default),
-            _ => None,
-        },
-        _ => None,
-    }
+    Ok(mode)
 }
 
 // Preserve MATCH(alias.column) across sqlparser's Vec<Ident> AST boundary.
@@ -422,7 +414,7 @@ pub(super) fn normalize_scaled_math_function_tokens(tokens: &mut [TokenWithSpan]
 // sqlparser accepts CAST(... AS SIGNED), but not MO's optional INT/INTEGER.
 // Combine only the final type tokens inside a CAST. Conversely, sqlparser's
 // INT32 cast type is absent from MO's grammar and must fail at parsing, before
-// binding. Strings, projection aliases and persisted legacy SQL stay untouched.
+// binding. Strings and projection aliases stay untouched.
 pub(super) fn normalize_cast_integer_aliases(
     sql: &str,
     tokens: &mut Vec<TokenWithSpan>,

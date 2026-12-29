@@ -108,7 +108,7 @@ impl Session {
     /// rejected before they can acquire locks or commit side effects.
     pub fn validate_typed_select(&self, sql: &str, params: &[Cell]) -> Result<usize> {
         match crate::sql::compile(sql, params, false)? {
-            crate::sql::Command::Select(_, parameters) => Ok(parameters),
+            crate::sql::Command::Select(_, parameters, _) => Ok(parameters),
             _ => Err(Error::unsupported("typed_batch requires a SELECT result")),
         }
     }
@@ -750,7 +750,10 @@ impl Session {
                 self.local_input.borrow_mut().take().ok_or_else(|| {
                     Error::unsupported("LOAD DATA LOCAL requires a client stream")
                 })?;
-            source.input = Some(Mutex::new(reader));
+            source.input = Some(crate::lock_order::OrderedMutex::new(
+                crate::lock_order::LockLevel::LoadInput,
+                reader,
+            ));
         }
         let cte_checks = if matches!(
             &command,
@@ -955,11 +958,11 @@ impl Session {
             None
         };
         let lock_mode = match &command {
-            crate::sql::Command::Select(query, _) => crate::sql::select_lock_mode(query)?,
+            crate::sql::Command::Select(query, _, _) => crate::sql::select_lock_mode(query)?,
             _ => None,
         };
         let share = matches!(lock_mode, Some(sqlparser::ast::LockType::Share));
-        if share && let crate::sql::Command::Select(query, _) = &command {
+        if share && let crate::sql::Command::Select(query, _, _) = &command {
             select_lock::check_query(query, true)?;
             if self.remap_hint || !cte_checks.is_empty() {
                 return Err(crate::row_identity::unsupported());
@@ -970,7 +973,7 @@ impl Session {
         }
         let select_lock = !prepare
             && match &command {
-                crate::sql::Command::Select(query, _) => {
+                crate::sql::Command::Select(query, _, _) => {
                     lock_mode.is_some()
                         && matches!(query.body.as_ref(), sqlparser::ast::SetExpr::Select(_))
                         && !crate::sql::sources(query)?.is_empty()
@@ -987,7 +990,7 @@ impl Session {
         let lock_result =
             if select_lock && self.transaction_isolation() == TransactionIsolation::ReadCommitted {
                 (|| {
-                    if let crate::sql::Command::Select(query, _) = &command {
+                    if let crate::sql::Command::Select(query, _, _) = &command {
                         locked_reply = self.try_select_row_locks(query, &cte_checks, share)?;
                     }
                     if locked_reply.is_none() {
@@ -1013,7 +1016,7 @@ impl Session {
             return Err(error);
         }
         let like_patterns = crate::like::Patterns::default();
-        let load_variables: crate::load::LoadVariables = Default::default();
+        let load_variables = crate::load::new_variables();
         let regexp_patterns = crate::regexp::Patterns::default();
         let spill_budget = crate::context::SpillBudget::default();
         let protected_databases_global = self.engine.protected_databases_global(self.tenant);
@@ -1080,6 +1083,7 @@ impl Session {
             evaluation_cache: None,
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: Some(&spill_budget),
+            bound_slots_only: false,
             join_reorder_forbidden: false,
             binding_only: false,
             group_bindings: Some(&group_bindings),
@@ -1216,7 +1220,11 @@ impl Session {
                         roles::authorize(
                             &view,
                             principal,
-                            &crate::sql::Command::Select(query.clone(), parameters),
+                            &crate::sql::Command::Select(
+                                query.clone(),
+                                parameters,
+                                Default::default(),
+                            ),
                             &self.database,
                             self.secondary_roles,
                             &self.cancel,
@@ -1258,7 +1266,7 @@ impl Session {
                                         .engine
                                         .execution
                                         .select(
-                                            &query,
+                                            crate::sql::SelectInput::plain(&query),
                                             &view,
                                             system_tables,
                                             context,
@@ -1343,7 +1351,7 @@ impl Session {
                 }
                 crate::catalog_query::show_index(&view, &name, &self.database, prepare)
             }),
-            crate::sql::Command::Select(query, parameters) => {
+            crate::sql::Command::Select(query, parameters, meta) => {
                 if !prepare {
                     self.query_results.mark_select();
                 }
@@ -1368,7 +1376,10 @@ impl Session {
                     }
                     snapshot_query::at_read_point(
                         self,
-                        &query,
+                        crate::sql::SelectInput {
+                            query: &query,
+                            meta,
+                        },
                         point,
                         context,
                         prepare,
@@ -1401,48 +1412,8 @@ impl Session {
                         let bound = historical
                             .then(|| snapshot_query::bind(self, &view, &query, &cte_checks))
                             .transpose()?;
-                        if matches!(bound, Some(snapshot_query::Bindings::Legacy)) {
-                            crate::sql::validate_legacy_snapshot_query(&query)?;
-                            let (source, snapshot) =
-                                crate::snapshots::source(&query, &self.database)?
-                                    .ok_or_else(|| storage("missing legacy snapshot source"))?;
-                            let authorized = crate::snapshots::rewrite(&query, None)?;
-                            let command = crate::sql::Command::Select(authorized, parameters);
-                            view.check_system_table_visibility(&source)?;
-                            if let Some(principal) = &self.principal {
-                                roles::authorize(
-                                    &view,
-                                    principal,
-                                    &command,
-                                    &self.database,
-                                    self.secondary_roles,
-                                    &self.cancel,
-                                )?;
-                            }
-                            let internal =
-                                crate::snapshots::bind(&view, self.tenant, &source, &snapshot)?;
-                            let query = crate::snapshots::rewrite(&query, Some(&internal))?;
-                            let snapshot_view = view.with_tenant(crate::snapshots::INTERNAL_TENANT);
-                            let subqueries =
-                                subquery::Execution::for_select(self, &snapshot_view, context);
-                            let context = EvalContext {
-                                subqueries: Some(&subqueries),
-                                ..context
-                            };
-                            return crate::execute::route::Route::select_general_for_caller(
-                                &query,
-                                &snapshot_view,
-                                Some(self.engine.system_tables()),
-                                context,
-                                &self.cancel,
-                                prepare,
-                                None,
-                                column_sink,
-                            )
-                            .map(|(reply, _)| reply);
-                        }
                         let (query, cte_checks, view) = match &bound {
-                            Some(snapshot_query::Bindings::Named {
+                            Some(snapshot_query::Bindings {
                                 query,
                                 checks,
                                 sources,
@@ -1463,7 +1434,7 @@ impl Session {
                                     view.with_snapshot_relations(sources),
                                 )
                             }
-                            _ => (&query, cte_checks.as_slice(), view),
+                            None => (&query, cte_checks.as_slice(), view),
                         };
                         let epoch = epoch.filter(|_| !historical);
                         let checked_read_ctes = if !prepare && !historical && !self.remap_hint {
@@ -1507,7 +1478,7 @@ impl Session {
                         {
                             return select_source::select_with_sink(
                                 self,
-                                query,
+                                crate::sql::SelectInput { query, meta },
                                 &view,
                                 context,
                                 prepare,
@@ -1515,7 +1486,8 @@ impl Session {
                             )
                             .map(|(reply, _)| reply);
                         }
-                        let command = crate::sql::Command::Select(query.clone(), parameters);
+                        let command =
+                            crate::sql::Command::Select(query.clone(), parameters, meta.clone());
                         if let Some((name, _)) =
                             crate::table_privileges::target(&command, &self.database)?
                         {
@@ -1567,7 +1539,7 @@ impl Session {
                         }
                         if prepare {
                             return crate::execute::route::Route::describe_select(
-                                query,
+                                crate::sql::SelectInput { query, meta },
                                 &view,
                                 context,
                                 &self.cancel,
@@ -1575,7 +1547,7 @@ impl Session {
                             .map(|(reply, _)| reply);
                         }
                         self.engine.execution.select(
-                            query,
+                            crate::sql::SelectInput { query, meta },
                             &view,
                             self.engine.system_tables(),
                             context,
@@ -1645,28 +1617,18 @@ impl Session {
                         } else {
                             self.check_ctes(&cte_checks, &view, context)?;
                         }
-                        if let crate::sql::Command::CreateView(name, query, _) = &command
-                            && (crate::sql::is_multi(query)
-                                || crate::bind::has_subquery(query)
-                                || crate::sql::has_derived(query))
-                        {
-                            view_binding::authorize_create_subqueries(self, &view, query, context)?;
+                        if let crate::sql::Command::CreateView(name, query, _) = &command {
+                            view_binding::authorize_create_sources(self, &view, query, context)?;
                             let target = crate::schema::table_name(name, context.database)?;
-                            crate::views::validate_dependencies(
-                                query,
-                                &view,
-                                context.database,
-                                &target,
-                                &self.cancel,
-                            )?;
                             let subqueries = subquery::Execution::for_view(self, &view, context);
                             let context = EvalContext {
                                 subqueries: Some(&subqueries),
                                 ..context
                             };
-                            crate::views::bound_schema(
+                            crate::views::bind_definition(
                                 query,
                                 &view,
+                                &target,
                                 context,
                                 &self.cancel,
                                 crate::execute::route::Route::bind_query,
@@ -1853,7 +1815,7 @@ impl Session {
                             self.check_ctes(&cte_checks, &view, context)?;
                         }
                         if let crate::sql::Command::CreateView(_, query, _) = &command {
-                            view_binding::authorize_create_subqueries(self, &view, query, context)?;
+                            view_binding::authorize_create_sources(self, &view, query, context)?;
                         }
                         let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
                             subquery::Execution::for_view(self, &view, context)
@@ -1989,7 +1951,7 @@ impl Session {
                     }
                     let generation_context = context;
                     if let crate::sql::Command::CreateView(_, query, _) = &command {
-                        view_binding::authorize_create_subqueries(self, &view, query, context)?;
+                        view_binding::authorize_create_sources(self, &view, query, context)?;
                     }
                     let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
                         subquery::Execution::for_view(self, &view, context)

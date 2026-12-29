@@ -1,7 +1,6 @@
 //! Compact binary spill codecs, partitioned temp files, and external sort runs.
-use std::collections::BinaryHeap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -149,12 +148,44 @@ impl Drop for SpillDir {
     }
 }
 
+// A merge admits all of its buffers together before opening any files.
+// Other operators can trade smaller buffers for progress on a tight budget.
+enum BufferBudget<'a> {
+    Query(&'a Budget),
+    Merge(&'a mut Reservation),
+}
+
+impl BufferBudget<'_> {
+    fn reserve(self, mut capacity: usize, record: usize) -> Result<(usize, Reservation)> {
+        let minimum = record.max(4096);
+        match self {
+            Self::Merge(ticket) => Ok((capacity, ticket.split(capacity)?)),
+            Self::Query(budget) => loop {
+                match budget.reserve(capacity) {
+                    Ok(ticket) => return Ok((capacity, ticket)),
+                    Err(_) if capacity > minimum => capacity = (capacity / 2).max(minimum),
+                    Err(error) => return Err(error),
+                }
+            },
+        }
+    }
+}
+
+pub(super) struct PartitionReader {
+    input: BufReader<File>,
+    // Both allocations share one reservation. The writer determines the
+    // record bound, never an untrusted length read from the file.
+    record: Box<[u8]>,
+    remaining: usize,
+    bytes_left: usize,
+    _ticket: Reservation,
+}
+
 struct PartitionFile {
     path: PathBuf,
-    writer: Option<BufWriter<File>>,
-    writer_budget: Option<Reservation>,
-    buffer_bytes: usize,
+    writer: Option<(BufWriter<File>, Reservation)>,
     rows: usize,
+    max_record: usize,
     reservation: SpillReservation,
     created: bool,
 }
@@ -164,85 +195,79 @@ impl PartitionFile {
         Self {
             path,
             writer: None,
-            writer_budget: None,
-            buffer_bytes: PARTITION_BUFFER_BYTES,
             rows: 0,
+            max_record: 0,
             reservation: SpillReservation::empty(),
             created: false,
         }
     }
 
-    fn write_bytes_budgeted(&mut self, bytes: &[u8], budget: Option<&Budget>) -> Result<()> {
-        self.reservation.grow(bytes.len())?;
-        if self.writer.is_none() {
+    fn write_record(
+        &mut self,
+        record: &[u8],
+        capacity: usize,
+        budget: BufferBudget<'_>,
+    ) -> Result<()> {
+        let len = u32::try_from(record.len())
+            .map_err(|_| Error::resource("spill record exceeds 4 GiB"))?;
+        let (writer, _) = if let Some(writer) = self.writer.as_mut() {
+            writer
+        } else {
+            let (capacity, ticket) = budget.reserve(capacity, 0)?;
             let file = create_private_file(&self.path)?;
             self.created = true;
-            let (cap, ticket) = if let Some(budget) = budget {
-                let mut target = self.buffer_bytes.max(4096);
-                let mut reserved = None;
-                while target >= 4096 {
-                    if let Ok(res) = budget.reserve(target) {
-                        reserved = Some((target, res));
-                        break;
-                    }
-                    if target == 4096 {
-                        break;
-                    }
-                    target = (target / 2).max(4096);
-                }
-                match reserved {
-                    Some((cap, res)) => (cap, Some(res)),
-                    None => (4096, None),
-                }
-            } else {
-                (self.buffer_bytes, None)
-            };
-            self.writer_budget = ticket;
-            let mut writer = BufWriter::with_capacity(cap, file);
+            let mut writer = BufWriter::with_capacity(capacity, file);
             writer
                 .write_all(&SPILL_MAGIC)
                 .map_err(|e| temporary("spill partition write failed", e))?;
-            self.writer = Some(writer);
-        }
-        self.writer
-            .as_mut()
-            .unwrap()
-            .write_all(bytes)
-            .map_err(|e| temporary("spill partition write failed", e))
-    }
-
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        self.write_bytes_budgeted(bytes, None)
+            self.writer.insert((writer, ticket))
+        };
+        self.reservation.grow(4 + record.len())?;
+        writer
+            .write_all(&len.to_le_bytes())
+            .and_then(|()| writer.write_all(record))
+            .map_err(|e| temporary("spill partition write failed", e))?;
+        self.rows += 1;
+        self.max_record = self.max_record.max(record.len());
+        Ok(())
     }
 
     fn finish_writer(&mut self) -> Result<()> {
-        if let Some(mut writer) = self.writer.take() {
-            let res = writer
-                .flush()
-                .map_err(|e| temporary("spill partition flush failed", e));
-            self.writer_budget = None;
-            res?;
-        } else {
-            self.writer_budget = None;
+        if let Some((mut writer, _ticket)) = self.writer.take() {
+            let result = writer.flush();
+            drop(writer);
+            result.map_err(|e| temporary("spill partition flush failed", e))?;
         }
         Ok(())
     }
 
-    fn open_reader(&mut self) -> Result<Option<BufReader<File>>> {
-        self.finish_writer()?;
-        self.open_finished_reader()
+    fn reader_bytes(&self) -> usize {
+        PARTITION_BUFFER_BYTES.max(self.max_record)
     }
 
-    fn open_finished_reader(&self) -> Result<Option<BufReader<File>>> {
-        debug_assert!(self.writer.is_none());
+    fn open_finished_reader(&self, budget: BufferBudget<'_>) -> Result<Option<PartitionReader>> {
+        if self.writer.is_some() {
+            return Err(temporary(
+                "spill partition read failed",
+                "writer is still open",
+            ));
+        }
         if !self.created || self.rows == 0 {
             return Ok(None);
         }
+        let (capacity, ticket) = budget.reserve(self.reader_bytes(), self.max_record)?;
         let file =
             File::open(&self.path).map_err(|e| temporary("spill partition open failed", e))?;
-        let mut reader = BufReader::with_capacity(PARTITION_BUFFER_BYTES, file);
+        let size = file
+            .metadata()
+            .map_err(|e| temporary("spill partition stat failed", e))?
+            .len();
+        if size != (SPILL_MAGIC.len() + self.reservation.bytes) as u64 {
+            return Err(temporary("spill partition", "file length mismatch"));
+        }
+        let mut input = BufReader::with_capacity(capacity - self.max_record, file);
         let mut magic = [0u8; 4];
-        reader
+        input
             .read_exact(&mut magic)
             .map_err(|e| temporary("spill partition header read failed", e))?;
         if magic != SPILL_MAGIC {
@@ -252,15 +277,20 @@ impl PartitionFile {
                 "corrupt execution spill partition header",
             ));
         }
-        Ok(Some(reader))
+        Ok(Some(PartitionReader {
+            input,
+            record: vec![0; self.max_record].into_boxed_slice(),
+            remaining: self.rows,
+            bytes_left: self.reservation.bytes,
+            _ticket: ticket,
+        }))
     }
 
     fn remove(&mut self) {
-        if let Some(writer) = self.writer.take() {
+        if let Some((writer, _ticket)) = self.writer.take() {
             let (file, _) = writer.into_parts();
             drop(file);
         }
-        self.writer_budget = None;
         if self.created {
             let _ = std::fs::remove_file(&self.path);
             self.created = false;
@@ -279,11 +309,11 @@ pub(super) struct HashPartitions {
     _dir: SpillDir,
     files: Vec<PartitionFile>,
     total_bytes: usize,
-    budget: Option<Budget>,
+    budget: Budget,
 }
 
 impl HashPartitions {
-    pub(super) fn new(prefix: &str, count: usize) -> Result<Self> {
+    pub(super) fn new(prefix: &str, count: usize, budget: &Budget) -> Result<Self> {
         let dir = SpillDir::new(prefix)?;
         let mut files = Vec::with_capacity(count);
         for index in 0..count {
@@ -293,22 +323,16 @@ impl HashPartitions {
             _dir: dir,
             files,
             total_bytes: 0,
-            budget: None,
+            budget: budget.clone(),
         })
     }
 
-    pub(super) fn with_budget(mut self, budget: &Budget) -> Self {
-        self.budget = Some(budget.clone());
-        self
+    pub(super) fn write_record(&mut self, part: usize, record: &[u8]) -> Result<()> {
+        self.write_buffered(part, record, PARTITION_BUFFER_BYTES)
     }
 
-    pub(super) fn write_record(&mut self, part: usize, record: &[u8]) -> Result<()> {
-        let len = u32::try_from(record.len())
-            .map_err(|_| Error::resource("spill record exceeds 4 GiB"))?;
-        let file = &mut self.files[part];
-        file.write_bytes_budgeted(&len.to_le_bytes(), self.budget.as_ref())?;
-        file.write_bytes_budgeted(record, self.budget.as_ref())?;
-        file.rows += 1;
+    fn write_buffered(&mut self, part: usize, record: &[u8], capacity: usize) -> Result<()> {
+        self.files[part].write_record(record, capacity, BufferBudget::Query(&self.budget))?;
         self.total_bytes = self.total_bytes.saturating_add(4 + record.len());
         Ok(())
     }
@@ -321,11 +345,10 @@ impl HashPartitions {
         record: &[u8],
         buffer_bytes: usize,
     ) -> Result<u32> {
-        let file = &mut self.files[part];
-        file.buffer_bytes = buffer_bytes;
+        let file = &self.files[part];
         let offset = u32::try_from(SPILL_MAGIC.len() + file.reservation.bytes)
             .map_err(|_| Error::resource("spill offset overflow"))?;
-        self.write_record(part, record)?;
+        self.write_buffered(part, record, buffer_bytes)?;
         Ok(offset)
     }
 
@@ -336,7 +359,7 @@ impl HashPartitions {
         out: &mut Vec<u8>,
         max_len: usize,
     ) -> Result<()> {
-        let writer = self.files[part]
+        let (writer, _) = self.files[part]
             .writer
             .as_mut()
             .ok_or_else(|| temporary("spill lookup", "missing writer"))?;
@@ -379,6 +402,16 @@ impl HashPartitions {
         file.set_len(file.metadata().unwrap().len() - cut).unwrap();
     }
 
+    #[cfg(test)]
+    pub(super) fn replace_record_length_for_test(&self, part: usize, len: u32) {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&self.files[part].path)
+            .unwrap();
+        file.write_all_at(&len.to_le_bytes(), SPILL_MAGIC.len() as u64)
+            .unwrap();
+    }
+
     pub(super) fn partition_rows(&self, part: usize) -> usize {
         self.files[part].rows
     }
@@ -387,12 +420,8 @@ impl HashPartitions {
         self.files.iter().filter(|f| f.rows > 0).count()
     }
 
-    pub(super) fn open_partition(&mut self, part: usize) -> Result<Option<BufReader<File>>> {
-        self.files[part].open_reader()
-    }
-
-    pub(super) fn open_finished_partition(&self, part: usize) -> Result<Option<BufReader<File>>> {
-        self.files[part].open_finished_reader()
+    pub(super) fn open_partition(&self, part: usize) -> Result<Option<PartitionReader>> {
+        self.files[part].open_finished_reader(BufferBudget::Query(&self.budget))
     }
 
     pub(super) fn remove_partition(&mut self, part: usize) {
@@ -400,78 +429,34 @@ impl HashPartitions {
     }
 }
 
-pub(super) fn read_record(reader: &mut BufReader<File>, out: &mut Vec<u8>) -> Result<bool> {
-    if reader
-        .fill_buf()
-        .map_err(|e| temporary("spill record length read failed", e))?
-        .is_empty()
-    {
-        return Ok(false);
+pub(super) fn read_record(reader: &mut PartitionReader) -> Result<Option<&[u8]>> {
+    if reader.remaining == 0 {
+        return Ok(None);
     }
-    let mut len_buf = [0u8; 4];
+    let mut header = [0; 4];
     reader
-        .read_exact(&mut len_buf)
+        .input
+        .read_exact(&mut header)
         .map_err(|e| temporary("spill record length read failed", e))?;
-    let len = u32::from_le_bytes(len_buf) as usize;
-    out.resize(len, 0);
+    let len = u32::from_le_bytes(header) as usize;
+    let invalid = || temporary("spill partition", "invalid record length");
+    let after = reader.bytes_left.checked_sub(4 + len).ok_or_else(invalid)?;
+    if after < 4 * (reader.remaining - 1) || (reader.remaining == 1 && after != 0) {
+        return Err(invalid());
+    }
+    let record = reader.record.get_mut(..len).ok_or_else(invalid)?;
     reader
-        .read_exact(out)
+        .input
+        .read_exact(record)
         .map_err(|e| temporary("spill record payload read failed", e))?;
-    Ok(true)
+    reader.remaining -= 1;
+    reader.bytes_left = after;
+    Ok(Some(record))
 }
 
 pub(super) fn encode_cell(value: &Cell, out: &mut Vec<u8>) -> Result<()> {
-    match value {
-        Cell::Null => out.push(0),
-        Cell::Int(v) => {
-            out.push(1);
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        Cell::UInt(v) => {
-            out.push(2);
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        Cell::Float(v) => {
-            out.push(3);
-            out.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-        Cell::Decimal(s) => encode_str_cell(4, s, out)?,
-        Cell::Date(s) => encode_str_cell(5, s, out)?,
-        Cell::DateTime(s) => encode_str_cell(6, s, out)?,
-        Cell::Timestamp(s) => encode_str_cell(7, s, out)?,
-        Cell::Time(v) => {
-            out.push(8);
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        Cell::Json(s) => encode_str_cell(9, s, out)?,
-        Cell::Text(s) => encode_str_cell(10, s, out)?,
-        Cell::Binary(b) => {
-            out.push(11);
-            let len =
-                u32::try_from(b.len()).map_err(|_| Error::resource("spill binary overflow"))?;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(b);
-        }
-        Cell::Vector(v) => {
-            out.push(12);
-            let len =
-                u32::try_from(v.len()).map_err(|_| Error::resource("spill vector overflow"))?;
-            out.extend_from_slice(&len.to_le_bytes());
-            for item in v {
-                out.extend_from_slice(&item.to_bits().to_le_bytes());
-            }
-        }
-        Cell::Vector64(v) => {
-            out.push(13);
-            let len =
-                u32::try_from(v.len()).map_err(|_| Error::resource("spill vector overflow"))?;
-            out.extend_from_slice(&len.to_le_bytes());
-            for item in v {
-                out.extend_from_slice(&item.to_bits().to_le_bytes());
-            }
-        }
-    }
-    Ok(())
+    // Keep row decimal text byte-for-byte, including trailing zeros.
+    encode_batch_value(BatchValue::borrow_cell(value), out)
 }
 
 pub(super) fn encode_batch_value(value: BatchValue<'_>, out: &mut Vec<u8>) -> Result<()> {
@@ -507,7 +492,41 @@ pub(super) fn encode_batch_value(value: BatchValue<'_>, out: &mut Vec<u8>) -> Re
             out.push(15);
             out.extend_from_slice(&days.to_le_bytes());
         }
-        BatchValue::Cell(cell) => encode_cell(cell, out)?,
+        BatchValue::Json(s) => encode_str_cell(9, s, out)?,
+        BatchValue::DateTimeMicros(t) | BatchValue::TimestampMicros(t) => {
+            out.push(if matches!(value, BatchValue::DateTimeMicros(_)) {
+                6
+            } else {
+                7
+            });
+            out.extend_from_slice(&26u32.to_le_bytes());
+            out.extend_from_slice(&crate::timestamp::calendar_bytes(t));
+        }
+        BatchValue::Binary(b) => {
+            out.push(11);
+            let len =
+                u32::try_from(b.len()).map_err(|_| Error::resource("spill binary overflow"))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        BatchValue::Vector(v) => {
+            out.push(12);
+            let len =
+                u32::try_from(v.len()).map_err(|_| Error::resource("spill vector overflow"))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            for item in v {
+                out.extend_from_slice(&item.to_bits().to_le_bytes());
+            }
+        }
+        BatchValue::Vector64(v) => {
+            out.push(13);
+            let len =
+                u32::try_from(v.len()).map_err(|_| Error::resource("spill vector overflow"))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            for item in v {
+                out.extend_from_slice(&item.to_bits().to_le_bytes());
+            }
+        }
     }
     Ok(())
 }
@@ -553,6 +572,13 @@ impl<'a> Cursor<'a> {
         Ok(slice)
     }
 
+    pub(super) fn finish(&self) -> Result<()> {
+        if self.offset != self.bytes.len() {
+            return Err(temporary("spill partition", "trailing record bytes"));
+        }
+        Ok(())
+    }
+
     pub(super) fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
@@ -571,6 +597,31 @@ impl<'a> Cursor<'a> {
 
     pub(super) fn i128(&mut self) -> Result<i128> {
         Ok(i128::from_le_bytes(self.take(16)?.try_into().unwrap()))
+    }
+
+    fn fixed_decimal(&mut self) -> Result<FixedDecimal> {
+        let coefficient = self.i128()?;
+        let scale = self.u64()?;
+        // The SQL type permits at most 65 fractional digits. Formatting
+        // must never allocate a buffer of a size taken directly from disk.
+        if scale > 65 {
+            return Err(temporary("spill record", "invalid decimal scale"));
+        }
+        Ok(FixedDecimal {
+            coefficient,
+            scale: scale as usize,
+        })
+    }
+
+    fn date_days(&mut self) -> Result<i32> {
+        use chrono::Datelike;
+        let days = self.i32()?;
+        if !chrono::NaiveDate::from_num_days_from_ce_opt(days)
+            .is_some_and(|date| (0..=9999).contains(&date.year()))
+        {
+            return Err(temporary("spill record", "invalid date days"));
+        }
+        Ok(days)
     }
 
     pub(super) fn decode_cell(&mut self) -> Result<Cell> {
@@ -622,15 +673,8 @@ impl<'a> Cursor<'a> {
                 }
                 Cell::Vector64(out)
             }
-            14 => {
-                let coefficient = self.i128()?;
-                let scale = self.u64()? as usize;
-                FixedDecimal { coefficient, scale }.into_cell()
-            }
-            15 => {
-                let days = self.i32()?;
-                BatchValue::DateDays(days).into_cell()
-            }
+            14 => self.fixed_decimal()?.into_cell(),
+            15 => BatchValue::DateDays(self.date_days()?).into_cell(),
             _ => return Err(Error::new(1105, "HY000", "unknown spill cell tag")),
         })
     }
@@ -642,40 +686,40 @@ impl<'a> Cursor<'a> {
                 0 => BatchValue::Null,
                 1 => BatchValue::Int(self.u64()? as i64),
                 2 => BatchValue::UInt(self.u64()?),
-                4 => {
+                3 => BatchValue::Float(f64::from_bits(self.u64()?)),
+                4..=7 | 9 | 10 => {
                     let len = self.u32()? as usize;
                     let s = std::str::from_utf8(self.take(len)?)
                         .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill"))?;
-                    BatchValue::DecimalText(s)
+                    match tag {
+                        4 => BatchValue::DecimalText(s),
+                        5 => BatchValue::Date(s),
+                        6 => BatchValue::DateTime(s),
+                        7 => BatchValue::Timestamp(s),
+                        9 => BatchValue::Json(s),
+                        _ => BatchValue::Text(s),
+                    }
                 }
-                5 => {
+                8 => BatchValue::Time(self.u64()? as i64),
+                11 => {
                     let len = self.u32()? as usize;
-                    let s = std::str::from_utf8(self.take(len)?)
-                        .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill"))?;
-                    BatchValue::Date(s)
+                    BatchValue::Binary(self.take(len)?)
                 }
-                10 => {
-                    let len = self.u32()? as usize;
-                    let s = std::str::from_utf8(self.take(len)?)
-                        .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill"))?;
-                    BatchValue::Text(s)
-                }
-                14 => {
-                    let coefficient = self.i128()?;
-                    let scale = self.u64()? as usize;
-                    BatchValue::Decimal(FixedDecimal { coefficient, scale })
-                }
-                15 => BatchValue::DateDays(self.i32()?),
-                other => {
-                    self.offset -= 1;
-                    let cell = self.decode_cell()?;
-                    let _ = other;
-                    batch.push_projected_exec_value(col, &cell)?;
+                12 | 13 => {
+                    let count = self.u32()? as usize;
+                    let len = count
+                        .checked_mul(if tag == 12 { 4 } else { 8 })
+                        .ok_or_else(|| Error::new(1105, "HY000", "corrupt spill vector"))?;
+                    batch.push_vector_bytes(col, tag == 13, self.take(len)?)?;
                     continue;
                 }
+                14 => BatchValue::Decimal(self.fixed_decimal()?),
+                15 => BatchValue::DateDays(self.date_days()?),
+                _ => return Err(Error::new(1105, "HY000", "unknown spill cell tag")),
             };
             batch.push_projected_fixed(col, val)?;
         }
+        self.finish()?;
         batch.finish_projected_row();
         Ok(())
     }
@@ -704,33 +748,38 @@ impl ExternalSortRuns {
         self.runs.len()
     }
 
-    pub(super) fn write_run(&mut self, rows: Vec<(Vec<Cell>, Vec<Cell>)>) -> Result<()> {
+    pub(super) fn write_run<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = (&'a [Cell], &'a [Cell])>,
+        budget: &Budget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let path = self.dir.file_path(&format!("run{}.bin", self.runs.len()));
         let mut file = PartitionFile::new(path);
         let mut buf = Vec::with_capacity(256);
         for (keys, row) in rows {
-            buf.clear();
-            let klen = u32::try_from(keys.len())
-                .map_err(|_| Error::resource("sort key length overflow"))?;
-            buf.extend_from_slice(&klen.to_le_bytes());
-            for k in &keys {
-                encode_cell(k, &mut buf)?;
-            }
-            let rlen = u32::try_from(row.len())
-                .map_err(|_| Error::resource("sort row length overflow"))?;
-            buf.extend_from_slice(&rlen.to_le_bytes());
-            for c in &row {
-                encode_cell(c, &mut buf)?;
-            }
-            let rec_len = u32::try_from(buf.len())
-                .map_err(|_| Error::resource("sort record exceeds 4 GiB"))?;
-            file.write_bytes(&rec_len.to_le_bytes())?;
-            file.write_bytes(&buf)?;
-            file.rows += 1;
+            check_cancel(cancel)?;
+            Self::encode_entry(keys, row, &mut buf)?;
+            file.write_record(&buf, PARTITION_BUFFER_BYTES, BufferBudget::Query(budget))?;
             self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
         }
         file.finish_writer()?;
-        self.runs.push(file);
+        if file.rows > 0 {
+            self.runs.push(file);
+        }
+        Ok(())
+    }
+
+    fn encode_entry(keys: &[Cell], row: &[Cell], buf: &mut Vec<u8>) -> Result<()> {
+        buf.clear();
+        for cells in [keys, row] {
+            let len = u32::try_from(cells.len())
+                .map_err(|_| Error::resource("sort entry length overflow"))?;
+            buf.extend_from_slice(&len.to_le_bytes());
+            for cell in cells {
+                encode_cell(cell, buf)?;
+            }
+        }
         Ok(())
     }
 
@@ -751,167 +800,166 @@ impl ExternalSortRuns {
         cancel: &AtomicBool,
         emit: impl FnMut(Vec<Cell>, Vec<Cell>) -> Result<()>,
     ) -> Result<()> {
-        const MAX_MERGE_WAY: usize = 64;
         let mut next_run_id = self.runs.len();
-
-        while self.runs.len() > 1 {
-            let cap = self.runs.len().min(MAX_MERGE_WAY);
-            let mut way = cap;
-            let mut ticket = None;
-            while way >= 2 {
-                let extra_writer = usize::from(way < self.runs.len());
-                let need = way
-                    .saturating_add(extra_writer)
-                    .saturating_mul(PARTITION_BUFFER_BYTES);
-                if let Ok(res) = budget.reserve(need) {
-                    ticket = Some(res);
+        while !self.runs.is_empty() {
+            // run_idx breaks ties, so never put a merged prefix behind a later
+            // run. Consume adjacent groups into a separate, ordered next pass.
+            let mut current = std::mem::take(&mut self.runs).into_iter();
+            loop {
+                check_cancel(cancel)?;
+                let remaining = current.len();
+                if remaining < 2 && !self.runs.is_empty() {
+                    self.runs.extend(current);
                     break;
                 }
-                if way == 2 {
-                    break;
+                let (way, mut buffers) =
+                    Self::reserve_merge(current.as_slice(), self.runs.is_empty(), budget)?;
+                if self.runs.is_empty() && way == remaining {
+                    return Self::merge_batch(current.collect(), buffers, directions, cancel, emit);
                 }
-                way = (way / 2).max(2);
+                let batch = current.by_ref().take(way).collect();
+                let path = self.dir.file_path(&format!("run{next_run_id}.bin"));
+                next_run_id += 1;
+                let mut merged = PartitionFile::new(path);
+                let mut buf = Vec::with_capacity(256);
+                let mut writer = buffers.split(PARTITION_BUFFER_BYTES)?;
+                Self::merge_batch(batch, buffers, directions, cancel, |keys, row| {
+                    Self::encode_entry(&keys, &row, &mut buf)?;
+                    merged.write_record(
+                        &buf,
+                        PARTITION_BUFFER_BYTES,
+                        BufferBudget::Merge(&mut writer),
+                    )?;
+                    self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
+                    Ok(())
+                })?;
+                merged.finish_writer()?;
+                self.runs.push(merged);
             }
-            if way == self.runs.len() {
-                let _ticket = match ticket {
-                    Some(res) => res,
-                    None => budget.reserve(way.saturating_mul(PARTITION_BUFFER_BYTES))?,
-                };
-                return Self::merge_batch(self.runs, directions, cancel, emit);
-            }
-            let _ticket = match ticket {
-                Some(res) => res,
-                None => {
-                    budget.reserve(way.saturating_add(1).saturating_mul(PARTITION_BUFFER_BYTES))?
-                }
-            };
-            let batch: Vec<PartitionFile> = self.runs.drain(..way).collect();
-            let path = self.dir.file_path(&format!("run{next_run_id}.bin"));
-            next_run_id += 1;
-            let mut merged = PartitionFile::new(path);
-            let mut buf = Vec::with_capacity(256);
-            Self::merge_batch(batch, directions, cancel, |keys, row| {
-                buf.clear();
-                let klen = u32::try_from(keys.len())
-                    .map_err(|_| Error::resource("sort key length overflow"))?;
-                buf.extend_from_slice(&klen.to_le_bytes());
-                for k in &keys {
-                    encode_cell(k, &mut buf)?;
-                }
-                let rlen = u32::try_from(row.len())
-                    .map_err(|_| Error::resource("sort row length overflow"))?;
-                buf.extend_from_slice(&rlen.to_le_bytes());
-                for c in &row {
-                    encode_cell(c, &mut buf)?;
-                }
-                let rec_len = u32::try_from(buf.len())
-                    .map_err(|_| Error::resource("sort record exceeds 4 GiB"))?;
-                merged.write_bytes(&rec_len.to_le_bytes())?;
-                merged.write_bytes(&buf)?;
-                merged.rows += 1;
-                self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
-                Ok(())
-            })?;
-            merged.finish_writer()?;
-            self.runs.push(merged);
         }
+        Ok(())
+    }
 
-        if self.runs.is_empty() {
-            return Ok(());
+    fn reserve_merge(
+        runs: &[PartitionFile],
+        can_finish: bool,
+        budget: &Budget,
+    ) -> Result<(usize, Reservation)> {
+        const MAX_MERGE_WAY: usize = 64;
+        let mut way = runs.len().min(MAX_MERGE_WAY);
+        loop {
+            let writer = usize::from(!can_finish || way < runs.len()) * PARTITION_BUFFER_BYTES;
+            let readers = runs[..way]
+                .iter()
+                .map(PartitionFile::reader_bytes)
+                .sum::<usize>();
+            match budget.reserve(readers + writer) {
+                Ok(ticket) => return Ok((way, ticket)),
+                Err(_) if way > 2 => way = (way / 2).max(2),
+                Err(error) => return Err(error),
+            }
         }
-        let _ticket = budget.reserve(PARTITION_BUFFER_BYTES)?;
-        Self::merge_batch(self.runs, directions, cancel, emit)
     }
 
     fn merge_batch(
         mut runs: Vec<PartitionFile>,
+        mut buffers: Reservation,
         directions: &[SortDirection],
         cancel: &AtomicBool,
         mut emit: impl FnMut(Vec<Cell>, Vec<Cell>) -> Result<()>,
     ) -> Result<()> {
-        struct HeapItem<'a> {
+        struct RunHead {
             run_idx: usize,
             keys: Vec<Cell>,
             row: Vec<Cell>,
-            directions: &'a [SortDirection],
         }
-        impl Eq for HeapItem<'_> {}
-        impl PartialEq for HeapItem<'_> {
-            fn eq(&self, other: &Self) -> bool {
-                self.run_idx == other.run_idx && self.keys == other.keys
-            }
-        }
-        impl Ord for HeapItem<'_> {
-            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                // Reverse ordering for BinaryHeap min-heap.
-                for ((a, &dir), b) in self.keys.iter().zip(self.directions).zip(&other.keys) {
-                    if let Ok(ord) = compare_sort_values(a, b, dir)
-                        && ord != std::cmp::Ordering::Equal
-                    {
-                        return ord.reverse();
-                    }
+
+        // Sorting keys is fallible. Heapify once, then only the head of
+        // the winning run changes. Never expose a winner after a failed
+        // comparison or treat the failure as a tie.
+        let before = |a: &RunHead, b: &RunHead| -> Result<bool> {
+            for ((left, right), &dir) in a.keys.iter().zip(&b.keys).zip(directions) {
+                let order = compare_sort_values(left, right, dir)?;
+                if !order.is_eq() {
+                    return Ok(order.is_lt());
                 }
-                other.run_idx.cmp(&self.run_idx)
             }
-        }
-        impl PartialOrd for HeapItem<'_> {
-            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-                Some(self.cmp(other))
+            Ok(a.run_idx < b.run_idx)
+        };
+        let sift_down = |heap: &mut [RunHead], mut root: usize| -> Result<()> {
+            while root * 2 + 1 < heap.len() {
+                let mut child = root * 2 + 1;
+                if child + 1 < heap.len() && before(&heap[child + 1], &heap[child])? {
+                    child += 1;
+                }
+                if !before(&heap[child], &heap[root])? {
+                    break;
+                }
+                heap.swap(child, root);
+                root = child;
             }
-        }
+            Ok(())
+        };
 
         let decode_entry = |buf: &[u8]| -> Result<(Vec<Cell>, Vec<Cell>)> {
             let mut cur = Cursor::new(buf);
             let klen = cur.u32()? as usize;
+            if klen != directions.len() || klen > buf.len() - cur.offset {
+                return Err(temporary("sort spill", "invalid key count"));
+            }
             let mut keys = Vec::with_capacity(klen);
             for _ in 0..klen {
                 keys.push(cur.decode_cell()?);
             }
             let rlen = cur.u32()? as usize;
+            if rlen > buf.len() - cur.offset {
+                return Err(temporary("sort spill", "invalid row width"));
+            }
             let mut row = Vec::with_capacity(rlen);
             for _ in 0..rlen {
                 row.push(cur.decode_cell()?);
             }
+            cur.finish()?;
             Ok((keys, row))
         };
 
-        let mut readers: Vec<Option<BufReader<File>>> = Vec::with_capacity(runs.len());
-        let mut buf = Vec::new();
-        let mut heap = BinaryHeap::with_capacity(runs.len());
-        for (idx, file) in runs.iter_mut().enumerate() {
-            let mut reader = file.open_reader()?;
+        let mut readers = Vec::with_capacity(runs.len());
+        let mut heap = Vec::with_capacity(runs.len());
+        for (idx, file) in runs.iter().enumerate() {
+            check_cancel(cancel)?;
+            let mut reader = file.open_finished_reader(BufferBudget::Merge(&mut buffers))?;
             if let Some(r) = reader.as_mut()
-                && read_record(r, &mut buf)?
+                && let Some(buf) = read_record(r)?
             {
-                let (keys, row) = decode_entry(&buf)?;
-                heap.push(HeapItem {
+                let (keys, row) = decode_entry(buf)?;
+                heap.push(RunHead {
                     run_idx: idx,
                     keys,
                     row,
-                    directions,
                 });
             }
             readers.push(reader);
         }
-
-        while let Some(item) = heap.pop() {
+        for root in (0..heap.len() / 2).rev() {
+            sift_down(&mut heap, root)?;
+        }
+        while let Some(head) = heap.first_mut() {
             check_cancel(cancel)?;
-            emit(item.keys, item.row)?;
-            let idx = item.run_idx;
-            if let Some(r) = readers[idx].as_mut() {
-                if read_record(r, &mut buf)? {
-                    let (keys, row) = decode_entry(&buf)?;
-                    heap.push(HeapItem {
-                        run_idx: idx,
-                        keys,
-                        row,
-                        directions,
-                    });
-                } else {
-                    readers[idx] = None;
-                    runs[idx].remove();
-                }
+            let idx = head.run_idx;
+            emit(
+                std::mem::take(&mut head.keys),
+                std::mem::take(&mut head.row),
+            )?;
+            if let Some(reader) = readers[idx].as_mut()
+                && let Some(buf) = read_record(reader)?
+            {
+                (head.keys, head.row) = decode_entry(buf)?;
+            } else {
+                readers[idx] = None;
+                runs[idx].remove();
+                heap.swap_remove(0);
             }
+            sift_down(&mut heap, 0)?;
         }
         Ok(())
     }

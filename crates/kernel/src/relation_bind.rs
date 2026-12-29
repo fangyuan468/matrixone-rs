@@ -7,7 +7,6 @@ use std::ops::ControlFlow;
 
 struct Source {
     name: Option<String>,
-    table: Option<Ident>,
     origin: Option<std::sync::Arc<TableFactor>>,
 }
 
@@ -15,14 +14,13 @@ struct Source {
 enum QualifiedColumnMode {
     Unqualify,
     Preserve,
-    Persist,
 }
 
 impl Source {
     fn new(table: Option<&TableWithJoins>) -> Result<Self> {
-        let (name, persistent_table) = if let Some(table) = table {
+        let name = if let Some(table) = table {
             if let Some(series) = crate::series::source(table)? {
-                (Some(series.alias), None)
+                Some(series.alias)
             } else {
                 match &table.relation {
                     TableFactor::Derived {
@@ -30,7 +28,7 @@ impl Source {
                         alias,
                         ..
                     } if table.joins.is_empty() => {
-                        (alias.as_ref().map(|alias| alias.name.value.clone()), None)
+                        alias.as_ref().map(|alias| alias.name.value.clone())
                     }
                     _ => {
                         let name = relation(table)?;
@@ -44,16 +42,15 @@ impl Source {
                             .ok_or_else(|| Error::unsupported("empty relation name"))?
                             .value
                             .clone();
-                        (Some(source), name.0.last().cloned())
+                        Some(source)
                     }
                 }
             }
         } else {
-            (None, None)
+            None
         };
         Ok(Self {
             name,
-            table: persistent_table,
             origin: table.map(|table| std::sync::Arc::new(table.relation.clone())),
         })
     }
@@ -93,13 +90,8 @@ impl Source {
         )
     }
 
-    fn order_expression(&self, expression: &mut Expr, remove_alias: bool) -> Result<bool> {
-        let mode = if remove_alias {
-            QualifiedColumnMode::Persist
-        } else {
-            QualifiedColumnMode::Preserve
-        };
-        self.expression_with_policy(expression, !remove_alias, false, mode)
+    fn order_expression(&self, expression: &mut Expr) -> Result<bool> {
+        self.expression_with_policy(expression, true, false, QualifiedColumnMode::Preserve)
     }
 
     fn write_selection(&self, expression: &mut Expr) -> Result<bool> {
@@ -191,18 +183,9 @@ impl Source {
                         Ok(column) => column,
                         Err(error) => return ControlFlow::Break(error),
                     };
-                    match self.qualified_columns {
-                        QualifiedColumnMode::Unqualify => {
-                            *expression = Expr::Identifier(column);
-                            self.changed = true;
-                        }
-                        QualifiedColumnMode::Preserve => {}
-                        QualifiedColumnMode::Persist => {
-                            if let Some(table) = &self.source.table {
-                                let qualifier = parts.len() - 2;
-                                parts[qualifier] = table.clone();
-                            }
-                        }
+                    if matches!(self.qualified_columns, QualifiedColumnMode::Unqualify) {
+                        *expression = Expr::Identifier(column);
+                        self.changed = true;
                     }
                 }
                 ControlFlow::Continue(())
@@ -293,9 +276,7 @@ pub(crate) fn write_scope_columns(
     Ok(source.columns(schema))
 }
 
-/// For stored views, remove the alias after binding so older readers can parse
-/// the persisted definition without needing a new storage format.
-pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
+pub(crate) fn query(original: &Query) -> Result<Query> {
     let mut query = original.clone();
     let SetExpr::Select(select) = query.body.as_mut() else {
         return Err(Error::unsupported("only SELECT is implemented"));
@@ -309,7 +290,7 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
             }
             SelectItem::UnnamedExpr(expr) => {
                 let original = expr.clone();
-                if source.expression(expr, !remove_alias)?
+                if source.expression(expr, true)?
                     && !matches!(original, Expr::CompoundIdentifier(_))
                 {
                     let heading = crate::bind::unparenthesized(&original);
@@ -320,43 +301,34 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
                 }
             }
             SelectItem::ExprWithAlias { expr, .. } => {
-                source.expression(expr, !remove_alias)?;
+                source.expression(expr, true)?;
             }
             _ => (),
         }
     }
     if let Some(expr) = &mut select.selection {
-        source.expression(expr, !remove_alias)?;
+        source.expression(expr, true)?;
     }
     if let GroupByExpr::Expressions(keys, _) = &mut select.group_by {
         for expr in keys {
-            source.expression(expr, !remove_alias)?;
+            source.expression(expr, true)?;
         }
     }
     if let Some(expr) = &mut select.having {
-        source.expression(expr, !remove_alias)?;
+        source.expression(expr, true)?;
     }
     if let Some(order) = &mut query.order_by {
         for item in &mut order.exprs {
             // Qualified ORDER BY columns never resolve through a same-named
-            // projection alias. Stored views replace a removed alias with the
-            // persistent table name instead of losing that source distinction.
-            source.order_expression(&mut item.expr, remove_alias)?;
+            // projection alias.
+            source.order_expression(&mut item.expr)?;
         }
     }
     if let Some(expr) = &mut query.limit {
-        source.expression(expr, !remove_alias)?;
+        source.expression(expr, true)?;
     }
     if let Some(offset) = &mut query.offset {
-        source.expression(&mut offset.value, !remove_alias)?;
-    }
-    if remove_alias
-        && let Some(TableWithJoins {
-            relation: TableFactor::Table { alias, .. },
-            ..
-        }) = select.from.first_mut()
-    {
-        *alias = None;
+        source.expression(&mut offset.value, true)?;
     }
     Ok(query)
 }
@@ -384,7 +356,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
         Command::CreateView(_, view, _) => {
             validate_view_aliases(view)?;
             if !crate::sql::is_multi(view) {
-                query(view, false)?;
+                query(view)?;
             }
         }
         Command::Update(statement, _, _, _) => {
@@ -407,7 +379,6 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
             if let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &mut insert.on {
                 let source = Source {
                     name: insert.table_name.0.last().map(|part| part.value.clone()),
-                    table: None,
                     origin: None,
                 };
                 source.assignments(assignments)?;

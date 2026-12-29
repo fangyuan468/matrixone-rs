@@ -18,6 +18,50 @@ fn rejected(session: &mut Session, statement: &str) {
 }
 
 #[test]
+fn create_view_rechecks_ddl_grant_and_reads_recheck_source_grant() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t (id INT)",
+        "INSERT INTO d.t VALUES (11)",
+        "CREATE ROLE maker, reader",
+        "CREATE USER actor IDENTIFIED BY 'synthetic' DEFAULT ROLE maker",
+        "CREATE USER viewer IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+        "GRANT CREATE VIEW ON DATABASE d TO maker",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut maker = user(engine, "sys", "actor");
+    let ddl = "CREATE VIEW d.v AS SELECT id FROM d.t";
+    maker.execute(ddl, &[], true).unwrap();
+    sql(&mut admin, "REVOKE CREATE VIEW ON DATABASE d FROM maker");
+    for prepare in [false, true] {
+        let error = maker.execute(ddl, &[], prepare).unwrap_err();
+        assert_eq!((error.code, error.state), (20101, "HY000"));
+    }
+    sql(&mut admin, "GRANT CREATE VIEW ON DATABASE d TO maker");
+    maker.execute(ddl, &[], true).unwrap();
+    sql(&mut maker, ddl);
+    sql(&mut admin, "GRANT SELECT ON VIEW d.v TO reader");
+    let mut reader = user(engine, "sys", "viewer");
+    let read = "SELECT id FROM d.v";
+    for prepare in [true, false] {
+        let error = reader.execute(read, &[], prepare).unwrap_err();
+        assert_eq!((error.code, error.state), (20101, "HY000"));
+    }
+    sql(&mut admin, "GRANT SELECT ON TABLE d.t TO maker");
+    reader.execute(read, &[], true).unwrap();
+    assert_eq!(
+        sql(&mut reader, read).rows,
+        sql(&mut admin, "SELECT id FROM d.t").rows
+    );
+    sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM maker");
+    assert_eq!(reader.execute(read, &[], false).unwrap_err().code, 20101);
+}
+
+#[test]
 fn view_owner_scope_delegation_and_lifecycle() {
     let mut fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

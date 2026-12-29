@@ -106,7 +106,7 @@ fn three_predicates_only_read_wide_column_for_matching_blocks() {
     })
     .collect();
     let schema: Schema =
-        serde_json::from_value(serde_json::json!({"fields": fields, "primary": null})).unwrap();
+        serde_json::from_value(serde_json::json!({"fields": fields, "primary":[]})).unwrap();
     let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
     let sizes = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let snapshot = db.begin_read().unwrap();
@@ -149,15 +149,7 @@ fn three_predicates_only_read_wide_column_for_matching_blocks() {
                 for range in ranges {
                     tx.column_put(
                         format::column_key(1, 2, block_id, range.column_id),
-                        catalog::encode_object_location(&catalog::ObjectLocation {
-                            object_id: range.object_id,
-                            block_id,
-                            column_id: range.column_id,
-                            offset: range.offset,
-                            len: range.len,
-                            checksum: range.checksum,
-                            directory_index: range.directory_index,
-                        })?,
+                        catalog::encode_object_location(&range),
                     )?;
                     refs.push(catalog::ColumnRef {
                         column_id: range.column_id,
@@ -176,9 +168,6 @@ fn three_predicates_only_read_wide_column_for_matching_blocks() {
                     max_row_id: None,
                     min_sort_key: None,
                     max_sort_key: None,
-                    coverage_token: None,
-                    statistics: None,
-                    filter: None,
                     column_statistics: Vec::new(),
                     columns: refs,
                 });
@@ -439,14 +428,14 @@ fn real_catalog_pruning_projection_and_independent_delta() {
         );
     }
     let schema: Schema =
-        serde_json::from_value(serde_json::json!({"fields": fields, "primary": null})).unwrap();
+        serde_json::from_value(serde_json::json!({"fields": fields, "primary":[]})).unwrap();
     let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
     let stats = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let make_block = |tx: &crate::kv::WriteTransaction,
                       id,
                       rows: Vec<Vec<Cell>>|
      -> std::io::Result<catalog::BlockMeta> {
-        let mut refs = Vec::new();
+        let mut columns = Vec::new();
         for (col, values) in rows.iter().enumerate() {
             let kind = match col {
                 0 | 1 => Kind::Uint64,
@@ -462,14 +451,9 @@ fn real_catalog_pruning_projection_and_independent_delta() {
                 (id, col as u32),
                 format::encode_stats(&encoded.stats).unwrap(),
             );
-            let payload = encoded.bytes;
-            tx.column_put(format::column_key(1, 2, id, col as u32), &payload)?;
-            refs.push(catalog::ColumnRef {
-                column_id: col as u32,
-                bytes: payload.len() as u64,
-                checksum: crc32fast::hash(&payload),
-            });
+            columns.push((col as u32, encoded.bytes));
         }
+        let refs = catalog::stage_columns(tx, id, &columns);
         Ok(catalog::BlockMeta {
             block_id: id,
             schema_version: 1,
@@ -481,9 +465,6 @@ fn real_catalog_pruning_projection_and_independent_delta() {
             max_row_id: None,
             min_sort_key: None,
             max_sort_key: None,
-            coverage_token: None,
-            statistics: None,
-            filter: None,
             column_statistics: Vec::new(),
             columns: refs,
         })

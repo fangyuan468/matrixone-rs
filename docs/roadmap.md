@@ -14,6 +14,8 @@
 
 ### 最近已验收范围
 
+- [执行器、存储与视图专项](compatibility.md#executor-stability)修复同键多轮外排顺序、预算漏计、并发许可唤醒和单表视图预处理。清理旧开发库读者，保护当前快照和恢复路径。基于 `397fd2eb` 分批定向验证，原例差异逐项保留，未改变 E-14.13 停止状态及正式替代判定。
+
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。
 - D-13a 已通过独立验收。[ADR 0211](adr/0211-scaled-cosine.md) 和[能力矩阵](compatibility.md#d13a-cosine)记录极值余弦修正与有限探测限制。主仓同级 `matrixone-rs-evidence/d13a-review/` 留存复验材料。
 - [E-14.1 多列量化比较](compatibility.md#e14-row-any) 已通过独立验收。四份原例的 19 条差异降至 8 条，未增加回归，UPDATE 量化子查询仍不支持。主仓同级 `matrixone-rs-evidence/e14-row-any-review/acceptance.md` 保留定版复验。
@@ -39,7 +41,7 @@
 
 ## 已完成阶段与主线地图
 
-**A-4 已合入。** A-04 查询执行路径审计通过，库内旧快照目录和 PITR 策略兼容待清理。B-05 已交合成并发基线，B-06 已完成等待归因和持久 ID 号段验证。
+**A-4 已合入。** A-04 查询执行路径审计通过，已清理旧快照目录和 PITR 策略的兼容读取。B-05 已交合成并发基线，B-06 已完成等待归因和持久 ID 号段验证。
 
 **C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。冷块扫描和 ORDER BY 输入扫描可命中 worker。C-08.2e 已将大表内存 Hash Join 的建表链反转接入共享调度器。插入、探测、过滤器、输出、spill、ORDER BY 主体和关联子查询主体仍由 producer 执行。[同输入对照](adr/0204-multicore-morsel-scheduler.md) 已验证 1/2/4 路，未测到提速，8 路受容器 CPU 数限制待验。
 
@@ -100,7 +102,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 
 ### 04　单轨架构审计
 
-合入版本 `0db3c954` 的查询执行路径审计通过，覆盖三种 MySQL 入口和内部调用者，格式 90 的整库打开已验证会拒绝。零内部旧格式兼容的存储审计仍有两项开放。旧快照目录和 PITR 策略清理前，核实当前写入者、须保留的历史查询与恢复行为、受影响的数据范围及格式决策。 [审计与复验](benchmarks/a04-b05.md#a-04)
+合入版本 `0db3c954` 的查询执行路径审计通过，覆盖三种 MySQL 入口和内部调用者，格式 90 的整库打开已验证会拒绝。[当时的存储审计](benchmarks/a04-b05.md#a-04)列出的旧快照目录与 PITR 策略读取已删除。[专项](compatibility.md#executor-stability)保留命名快照、历史查询和恢复能力，旧开发库须重建。
 
 <a id="stage-b"></a>
 ## B　先确定提交和读取的语义

@@ -1,14 +1,69 @@
 use crate::types::*;
 use sqlparser::ast::*;
+use sqlparser::tokenizer::Location;
+use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
-// sqlparser has no MO rank option field. Admit the supported root form at the
-// token boundary and preserve its meaning on the query AST; do not discard it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RankMode {
     Default,
     Pre,
     Post,
     Force,
+}
+
+/// Statement-local options which sqlparser cannot represent on Query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ParsedQueryMeta {
+    pub(super) ranks: BTreeMap<Location, RankMode>,
+}
+
+impl ParsedQueryMeta {
+    pub(crate) fn rank(&self, query: &Query) -> Option<RankMode> {
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return None;
+        };
+        self.ranks.get(&select.select_token.0.span.start).copied()
+    }
+
+    // sqlparser intentionally ignores token locations for Query equality.
+    // Equal syntax can yield different candidates under different rank modes.
+    pub(crate) fn same_plan(&self, left: &Query, right: &Query) -> bool {
+        if left != right {
+            return false;
+        }
+        if self.ranks.is_empty() {
+            return true;
+        }
+        struct Modes<'a>(&'a ParsedQueryMeta, Vec<Option<RankMode>>);
+        impl Visitor for Modes<'_> {
+            type Break = ();
+            fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+                self.1.push(self.0.rank(query));
+                ControlFlow::Continue(())
+            }
+        }
+        let modes = |query: &Query| {
+            let mut modes = Modes(self, Vec::new());
+            let _ = query.visit(&mut modes);
+            modes.1
+        };
+        modes(left) == modes(right)
+    }
+}
+
+pub(crate) struct SelectInput<'a> {
+    pub query: &'a Query,
+    pub meta: ParsedQueryMeta,
+}
+
+impl<'a> SelectInput<'a> {
+    pub(crate) fn plain(query: &'a Query) -> Self {
+        Self {
+            query,
+            meta: ParsedQueryMeta::default(),
+        }
+    }
 }
 
 pub(crate) enum AlterOperation {
@@ -151,7 +206,7 @@ pub(crate) enum Command {
     Insert(Insert, usize),
     Update(Box<Statement>, Option<Box<Expr>>, Vec<OrderByExpr>, usize),
     Delete(Delete, usize),
-    Select(Query, usize),
+    Select(Query, usize, ParsedQueryMeta),
 }
 impl Command {
     pub(crate) fn parameters(&self) -> usize {
@@ -160,7 +215,7 @@ impl Command {
             | Self::Insert(_, n)
             | Self::Update(_, _, _, n)
             | Self::Delete(_, n)
-            | Self::Select(_, n)
+            | Self::Select(_, n, _)
             | Self::ExplainSelect(_, n, _) => *n,
             _ => 0,
         }

@@ -294,6 +294,16 @@ impl ColumnResultSink for TypedBatchSink {
                             out.extend_from_slice(&buf);
                             ColumnCell::Date(std::str::from_utf8(out).expect("date ASCII"))
                         }
+                        ColumnCell::DateTimeMicros(micros) => {
+                            chunk.write_datetime_micros(micros, out)?;
+                            ColumnCell::DateTime(std::str::from_utf8(out).expect("datetime ASCII"))
+                        }
+                        ColumnCell::TimestampMicros(micros) => {
+                            chunk.write_timestamp_micros(micros, out)?;
+                            ColumnCell::Timestamp(
+                                std::str::from_utf8(out).expect("timestamp ASCII"),
+                            )
+                        }
                         ColumnCell::Timestamp(utc) => {
                             chunk.write_display_timestamp(utc, out)?;
                             ColumnCell::Timestamp(

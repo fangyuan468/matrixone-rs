@@ -51,6 +51,73 @@ pub fn sql(s: &mut Session, text: &str) -> Reply {
         .unwrap_or_else(|e| panic!("{text}: {e:?}"))
 }
 
+/// Create a single SELECT view, check its prepared shape and compare the
+/// actual read with the original expression on the same data.
+pub fn check_view(s: &mut Session, ddl: &str) {
+    check_view_result(s, ddl, None);
+}
+
+/// A bad value in a stored row must fail during evaluation, not binding.
+pub fn check_view_row_error(s: &mut Session, ddl: &str, code: u16, state: &str, message: &str) {
+    check_view_result(s, ddl, Some((code, state, message)));
+}
+
+fn check_view_result(s: &mut Session, ddl: &str, expected_error: Option<(u16, &str, &str)>) {
+    let (name, select) = ddl
+        .strip_prefix("CREATE VIEW ")
+        .unwrap()
+        .split_once(" AS ")
+        .unwrap();
+    let read = format!("SELECT * FROM {name}");
+    s.execute(ddl, &[], true)
+        .unwrap_or_else(|error| panic!("prepare {ddl}: {error:?}"));
+    sql(s, ddl);
+    let prepared = s
+        .execute(&read, &[], true)
+        .unwrap_or_else(|error| panic!("prepare read of {ddl}: {error:?}"));
+    assert!(prepared.rows.is_empty(), "{ddl}");
+    if let Some(expected) = expected_error {
+        for query in [select, read.as_str()] {
+            let error = s.execute(query, &[], false).unwrap_err();
+            assert_eq!(
+                (error.code, error.state, error.message.as_str()),
+                expected,
+                "{ddl}"
+            );
+        }
+    } else {
+        let direct = s
+            .execute(select, &[], false)
+            .unwrap_or_else(|error| panic!("direct query of {ddl}: {error:?}"));
+        let view = s
+            .execute(&read, &[], false)
+            .unwrap_or_else(|error| panic!("read of {ddl}: {error:?}"));
+        assert_eq!(view.rows, direct.rows, "{ddl}");
+        assert_eq!(view.columns.len(), direct.columns.len(), "{ddl}");
+        assert_eq!(prepared.columns.len(), view.columns.len(), "{ddl}");
+        for ((predicted, stored), original) in prepared
+            .columns
+            .iter()
+            .zip(&view.columns)
+            .zip(&direct.columns)
+        {
+            assert_eq!(predicted.name, stored.name, "{ddl}");
+            assert_eq!(
+                (&predicted.kind, predicted.scale),
+                (&stored.kind, stored.scale),
+                "{ddl}"
+            );
+            assert_eq!(
+                (&stored.kind, stored.scale),
+                (&original.kind, original.scale),
+                "{ddl}"
+            );
+        }
+    }
+    sql(s, &format!("DROP VIEW {name}"));
+    assert!(s.execute(&read, &[], false).is_err(), "{ddl}");
+}
+
 /// libtest names omit the integration-crate root that `module_path!()` includes.
 /// Pass `concat!(module_path!(), "::", test_fn)`.
 pub const fn spawned_test_name(module_and_test: &str) -> &str {

@@ -180,7 +180,19 @@ pub(crate) fn vector_kind(data_type: &DataType) -> Result<Kind> {
             let size = sizes[0]
                 .parse::<usize>()
                 .map_err(|_| bad("invalid vector dimension"))?;
-            if !(1..=4096).contains(&size) {
+            if !(1..=65535).contains(&size) {
+                let reason = if size == 0 {
+                    "typeLen cannot be less than 1"
+                } else {
+                    "typeLen is over the MaxVectorLen : 65535"
+                };
+                return Err(Error::new(
+                    1690,
+                    "22001",
+                    format!("data out of range: data type {name},  {reason}"),
+                ));
+            }
+            if size > crate::vector::MAX_DIMENSION {
                 return Err(Error::unsupported("vector dimension must be 1..4096"));
             }
             return Ok(if name == "vecf32" {
@@ -587,6 +599,7 @@ pub(crate) fn schema(
                     is_primary: true,
                     characteristics: None,
                 } => {
+                    validate_primary_column(&kind, &column.name.value, true)?;
                     if !primary.is_empty() {
                         return Err(multiple_primary());
                     }
@@ -869,27 +882,24 @@ pub(crate) fn primary_columns(fields: &[Field], columns: &[String]) -> Result<Ve
     Ok(primary)
 }
 
+fn validate_primary_column(kind: &Kind, name: &str, single: bool) -> Result<()> {
+    let message = match kind {
+        Kind::Text if single => "not supported: text type in primary key".into(),
+        Kind::Text => format!("not supported: TEXT column '{name}' cannot be in index"),
+        Kind::Blob => "not supported: blob type in primary key".into(),
+        Kind::Json => format!("not supported: JSON column '{name}' cannot be in primary key"),
+        Kind::Vector(_) | Kind::Vector64(_) => {
+            format!("not supported: VECTOR column '{name}' cannot be in primary key")
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::new(20105, "HY000", message))
+}
+
 pub(crate) fn validate_primary(fields: &[Field], primary: &[usize]) -> Result<()> {
     for &index in primary {
         let field = &fields[index];
-        let message = match &field.kind {
-            Kind::Text if primary.len() == 1 => "not supported: text type in primary key".into(),
-            Kind::Text => format!(
-                "not supported: TEXT column '{}' cannot be in index",
-                field.name
-            ),
-            Kind::Blob => "not supported: blob type in primary key".into(),
-            Kind::Json => format!(
-                "not supported: JSON column '{}' cannot be in primary key",
-                field.name
-            ),
-            Kind::Vector(_) | Kind::Vector64(_) => format!(
-                "not supported: VECTOR column '{}' cannot be in primary key",
-                field.name
-            ),
-            _ => continue,
-        };
-        return Err(Error::new(20105, "HY000", message));
+        validate_primary_column(&field.kind, &field.name, primary.len() == 1)?;
     }
     Ok(())
 }

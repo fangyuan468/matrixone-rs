@@ -931,7 +931,7 @@ impl WriteTransaction {
                     .is_some_and(|(key, _)| key.starts_with(&start))
                 {
                     return Err(io::Error::other(
-                        "column identity bootstrap requires existing-key migration",
+                        "missing column identity counter for existing keys",
                     ));
                 }
             }

@@ -71,6 +71,10 @@ fn utf8mb4_declarations_and_collate_binding() {
         vec![vec![Cell::Int(7), Cell::UInt(2)]]
     );
 
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW stored_collate AS SELECT name COLLATE utf8mb4_bin FROM words",
+    );
     for statement in [
         "CREATE TABLE invalid_charset(id INT) CHARACTER SET unsupported_charset",
         "CREATE TABLE invalid_collation(id INT) CHARACTER SET utf8mb4 COLLATE invalid_collation",
@@ -79,7 +83,6 @@ fn utf8mb4_declarations_and_collate_binding() {
         "CREATE TABLE invalid_column_collation(name VARCHAR(10) COLLATE utf8mb4_bin)",
         "SELECT 1 COLLATE utf8mb4_bin",
         "SELECT 'x' COLLATE latin1_bin",
-        "CREATE VIEW stored_collate AS SELECT name COLLATE utf8mb4_bin FROM words",
     ] {
         let error = session.execute(statement, &[], false).unwrap_err();
         assert_eq!(error.code, 1235, "{statement}: {error:?}");

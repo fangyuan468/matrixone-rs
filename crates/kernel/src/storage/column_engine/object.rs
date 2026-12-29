@@ -1,6 +1,7 @@
 //! Immutable local objects for independently addressable MCOL column blocks.
 //! The catalog publishes references only after `persist` succeeds.
 use crate::lock_order::{LockLevel, OrderedMutex, OrderedMutexGuard};
+use crate::rocks::{ScanIo, scan_io};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
@@ -191,11 +192,11 @@ fn cached_object_with_io(
     path: &Path,
     id: u64,
     budget: usize,
-    io: Option<&super::column_engine_read::ScanIo<'_>>,
+    io: Option<&ScanIo<'_>>,
 ) -> io::Result<(Arc<CachedObject>, usize)> {
     // Check the path on every read: catalog GC unlinks objects independently of
     // this owner. An in-flight Arc remains valid only until that read finishes.
-    let identity = match super::column_engine_read::scan_io(io, || fs::metadata(path)) {
+    let identity = match scan_io(io, || fs::metadata(path)) {
         Ok(meta) => FileIdentity::from_metadata(&meta),
         Err(error) => {
             if error
@@ -212,7 +213,7 @@ fn cached_object_with_io(
             {
                 // The ordinary cleanup can block; the gate checks cancellation before
                 // entering it, and the sentinel avoids reacquiring CPU on an error path.
-                let _ = super::column_engine_read::scan_io(io, || {
+                let _ = scan_io(io, || {
                     if io.is_some() {
                         // Another installation may hold this lock during metadata I/O.
                         // The failed path is revalidated on its next access.
@@ -229,22 +230,20 @@ fn cached_object_with_io(
         }
     };
     // The guard must be dropped inside the handoff, before reacquiring CPU.
-    let hit =
-        super::column_engine_read::scan_io(io, || Ok(cache_lock(path).touch(path, identity)))?;
+    let hit = scan_io(io, || Ok(cache_lock(path).touch(path, identity)))?;
     if let Some(hit) = hit {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Ok((hit, 0));
     }
     CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-    let file = super::column_engine_read::scan_io(io, || File::open(path))?;
-    let opened =
-        FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || file.metadata())?);
+    let file = scan_io(io, || File::open(path))?;
+    let opened = FileIdentity::from_metadata(&scan_io(io, || file.metadata())?);
     if opened != identity {
         return Err(invalid("object changed during open"));
     }
     let actual = identity.len;
     let mut header = [0; 32];
-    super::column_engine_read::scan_io(io, || file.read_exact_at(&mut header, 0))?;
+    scan_io(io, || file.read_exact_at(&mut header, 0))?;
     let version = u16::from_le_bytes([header[4], header[5]]);
     if &header[..4] != b"MOBJ"
         || version != OBJECT_VERSION
@@ -264,7 +263,7 @@ fn cached_object_with_io(
         return Err(invalid("truncated object footer"));
     }
     let mut tail = [0; 32];
-    super::column_engine_read::scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
+    scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
     let directory_offset = u64_at(&tail, 8);
     if &tail[..4] != b"MEND"
         || tail[4..6] != OBJECT_VERSION.to_le_bytes()
@@ -293,9 +292,7 @@ fn cached_object_with_io(
         .try_reserve_exact(size)
         .map_err(|_| input("object directory allocation failed"))?;
     directory.resize(size, 0);
-    super::column_engine_read::scan_io(io, || {
-        file.read_exact_at(&mut directory, directory_offset)
-    })?;
+    scan_io(io, || file.read_exact_at(&mut directory, directory_offset))?;
     let entry = Arc::new(CachedObject {
         file,
         identity,
@@ -305,7 +302,7 @@ fn cached_object_with_io(
         directory,
     });
     // Revalidate file identity outside the shard lock, then install under the shard lock.
-    super::column_engine_read::scan_io(io, || {
+    scan_io(io, || {
         if FileIdentity::from_metadata(&fs::metadata(path)?) != identity {
             return Err(invalid("object changed during open"));
         }
@@ -324,7 +321,7 @@ pub(crate) struct ObjectRange {
     pub offset: u64,
     pub len: u64,
     pub checksum: u32,
-    pub directory_index: Option<u32>,
+    pub directory_index: u32,
 }
 
 pub(crate) struct ColumnObjects {
@@ -634,7 +631,7 @@ impl ColumnObjects {
                 offset,
                 len,
                 checksum: crc32fast::hash(bytes),
-                directory_index: Some(index as u32),
+                directory_index: index as u32,
             });
             offset += len;
         }
@@ -738,7 +735,7 @@ impl ColumnObjects {
         &self,
         range: &ObjectRange,
         budget: usize,
-        io: Option<&super::column_engine_read::ScanIo<'_>>,
+        io: Option<&ScanIo<'_>>,
     ) -> io::Result<Vec<u8>> {
         self.read_impl(range, budget, false, io)
             .map(|(bytes, _)| bytes)
@@ -774,7 +771,7 @@ impl ColumnObjects {
         range: &ObjectRange,
         budget: usize,
         accounted: bool,
-        io: Option<&super::column_engine_read::ScanIo<'_>>,
+        io: Option<&ScanIo<'_>>,
     ) -> io::Result<(Vec<u8>, usize)> {
         let (len, entry_offset, end) = validate_range_bounds(range, budget)?;
         let directory_budget = if accounted { budget - len } else { usize::MAX };
@@ -789,9 +786,7 @@ impl ColumnObjects {
             return Err(invalid("unsupported object version"));
         }
         let mut entry = [0; 32];
-        super::column_engine_read::scan_io(io, || {
-            object.file.read_exact_at(&mut entry, entry_offset)
-        })?;
+        scan_io(io, || object.file.read_exact_at(&mut entry, entry_offset))?;
         if entry != entry_header(range) {
             return Err(invalid("object range identity or checksum mismatch"));
         }
@@ -800,9 +795,7 @@ impl ColumnObjects {
             .try_reserve_exact(len)
             .map_err(|_| input("column allocation failed"))?;
         bytes.resize(len, 0);
-        super::column_engine_read::scan_io(io, || {
-            object.file.read_exact_at(&mut bytes, range.offset)
-        })?;
+        scan_io(io, || object.file.read_exact_at(&mut bytes, range.offset))?;
         #[cfg(test)]
         if FAIL_AFTER_PAYLOAD_ONCE.swap(false, Ordering::AcqRel) {
             return Err(invalid("injected object checksum failure"));
@@ -839,7 +832,7 @@ fn verify_cached_range_metadata(
     range: &ObjectRange,
     end: u64,
     directory_used: usize,
-    io: Option<&super::column_engine_read::ScanIo<'_>>,
+    io: Option<&ScanIo<'_>>,
 ) -> io::Result<()> {
     if end > object.identity.len {
         return Err(invalid("invalid object range"));
@@ -847,9 +840,7 @@ fn verify_cached_range_metadata(
     if object.version != OBJECT_VERSION {
         return Err(invalid("unsupported object version"));
     }
-    let index = range
-        .directory_index
-        .ok_or_else(|| invalid("missing object directory index"))?;
+    let index = range.directory_index;
     if u64::from(index) >= object.count {
         return Err(invalid("object directory index out of bounds"));
     }
@@ -863,28 +854,26 @@ fn verify_cached_range_metadata(
     // A path stat can retain the same timestamps after a same-size rewrite.
     // A v2 miss just validated these bytes. A hit only proves handle identity.
     if directory_used == 0 {
-        super::column_engine_read::scan_io(io, || {
+        scan_io(io, || {
             let mut bytes = [0; 32];
             let count = object.count as u32;
             object.file.read_exact_at(&mut bytes, 0)?;
             if bytes != object_header(range.object_id, count, object.identity.len, object.version) {
                 return Err(invalid("invalid cached object header"));
             }
-            if let Some(index) = range.directory_index {
-                object
-                    .file
-                    .read_exact_at(&mut bytes, object.identity.len - FOOTER)?;
-                if bytes != footer(object.directory_offset, count) {
-                    return Err(invalid("invalid cached object footer"));
-                }
-                let mut entry = [0; DIRECTORY_ENTRY as usize];
-                object.file.read_exact_at(
-                    &mut entry,
-                    object.directory_offset + u64::from(index) * DIRECTORY_ENTRY,
-                )?;
-                if entry != directory_entry(range) {
-                    return Err(invalid("invalid cached object directory entry"));
-                }
+            object
+                .file
+                .read_exact_at(&mut bytes, object.identity.len - FOOTER)?;
+            if bytes != footer(object.directory_offset, count) {
+                return Err(invalid("invalid cached object footer"));
+            }
+            let mut entry = [0; DIRECTORY_ENTRY as usize];
+            object.file.read_exact_at(
+                &mut entry,
+                object.directory_offset + u64::from(index) * DIRECTORY_ENTRY,
+            )?;
+            if entry != directory_entry(range) {
+                return Err(invalid("invalid cached object directory entry"));
             }
             Ok(())
         })?;
@@ -975,7 +964,7 @@ mod tests {
             offset: HEADER + ENTRY,
             len: payload.len() as u64,
             checksum: crc32fast::hash(&payload),
-            directory_index: None,
+            directory_index: 0,
         };
         let mut v1 = object_header(90, 1, range.offset + range.len, 1).to_vec();
         v1.extend_from_slice(&entry_header(&range));
@@ -1083,9 +1072,9 @@ mod tests {
         forged.column_id += 1;
         assert!(objects.read(&forged, 4096).is_err());
         forged = range.clone();
-        forged.directory_index = Some(u32::MAX);
+        forged.directory_index = u32::MAX;
         assert!(objects.read(&forged, 4096).is_err());
-        forged.directory_index = None;
+        forged.directory_index = 1;
         assert!(objects.read(&forged, 4096).is_err());
         let path = objects.path(1);
         let original = fs::read(&path).unwrap();
@@ -1167,7 +1156,7 @@ mod tests {
             offset: 0,
             len: nested.len() as u64,
             checksum: crc32fast::hash(&nested),
-            directory_index: Some(0),
+            directory_index: 0,
         };
         let mut embedded = entry_header(&forged).to_vec();
         embedded.extend_from_slice(&nested);
@@ -1204,7 +1193,7 @@ mod tests {
             offset: 64,
             len: bytes.len() as u64,
             checksum: crc32fast::hash(&bytes),
-            directory_index: None,
+            directory_index: 0,
         };
         assert_eq!(
             objects.read(&missing, 4096).unwrap_err().kind(),
@@ -1270,18 +1259,32 @@ mod tests {
         for worker in workers {
             worker.join().unwrap();
         }
-        for id in 2..=(CACHE_HANDLES as u64 + 2) {
+        // The cache evicts per shard. A total of CACHE_HANDLES new paths
+        // alone does not guarantee even one eviction from the first shard.
+        let mut inserted = [0; CACHE_SHARDS];
+        for id in 2..=100_000 {
+            let count = &mut inserted[shard_index(&objects.path(id))];
+            if *count > SHARD_CACHE_HANDLES {
+                continue;
+            }
+            *count += 1;
             let range = objects
                 .persist(id, &[(1, 2, &payload)], 4096)
                 .unwrap()
                 .remove(0);
             objects.read(&range, 4096).unwrap();
+            if inserted.iter().all(|&count| count > SHARD_CACHE_HANDLES) {
+                break;
+            }
         }
         {
+            assert!(inserted.iter().all(|&count| count > SHARD_CACHE_HANDLES));
             let mut total_entries = 0usize;
             let mut total_bytes = 0usize;
             for shard in cache_shards() {
                 let cache = shard.lock().unwrap();
+                assert!(cache.entries.len() <= SHARD_CACHE_HANDLES);
+                assert!(cache.bytes <= SHARD_CACHE_BYTES);
                 total_entries += cache.entries.len();
                 total_bytes += cache.bytes;
             }

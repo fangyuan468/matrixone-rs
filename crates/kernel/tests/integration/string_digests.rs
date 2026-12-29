@@ -150,13 +150,9 @@ fn digest_binary_prepared_dml_and_aggregate_paths_preserve_atomicity() {
         before
     );
     for function in ["MD5(b)", "SHA(b)", "SHA1(b)", "SHA2(b,n)"] {
-        assert!(
-            s.execute(
-                &format!("CREATE VIEW digest_view AS SELECT {function} FROM digests"),
-                &[],
-                false
-            )
-            .is_err()
+        crate::common::check_view(
+            &mut s,
+            &format!("CREATE VIEW digest_view AS SELECT {function} FROM digests"),
         );
     }
 }

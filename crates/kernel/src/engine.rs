@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -53,6 +53,7 @@ mod publication_sql;
 mod query_result;
 mod read_points;
 mod relation_catalog;
+mod role_rule_catalog;
 mod role_rules;
 mod role_sql;
 mod roles;

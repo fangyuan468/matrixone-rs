@@ -784,12 +784,12 @@ fn saved_command(statement: &str) -> Result<crate::sql::Command> {
         // tables to the same authorization visitor used for ordinary SELECTs.
         crate::sql::compile(statement, &[], true)
     } else {
-        crate::sql::compile_stored(statement, false)
+        crate::sql::compile(statement, &[], false)
     }
 }
 
 fn tables(statement: &str, database: &str) -> Vec<String> {
-    let Ok(crate::sql::Command::Select(query, _)) = saved_command(statement) else {
+    let Ok(crate::sql::Command::Select(query, _, _)) = saved_command(statement) else {
         return Vec::new();
     };
     stored_sources(&query, database)
@@ -841,7 +841,7 @@ impl Reader<'_> {
                 }
                 for factor in &sources.ordinary {
                     let command =
-                        crate::sql::compile_stored(&format!("SELECT * FROM {factor}"), false)?;
+                        crate::sql::compile(&format!("SELECT * FROM {factor}"), &[], false)?;
                     roles::authorize(
                         &view,
                         identity,
@@ -854,7 +854,7 @@ impl Reader<'_> {
             } else {
                 let command = saved_command(&record.statement)?;
                 match command {
-                    crate::sql::Command::Select(query, _) => {
+                    crate::sql::Command::Select(query, _, _) => {
                         for (_, factor) in stored_sources(&query, &record.database)? {
                             let Statement::Query(mut authorized) =
                                 crate::sql::parse("SELECT * FROM dual")?
@@ -875,7 +875,7 @@ impl Reader<'_> {
                             roles::authorize(
                                 &view,
                                 identity,
-                                &crate::sql::Command::Select(*authorized, 0),
+                                &crate::sql::Command::Select(*authorized, 0, Default::default()),
                                 &record.database,
                                 self.secondary_roles,
                                 self.cancel,

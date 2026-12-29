@@ -7,7 +7,9 @@ pub(crate) mod bulk_load;
 use super::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
 use crate::kv::{ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::types::{Cell, Kind, Row};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[path = "row_metadata.rs"]
+mod row_metadata;
+use row_metadata::{Reader, decode_head, decode_position, encode_head, encode_position, head_view};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -16,6 +18,21 @@ use std::{
 
 type Result<T> = io::Result<T>;
 
+/// A committed base version, or a transaction-local insertion with no base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowIdentity {
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BaseVersion {
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: u64,
+}
+
+/// A committed replacement or tombstone. Records are ordered by offset and
+/// then descending commit sequence, as in the persistent coverage index.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Coverage {
     pub(crate) offset: u32,
@@ -47,21 +64,8 @@ impl std::error::Error for ReservationFailure {}
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    let payload = serde_json::to_vec(value).map_err(|e| invalid(e.to_string()))?;
-    let mut out = b"MLAY\x02\x00".to_vec();
-    out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
-    out.extend_from_slice(&payload);
-    Ok(out)
-}
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    if bytes.len() < 10
-        || &bytes[..6] != b"MLAY\x02\x00"
-        || crc32fast::hash(&bytes[10..]) != u32::from_le_bytes(bytes[6..10].try_into().unwrap())
-    {
-        return Err(invalid("invalid layout record version or checksum"));
-    }
-    serde_json::from_slice(&bytes[10..]).map_err(|e| invalid(e.to_string()))
+pub(super) fn hot_head_deleted(bytes: &[u8]) -> Result<bool> {
+    Ok(head_view(bytes)?.deleted)
 }
 fn meta_key(tenant: u64, table: u64, kind: u8, suffix: &[u8]) -> Vec<u8> {
     let mut key = format::table_prefix(format::KeyKind::Table, tenant, table);
@@ -87,7 +91,7 @@ pub(crate) fn row_head_seq(
     let Some(bytes) = tx.column_get(head_key(tenant, table, row_id))? else {
         return Ok(None);
     };
-    Ok(Some(decode::<Head>(&bytes)?.begin_seq))
+    Ok(Some(head_view(&bytes)?.begin_seq))
 }
 fn hot_index_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
     meta_key(tenant, table, format::TABLE_HOT_INDEX, &row.to_be_bytes())
@@ -117,7 +121,7 @@ fn token(bytes: Option<Vec<u8>>) -> Result<u64> {
         .transpose()
         .map(|v| v.unwrap_or(0))
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HotRow {
     pub row_id: u64,
     pub begin_seq: u64,
@@ -219,30 +223,6 @@ fn decode_hot(data: &[u8]) -> Result<HotRow> {
     {
         return Err(invalid("invalid hot row version or checksum"));
     }
-    struct Reader<'a>(&'a [u8]);
-    impl<'a> Reader<'a> {
-        fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-            if n > self.0.len() {
-                return Err(invalid("truncated hot row"));
-            }
-            let (head, tail) = self.0.split_at(n);
-            self.0 = tail;
-            Ok(head)
-        }
-        fn u8(&mut self) -> Result<u8> {
-            Ok(self.take(1)?[0])
-        }
-        fn u32(&mut self) -> Result<u32> {
-            Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
-        }
-        fn u64(&mut self) -> Result<u64> {
-            Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
-        }
-        fn bytes(&mut self) -> Result<&'a [u8]> {
-            let n = self.u32()? as usize;
-            self.take(n)
-        }
-    }
     let mut r = Reader(&data[10..]);
     let row_id = r.u64()?;
     let begin_seq = r.u64()?;
@@ -334,15 +314,13 @@ fn stage_position_move(
     previous: Position,
     next: Position,
 ) -> Result<()> {
-    if let catalog::PositionBeforeNeed::Required { legacy_named_root } =
-        catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)?
-    {
+    if catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)? {
         let key = format::position_before_key(tenant, table, row_id, begin_seq, next_gen);
-        catalog::put_position_before(tx, key, previous, legacy_named_root)?;
+        catalog::put_position_before(tx, key, previous)?;
     }
     tx.column_put(
         format::row_position_key(tenant, table, row_id, begin_seq),
-        encode(&next)?,
+        encode_position(&next)?,
     )
 }
 
@@ -361,7 +339,7 @@ pub(crate) fn position_at(
     }
     view.snapshot()
         .column_get(format::row_position_key(tenant, table, row_id, begin_seq))?
-        .map(|bytes| decode(&bytes))
+        .map(|bytes| decode_position(&bytes))
         .transpose()
 }
 
@@ -579,7 +557,7 @@ pub(crate) fn for_each_hot_at(
             let position = match before {
                 Some(position) => position,
                 None => {
-                    let position: Position = decode(&value)?;
+                    let position = decode_position(&value)?;
                     if let Position::Hot { key } = &position {
                         scratch_used += key.capacity();
                     }
@@ -619,13 +597,13 @@ pub(crate) fn for_each_hot_at(
     }
     Ok(())
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BlockPosition {
     block: u64,
     offset: u32,
     begin_seq: u64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Head {
     begin_seq: u64,
     sort_key: Vec<u8>,
@@ -690,7 +668,7 @@ pub(crate) fn stage_restored_cold_rows(
         }
         tx.column_put(
             head,
-            encode(&Head {
+            encode_head(&Head {
                 begin_seq: seq,
                 sort_key,
                 deleted: false,
@@ -705,7 +683,7 @@ pub(crate) fn stage_restored_cold_rows(
         .map_err(crate::types::storage)?;
         tx.column_put(
             position,
-            encode(&Position::Block { block, offset }).map_err(crate::types::storage)?,
+            encode_position(&Position::Block { block, offset }).map_err(crate::types::storage)?,
         )
         .map_err(crate::types::storage)?;
         tx.column_put(primary, [1]).map_err(crate::types::storage)?;
@@ -945,7 +923,7 @@ impl<'a> RowPublisher<'a> {
         let row_id = mutation.row_id;
         let mut old: Option<Head> = tx
             .column_lock(head_key(tenant, table, row_id))?
-            .map(|v| decode(&v))
+            .map(|v| decode_head(&v))
             .transpose()?;
         if old.is_none()
             && let Some(expected_seq) = mutation.expected
@@ -1107,7 +1085,7 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
     }
     let encoded = encode_hot(&hot)?;
     tx.put(&rk, &encoded)?;
-    tx.put(&pk, &encode(&Position::Hot { key: rk })?)?;
+    tx.put(&pk, &encode_position(&Position::Hot { key: rk })?)?;
     let next_token = layout
         .change_token
         .checked_add(1)
@@ -1130,7 +1108,7 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
     }
     tx.put(
         &hk,
-        &encode(&Head {
+        &encode_head(&Head {
             begin_seq: seq,
             sort_key,
             deleted: hot.row.is_none(),
@@ -1401,7 +1379,7 @@ fn latest_visible_position(
     if seq == 0 || seq > view.read_seq {
         return Err(invalid("invalid row position sequence"));
     }
-    Ok(Some((seq, decode(&value)?)))
+    Ok(Some((seq, decode_position(&value)?)))
 }
 
 fn latest_visible_overlay(
@@ -2312,7 +2290,7 @@ pub(crate) fn position(
         .snapshot()
         .column_get(format::row_position_key(tenant, table, row, seq))?
     {
-        return decode(&bytes);
+        return decode_position(&bytes);
     }
     if seq <= view.read_seq
         && let Some((meta, offset, _)) =
@@ -2383,7 +2361,7 @@ fn hot_update_eligible(
     let Some(bytes) = view.snapshot().column_get(head_key(tenant, table, row))? else {
         return Ok(false);
     };
-    let head: Head = decode(&bytes)?;
+    let head = head_view(&bytes)?;
     if head.begin_seq != expected_seq || head.sort_key != sort_key || head.deleted {
         return Ok(false);
     }
@@ -2580,16 +2558,13 @@ pub(crate) fn scan_coverage(
     Ok(inputs)
 }
 
-fn decode_coverage(
-    suffix: &[u8],
-    bytes: &[u8],
-) -> Result<(u64, super::column_engine_read::Coverage)> {
+fn decode_coverage(suffix: &[u8], bytes: &[u8]) -> Result<(u64, Coverage)> {
     if suffix.len() != 20 || bytes.len() != 8 {
         return Err(invalid("invalid coverage record"));
     }
     Ok((
         u64::from_be_bytes(suffix[..8].try_into().unwrap()),
-        super::column_engine_read::Coverage {
+        Coverage {
             offset: u32::from_be_bytes(suffix[8..12].try_into().unwrap()),
             begin_seq: !u64::from_be_bytes(suffix[12..].try_into().unwrap()),
             row_id: u64::from_be_bytes(bytes.try_into().unwrap()),
@@ -2605,11 +2580,7 @@ pub(crate) fn scan_block_coverage(
     budget: &crate::batch::lease::Budget,
     cancel: &std::sync::atomic::AtomicBool,
     io: Option<&crate::rocks::ScanIo<'_>>,
-) -> crate::types::Result<(
-    Vec<super::column_engine_read::Coverage>,
-    crate::batch::lease::Reservation,
-)> {
-    use super::column_engine_read::Coverage;
+) -> crate::types::Result<(Vec<Coverage>, crate::batch::lease::Reservation)> {
     let table_prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
     let mut prefix = table_prefix.clone();
     prefix.extend_from_slice(&block.to_be_bytes());
@@ -2733,7 +2704,7 @@ pub(crate) fn visit_hot_rows_with_io(
         let (pos_value, pos_ticket) = positions.read(&pos_key, io, |bytes| {
             let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
             Ok((
-                decode::<Position>(bytes).map_err(crate::types::storage)?,
+                decode_position(bytes).map_err(crate::types::storage)?,
                 ticket,
             ))
         })?;
@@ -2741,7 +2712,7 @@ pub(crate) fn visit_hot_rows_with_io(
         let pos = pos_value;
         heads.read(&head_key(tenant, table, id), io, |bytes| {
             let _head_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
-            let head: Head = decode(bytes).map_err(crate::types::storage)?;
+            let head = head_view(bytes).map_err(crate::types::storage)?;
             if head.begin_seq != seq || head.deleted {
                 return Ok(true);
             }
@@ -2987,10 +2958,10 @@ pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
             }
             let pos = position(view, tenant, table, id, seq)?;
             examined += 1;
-            // Compact MLAY v2 payloads are smaller than the JSON head. The
-            // page budget limits delivered rows, not this metadata read.
+            // A row head may include coverage for several older blocks.
+            // The page budget limits delivered rows, not this metadata read.
             let head_limit = max_bytes.max(1 << 20);
-            let head: Head = decode(
+            let head = decode_head(
                 &view
                     .snapshot()
                     .column_get_bounded(head_key(tenant, table, id), head_limit)?
@@ -3155,7 +3126,7 @@ pub(crate) fn prepare_seal(
         if seq > view.read_seq || !unique.insert(id) {
             return Err(invalid("duplicate or invisible seal row"));
         }
-        let head: Head = decode(
+        let head = decode_head(
             &view
                 .snapshot()
                 .column_get_bounded(head_key(tenant, table, id), max_bytes)?
@@ -3168,7 +3139,7 @@ pub(crate) fn prepare_seal(
             .snapshot()
             .column_get_bounded(format::row_position_key(tenant, table, id, seq), max_bytes)?
             .ok_or_else(|| invalid("missing row position"))?;
-        let Position::Hot { key } = decode(&position_bytes)? else {
+        let Position::Hot { key } = decode_position(&position_bytes)? else {
             return Err(invalid("row version is not hot"));
         };
         let remaining = max_bytes.checked_sub(input_bytes).ok_or_else(|| {
@@ -3287,9 +3258,9 @@ fn ensure_sealed_block_scannable(rows: &[HotRow], columns: &[(u32, Vec<u8>)]) ->
     let budget = crate::types::MAX_SCAN;
     let identity = nrows
         .checked_mul(
-            std::mem::size_of::<super::column_engine_read::BaseVersion>()
+            std::mem::size_of::<BaseVersion>()
                 + 2 * std::mem::size_of::<u32>()
-                + std::mem::size_of::<super::column_engine_read::RowIdentity>(),
+                + std::mem::size_of::<RowIdentity>(),
         )
         .ok_or_else(|| invalid("scan budget overflow"))?;
     let mut used = identity;
@@ -3338,7 +3309,7 @@ fn ensure_sealed_block_scannable(rows: &[HotRow], columns: &[(u32, Vec<u8>)]) ->
                 .row
                 .as_ref()
                 .ok_or_else(|| invalid("cannot seal tombstone"))?;
-            let mut cost = 2 * std::mem::size_of::<super::column_engine_read::RowIdentity>();
+            let mut cost = 2 * std::mem::size_of::<RowIdentity>();
             for cell in cells {
                 let payload = scan_cell_payload(cell)?;
                 cost = cost
@@ -3479,9 +3450,6 @@ fn encode_sealed_rows_with_index(
         max_row_id,
         min_sort_key: Some(rows.first().unwrap().sort_key.clone()),
         max_sort_key: Some(rows.last().unwrap().sort_key.clone()),
-        coverage_token: None,
-        statistics: None,
-        filter: None,
         column_statistics,
         columns: references,
     };
@@ -3522,18 +3490,7 @@ fn encode_sealed_rows_with_index(
         {
             return Err(invalid("object range identity mismatch"));
         }
-        locations.push((
-            *id,
-            catalog::encode_object_location(&catalog::ObjectLocation {
-                object_id: range.object_id,
-                block_id: range.block_id,
-                column_id: range.column_id,
-                offset: range.offset,
-                len: range.len,
-                checksum: range.checksum,
-                directory_index: range.directory_index,
-            })?,
-        ));
+        locations.push((*id, catalog::encode_object_location(&range)));
     }
     Ok((meta, locations, lease))
 }
@@ -3543,11 +3500,11 @@ impl SealCandidate {
     /// every selected version in the final transaction.
     fn apply(self, tx: &WriteTransaction) -> Result<()> {
         for row in &self.rows {
-            let head: Head = decode(
+            let head = decode_head(
                 &tx.column_lock(head_key(self.tenant, self.table, row.row_id))?
                     .ok_or_else(|| invalid("missing row head"))?,
             )?;
-            let pos: Position = decode(
+            let pos = decode_position(
                 &tx.column_get(format::row_position_key(
                     self.tenant,
                     self.table,
@@ -3580,7 +3537,7 @@ impl SealCandidate {
         }
         for (offset, row) in self.rows.iter().enumerate() {
             let hk = head_key(self.tenant, self.table, row.row_id);
-            let mut head: Head = decode(
+            let mut head = decode_head(
                 &tx.column_get(&hk)?
                     .ok_or_else(|| invalid("missing row head"))?,
             )?;
@@ -3590,7 +3547,7 @@ impl SealCandidate {
                 offset,
                 begin_seq: row.begin_seq,
             });
-            tx.column_put(hk, encode(&head)?)?;
+            tx.column_put(hk, encode_head(&head)?)?;
             let previous = Position::Hot {
                 key: format::row_key(
                     self.tenant,
@@ -3980,7 +3937,7 @@ pub(crate) fn prepare_compact(
                         });
                     }
                     Some(head_bytes) => {
-                        let head: Head = decode(&head_bytes)?;
+                        let head = decode_head(&head_bytes)?;
                         let metadata_cost = head_bytes
                             .len()
                             .checked_mul(3)
@@ -4008,7 +3965,7 @@ pub(crate) fn prepare_compact(
             }
             let head_bytes = bounded(head_key(tenant, table, id))?
                 .ok_or_else(|| invalid("missing compact row head"))?;
-            let head: Head = decode(&head_bytes)?;
+            let head = decode_head(&head_bytes)?;
             let pos_bytes = bounded(format::row_position_key(tenant, table, id, seq))?
                 .ok_or_else(|| invalid("missing compact row position"))?;
             let metadata_cost = head_bytes
@@ -4021,7 +3978,7 @@ pub(crate) fn prepare_compact(
                 .checked_add(metadata_cost)
                 .filter(|n| *n <= budget.max_bytes)
                 .ok_or_else(budget_error)?;
-            let pos: Position = decode(&pos_bytes)?;
+            let pos = decode_position(&pos_bytes)?;
             let entry = observed
                 .entry(id)
                 .or_insert_with(|| (head_bytes.clone(), Vec::new()));
@@ -4136,12 +4093,12 @@ pub(crate) fn publish_compact(
             }
         }
         for (&id, (head, _)) in &candidate.observed {
-            let mut head: Head = decode(head)?;
+            let mut head = decode_head(head)?;
             head.blocks
                 .retain(|p| !candidate.selected.contains(&p.block));
             tx.column_put(
                 head_key(candidate.tenant, candidate.table, id),
-                encode(&head)?,
+                encode_head(&head)?,
             )?;
         }
         if !candidate.block_indexed
@@ -4149,7 +4106,7 @@ pub(crate) fn publish_compact(
         {
             for (offset, row) in candidate.rows.iter().enumerate() {
                 let key = head_key(candidate.tenant, candidate.table, row.row_id);
-                let mut head: Head = decode(
+                let mut head = decode_head(
                     &tx.column_get(&key)?
                         .ok_or_else(|| invalid("missing compact row head"))?,
                 )?;
@@ -4159,14 +4116,14 @@ pub(crate) fn publish_compact(
                     offset,
                     begin_seq: row.begin_seq,
                 });
-                tx.column_put(key, encode(&head)?)?;
+                tx.column_put(key, encode_head(&head)?)?;
                 let position_key = format::row_position_key(
                     candidate.tenant,
                     candidate.table,
                     row.row_id,
                     row.begin_seq,
                 );
-                let previous: Position = decode(
+                let previous = decode_position(
                     &tx.column_get(position_key)?
                         .ok_or_else(|| invalid("missing compact row position"))?,
                 )?;
@@ -4472,7 +4429,7 @@ fn read_version_projected_at_with_location(
     } else {
         view.snapshot()
             .column_get(format::row_position_key(tenant, table, row_id, seq))?
-            .map(|bytes| decode::<Position>(&bytes))
+            .map(|bytes| decode_position(&bytes))
             .transpose()?
     };
     let pos = match pos {

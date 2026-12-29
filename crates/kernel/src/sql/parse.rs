@@ -1,4 +1,4 @@
-use super::command::Command;
+use super::command::{Command, ParsedQueryMeta};
 use super::dialect::{ExpressionDepth, MoDialect, index_identifier, syntax_error, tokenize};
 use super::normalize::{
     NormalizeParenthesizedIn, normalize_cast_integer_aliases,
@@ -12,64 +12,45 @@ use super::snapshot::{attach_snapshots, normalize_snapshot_tokens};
 use crate::schema::ident;
 use crate::types::*;
 use sqlparser::ast::*;
-use sqlparser::dialect::{Dialect, MySqlDialect};
+use sqlparser::dialect::MySqlDialect;
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace};
-use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 pub(crate) fn parse(sql: &str) -> Result<Statement> {
-    parse_with_legacy_strings(sql, false)
+    parse_with_dialect(sql, false)
 }
 
-// Definitions written by older versions were serialized with sqlparser's old
-// unescaping. Continue interpreting those definitions exactly as before.
-pub(crate) fn parse_legacy(sql: &str) -> Result<Statement> {
-    parse_with_legacy_strings(sql, true)
+pub(super) struct ParsedStatement {
+    pub statement: Statement,
+    pub index_options: Vec<IndexOptions>,
+    pub wide_auto_increment_start: Option<u64>,
+    pub snapshot_syntax: bool,
+    pub query_meta: ParsedQueryMeta,
 }
 
-fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
-    parse_with_dialect(sql, legacy, false)
+pub(super) fn parse_with_dialect(sql: &str, canonical: bool) -> Result<Statement> {
+    parse_details(sql, canonical).map(|parsed| parsed.statement)
 }
 
-pub(super) fn parse_details(
-    sql: &str,
-    legacy: bool,
-) -> Result<(Statement, Vec<IndexOptions>, Option<u64>, bool)> {
-    parse_details_with_dialect(sql, legacy, false)
-}
-
-pub(super) fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statement> {
-    parse_details_with_dialect(sql, legacy, canonical).map(|(statement, _, _, _)| statement)
-}
-
-fn parse_details_with_dialect(
-    sql: &str,
-    legacy: bool,
-    canonical: bool,
-) -> Result<(Statement, Vec<IndexOptions>, Option<u64>, bool)> {
+pub(super) fn parse_details(sql: &str, canonical: bool) -> Result<ParsedStatement> {
     let mut mo_dialect = MoDialect {
         canonical,
         create_table_column_pairs: false,
     };
     let mut tokens = if canonical {
-        let dialect: &dyn Dialect = if legacy {
-            &MySqlDialect {}
-        } else {
-            &mo_dialect
-        };
-        Tokenizer::new(dialect, sql)
+        Tokenizer::new(&mo_dialect, sql)
             .tokenize_with_location()
             .map_err(|e| bad(e.to_string()))?
     } else {
-        tokenize(sql, legacy)?
+        tokenize(sql)?
     };
     // sqlparser's MySQL dialect accepts EXPLAIN t but not EXPLAIN TABLE t.
     // Normalize only the leading keyword and verify the parsed statement below
     // so a query cannot be accepted in place of a table name.
     let mut explain_table = false;
-    if !legacy {
+    {
         let positions = tokens
             .iter()
             .enumerate()
@@ -86,60 +67,52 @@ fn parse_details_with_dialect(
             explain_table = true;
         }
     }
-    let mut extracted_index_options = Vec::new();
-    let mut wide_auto_increment_start = None;
-    let mut duplicate_key_ignore = false;
-    let mut snapshot_hints = BTreeMap::new();
-    let mut rank = None;
-    if !legacy {
-        normalize_select_no_cache(sql, &mut tokens)?;
-        normalize_set_minus(&mut tokens);
-        normalize_fulltext_columns(&mut tokens, canonical)?;
-        rank = normalize_rank(&mut tokens)?;
-        snapshot_hints = normalize_snapshot_tokens(&mut tokens)?;
-        // MO Lexer.toFloat rejects overflowing scientific literals before
-        // binding. Keep exact DECIMAL literals and persisted legacy SQL on
-        // their existing paths; report this lexer failure at the numeric span.
-        for token in &tokens {
-            if let Token::Number(number, _) = &token.token
-                && number.contains(['e', 'E'])
-                && number.parse::<f64>().is_ok_and(|value| !value.is_finite())
-            {
-                return Err(syntax_error(
-                    sql,
-                    &tokens,
-                    &ParserError::ParserError("floating literal overflow".into()),
-                    token.clone(),
-                ));
-            }
+    normalize_select_no_cache(sql, &mut tokens)?;
+    normalize_set_minus(&mut tokens);
+    normalize_fulltext_columns(&mut tokens, canonical)?;
+    let query_meta = normalize_rank(&mut tokens)?;
+    let snapshot_hints = normalize_snapshot_tokens(&mut tokens)?;
+    // MO Lexer.toFloat rejects overflowing scientific literals before
+    // binding. Report the numeric span without rounding exact DECIMALs.
+    for token in &tokens {
+        if let Token::Number(number, _) = &token.token
+            && number.contains(['e', 'E'])
+            && number.parse::<f64>().is_ok_and(|value| !value.is_finite())
+        {
+            return Err(syntax_error(
+                sql,
+                &tokens,
+                &ParserError::ParserError("floating literal overflow".into()),
+                token.clone(),
+            ));
         }
-        normalize_cast_integer_aliases(sql, &mut tokens)?;
-        normalize_create_table_charset_tokens(&mut tokens);
-        wide_auto_increment_start = normalize_wide_auto_increment_start(&mut tokens);
-        normalize_key_ddl_tokens(&mut tokens);
-        extracted_index_options = normalize_index_option_tokens(&mut tokens);
-        normalize_index_hint_tokens(&mut tokens);
-        normalize_float_declaration_tokens(&mut tokens);
-        normalize_parenthesized_in_set_tokens(&mut tokens);
-        duplicate_key_ignore = normalize_duplicate_key_ignore_tokens(&mut tokens);
-        normalize_scaled_math_function_tokens(&mut tokens);
-        for token in &mut tokens {
-            if let Token::Word(word) = &token.token
-                && word.quote_style.is_none()
-                && let Some(bits) = word
-                    .value
-                    .strip_prefix("0b")
-                    .or_else(|| word.value.strip_prefix("0B"))
-            {
-                // MO treats both 0b... and B'...' as byte strings. Keep the
-                // digits until binding; converting to an integer here loses
-                // leading zero bytes and changes HEX/length/string results.
-                if bits.is_empty() {
-                    return Err(bad("empty 0b literal"));
-                }
-                crate::string_functions::bit_literal(bits)?;
-                token.token = Token::SingleQuotedByteStringLiteral(bits.to_owned());
+    }
+    normalize_cast_integer_aliases(sql, &mut tokens)?;
+    normalize_create_table_charset_tokens(&mut tokens);
+    let wide_auto_increment_start = normalize_wide_auto_increment_start(&mut tokens);
+    normalize_key_ddl_tokens(&mut tokens);
+    let extracted_index_options = normalize_index_option_tokens(&mut tokens);
+    normalize_index_hint_tokens(&mut tokens);
+    normalize_float_declaration_tokens(&mut tokens);
+    normalize_parenthesized_in_set_tokens(&mut tokens);
+    let duplicate_key_ignore = normalize_duplicate_key_ignore_tokens(&mut tokens);
+    normalize_scaled_math_function_tokens(&mut tokens);
+    for token in &mut tokens {
+        if let Token::Word(word) = &token.token
+            && word.quote_style.is_none()
+            && let Some(bits) = word
+                .value
+                .strip_prefix("0b")
+                .or_else(|| word.value.strip_prefix("0B"))
+        {
+            // MO treats both 0b... and B'...' as byte strings. Keep the
+            // digits until binding; converting to an integer here loses
+            // leading zero bytes and changes HEX/length/string results.
+            if bits.is_empty() {
+                return Err(bad("empty 0b literal"));
             }
+            crate::string_functions::bit_literal(bits)?;
+            token.token = Token::SingleQuotedByteStringLiteral(bits.to_owned());
         }
     }
     // Restrict the column option hook to CREATE TABLE so ALTER and other
@@ -155,22 +128,13 @@ fn parse_details_with_dialect(
             Some(Keyword::TEMPORARY) => leading.next() == Some(Keyword::TABLE),
             _ => false,
         };
-    let locations = (!legacy).then(|| tokens.clone());
-    let dialect: &dyn Dialect = if legacy {
-        &MySqlDialect {}
-    } else {
-        &mo_dialect
-    };
-    let mut parser = Parser::new(dialect)
+    let locations = tokens.clone();
+    let mut parser = Parser::new(&mo_dialect)
         .with_recursion_limit(24)
         .with_tokens_with_locations(tokens);
-    let mut statements = parser.parse_statements().map_err(|error| {
-        if let Some(tokens) = &locations {
-            syntax_error(sql, tokens, &error, parser.peek_token())
-        } else {
-            bad(error.to_string())
-        }
-    })?;
+    let mut statements = parser
+        .parse_statements()
+        .map_err(|error| syntax_error(sql, &locations, &error, parser.peek_token()))?;
     if statements.len() != 1 {
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
@@ -181,10 +145,14 @@ fn parse_details_with_dialect(
     struct QuerySyntax<'a> {
         sql: &'a str,
         tokens: Option<&'a [TokenWithSpan]>,
+        meta: &'a ParsedQueryMeta,
+        matched: usize,
+        expression_depth: usize,
     }
     impl Visitor for QuerySyntax<'_> {
         type Break = Error;
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
+            self.expression_depth += 1;
             if let (Some(tokens), Expr::Function(function)) = (self.tokens, expr)
                 && let FunctionArguments::List(args) = &function.args
                 && args.args.len() > 1
@@ -205,40 +173,49 @@ fn parse_details_with_dialect(
             }
             ControlFlow::Continue(())
         }
+        fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<Error> {
+            self.expression_depth -= 1;
+            ControlFlow::Continue(())
+        }
         fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Error> {
             if !query.limit_by.is_empty() {
-                ControlFlow::Break(Error::unsupported("LIMIT BY is not implemented"))
-            } else {
-                ControlFlow::Continue(())
+                return ControlFlow::Break(Error::unsupported("LIMIT BY is not implemented"));
             }
+            if self.meta.rank(query).is_some()
+                && let SetExpr::Select(select) = query.body.as_ref()
+            {
+                if self.expression_depth != 0 || query.limit.is_none() {
+                    return ControlFlow::Break(Error::unsupported("BY RANK requires SELECT LIMIT"));
+                }
+                if select.from.len() != 1
+                    || !select.from[0].joins.is_empty()
+                    || !matches!(
+                        select.from[0].relation,
+                        TableFactor::Table { args: None, .. } | TableFactor::Derived { .. }
+                    )
+                {
+                    return ControlFlow::Break(Error::unsupported("BY RANK requires one source"));
+                }
+                self.matched += 1;
+            }
+            ControlFlow::Continue(())
         }
     }
-    if let ControlFlow::Break(error) = statement.visit(&mut QuerySyntax {
+    let mut syntax = QuerySyntax {
         sql,
-        tokens: locations.as_deref().filter(|_| !canonical),
-    }) {
+        tokens: (!canonical).then_some(locations.as_slice()),
+        meta: &query_meta,
+        matched: 0,
+        expression_depth: 0,
+    };
+    if let ControlFlow::Break(error) = statement.visit(&mut syntax) {
         return Err(error);
     }
-    if let Some(rank) = rank {
-        let Statement::Query(query) = &mut statement else {
-            return Err(Error::unsupported("BY RANK requires a root SELECT"));
-        };
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return Err(Error::unsupported("BY RANK requires SELECT LIMIT"));
-        };
-        if query.limit.is_none() {
-            return Err(Error::unsupported("BY RANK requires SELECT LIMIT"));
-        }
-        if query.with.is_some()
-            || select.from.len() != 1
-            || !select.from[0].joins.is_empty()
-            || !matches!(select.from[0].relation, TableFactor::Table { .. })
-        {
-            return Err(Error::unsupported(
-                "BY RANK currently requires one base table",
-            ));
-        }
-        super::normalize::encode_rank_mode(query, rank);
+    if !query_meta.ranks.is_empty()
+        && (!matches!(&statement, Statement::Query(query) if query.locks.is_empty())
+            || syntax.matched != query_meta.ranks.len())
+    {
+        return Err(Error::unsupported("BY RANK requires SELECT LIMIT"));
     }
     if duplicate_key_ignore {
         let Statement::Insert(insert) = &mut statement else {
@@ -252,9 +229,7 @@ fn parse_details_with_dialect(
         insert.ignore = true;
     }
     let _ = VisitMut::visit(&mut statement, &mut NormalizeParenthesizedIn);
-    if !legacy {
-        restore_float_declarations(&mut statement);
-    }
+    restore_float_declarations(&mut statement);
     let snapshot_syntax = !snapshot_hints.is_empty();
     if snapshot_syntax {
         attach_snapshots(&mut statement, snapshot_hints)?;
@@ -262,12 +237,13 @@ fn parse_details_with_dialect(
     if let ControlFlow::Break(error) = statement.visit(&mut ExpressionDepth::new()) {
         return Err(bad(error.message()));
     }
-    Ok((
+    Ok(ParsedStatement {
         statement,
-        extracted_index_options,
+        index_options: extracted_index_options,
         wide_auto_increment_start,
         snapshot_syntax,
-    ))
+        query_meta,
+    })
 }
 
 // MO's grammar stops at the first argument separator. Only visit a call

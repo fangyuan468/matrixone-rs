@@ -112,13 +112,13 @@ fn entry(
     let row_id = row_key
         .strip_prefix(&format!("{table}/"))
         .ok_or_else(|| storage("invalid indexed row key"))?;
-    let legacy_identity = row_id.len() == 16 && row_id.bytes().all(|b| b.is_ascii_hexdigit());
+    let integer_identity = row_id.len() == 16 && row_id.bytes().all(|b| b.is_ascii_hexdigit());
     let encoded_identity = row_id.strip_prefix('k').is_some_and(|encoded| {
         !encoded.is_empty()
             && encoded.len() % 2 == 0
             && encoded.bytes().all(|b| b.is_ascii_hexdigit())
     });
-    if !legacy_identity && !encoded_identity {
+    if !integer_identity && !encoded_identity {
         return Err(storage("invalid indexed row"));
     }
     let (prefix, unique, duplicate) = key_parts(table, index, schema, row)?;

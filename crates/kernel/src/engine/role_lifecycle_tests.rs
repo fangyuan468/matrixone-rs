@@ -2342,3 +2342,60 @@ fn deletion_and_permissions_survive_failure_and_crash_atomically() {
         }
     }
 }
+
+#[test]
+fn rewrite_grant_times_follow_memberships_and_real_option_changes() {
+    let path = std::env::temp_dir().join(format!("mors-grant-times-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE ROLE r,s,t");
+    sql(
+        &mut session,
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE t",
+    );
+    sql(&mut session, "GRANT r TO s,u");
+    let times = |engine: &Engine| {
+        let tx = engine.db.begin_read().unwrap();
+        tx.open_table(grant_options::GRANT_TIMES)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_owned(), value.value())
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = times(&engine);
+    assert_eq!(initial.len(), 2);
+    // Distinguish a no-op from a re-grant without crossing a wall-clock second.
+    {
+        let tx = engine.db.begin_write().unwrap();
+        for (key, _) in &initial {
+            tx.open_table(grant_options::GRANT_TIMES)
+                .unwrap()
+                .insert(key.as_str(), 1)
+                .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    sql(&mut session, "GRANT r TO s,u");
+    let unchanged = times(&engine);
+    assert_eq!(unchanged.len(), 2);
+    assert!(unchanged.iter().all(|(_, time)| *time == 1));
+    sql(&mut session, "GRANT r TO s,u WITH GRANT OPTION");
+    let changed = times(&engine);
+    assert_eq!(changed.len(), 2);
+    assert!(changed.iter().all(|(_, time)| *time > 1));
+    drop((session, engine));
+    let engine = Engine::open(&path).unwrap();
+    assert_eq!(times(&engine), changed);
+    let mut session = engine.session();
+    sql(&mut session, "REVOKE r FROM u");
+    assert_eq!(times(&engine).len(), 1);
+    sql(&mut session, "DROP ROLE s");
+    assert!(times(&engine).is_empty());
+    drop((session, engine));
+    drop(Engine::open(&path).unwrap());
+    fs::remove_dir_all(path).unwrap();
+}

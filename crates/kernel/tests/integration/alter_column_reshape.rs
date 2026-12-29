@@ -250,7 +250,7 @@ fn dropping_one_composite_primary_member_rekeys_the_remaining_primary() {
 }
 
 #[test]
-fn drop_upgrades_sequence_slots_only_on_commit() {
+fn drop_preserves_sequence_slots_across_rollback_commit_and_reopen() {
     let mut f = Fixture::new();
     let mut s = f.session();
     sql(

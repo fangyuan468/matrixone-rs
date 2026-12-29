@@ -370,13 +370,9 @@ fn date_like_columns_parameters_and_writes_keep_nulls_and_failure_atomicity() {
         sql(&mut s, "SELECT hit FROM dates WHERE id=2").rows,
         vec![vec![Cell::Int(1)]]
     );
-    assert!(
-        s.execute(
-            "CREATE VIEW date_matches AS SELECT d LIKE '2024%' AS hit FROM dates",
-            &[],
-            false
-        )
-        .is_err()
+    crate::common::check_view(
+        &mut s,
+        "CREATE VIEW date_matches AS SELECT d LIKE '2024%' AS hit FROM dates",
     );
     assert_eq!(
         sql(&mut s, "DELETE FROM dates WHERE d NOT LIKE '2024%'").affected,
@@ -451,48 +447,44 @@ fn persisted_views_do_not_change_literal_or_operator_semantics() {
         sql(&mut session, "SELECT s FROM good WHERE s LIKE 'a%'").rows,
         vec![vec![Cell::Text("abc".into())]]
     );
-    assert!(
-        session
-            .execute(
-                "CREATE VIEW bad AS SELECT s FROM t WHERE s LIKE 'a%'",
-                &[],
-                false
-            )
-            .is_err()
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW bad AS SELECT s FROM t WHERE s LIKE 'a%'",
     );
-    assert!(
-        session
-            .execute(r"CREATE VIEW escaped AS SELECT '\_' AS s", &[], false)
-            .is_err()
-    );
+    crate::common::check_view(&mut session, r"CREATE VIEW escaped AS SELECT '\_' AS s");
 }
 
 #[test]
-fn legacy_view_with_backslashes_remains_readable() {
+fn view_backslashes_and_quotes_are_decoded_once_on_create_and_reopen() {
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
-    sql(&mut session, "CREATE VIEW v AS SELECT 'placeholder' AS s");
+    let read = "SELECT a,b,c,d FROM literals";
+    sql(
+        &mut session,
+        r"CREATE VIEW literals AS SELECT 'a\_b' AS a, 'a\\_b' AS b, 'a\\\\_b' AS c, 'a''b' AS d",
+    );
+    let expected = vec![vec![
+        Cell::Text(r"a\_b".into()),
+        Cell::Text(r"a\_b".into()),
+        Cell::Text(r"a\\_b".into()),
+        Cell::Text("a'b".into()),
+    ]];
+    assert_eq!(sql(&mut session, read).rows, expected);
     drop(session);
     fixture.engine.take();
-
-    // Old releases could persist this SQL after displaying a four-backslash
-    // literal. Its legacy reader resolves the two stored backslashes to one.
-    {
-        let db = crate::common::physical::open(&fixture.path);
-        let keys = crate::common::physical::keys_in(&db, "view_definitions_v1");
-        assert_eq!(keys.len(), 1);
-        let key = crate::common::physical::key("view_definitions_v1", keys[0].as_bytes());
-        let mut definition: serde_json::Value =
-            serde_json::from_slice(&db.get(&key).unwrap().unwrap()).unwrap();
-        definition["sql"] = serde_json::Value::String(r"SELECT 'a\\_b' AS s".into());
-        db.put(key, serde_json::to_vec(&definition).unwrap())
-            .unwrap();
-    }
-
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let mut session = fixture.session();
-    assert_eq!(
-        sql(&mut session, "SELECT s FROM v").rows,
-        vec![vec![Cell::Text(r"a\_b".into())]]
+    let key = crate::common::physical::key("view_definitions_v1", b"default.literals");
+    let bytes = crate::common::physical::open(&fixture.path)
+        .get(key)
+        .unwrap()
+        .unwrap();
+    let definition: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        definition["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("CREATE VIEW literals")
     );
+    assert!(definition.get("sql").is_none() && definition.get("bound").is_none());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    assert_eq!(sql(&mut fixture.session(), read).rows, expected);
 }

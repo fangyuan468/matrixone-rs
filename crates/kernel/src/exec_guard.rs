@@ -189,3 +189,32 @@ pub(crate) fn clear_physical_select_count() {
 pub(crate) fn physical_select_count() -> usize {
     STATS.with(|stats| stats.borrow().physical_selects)
 }
+
+/// Tests that inspect global CPU permits or disk bytes must own the process.
+/// Other libtest threads may legitimately hold reservations at the same time.
+/// Return true only after the named test ran and passed in a child process.
+#[must_use]
+pub(crate) fn ran_in_resource_process() -> bool {
+    let thread = std::thread::current();
+    let test_name = thread.name().expect("expected a named libtest thread");
+    // An exact single-test invocation is already isolated. Run inline so
+    // external VmHWM sampling measures the process that owns the query.
+    let isolated = ["--exact", test_name, "--nocapture"];
+    if std::env::args_os().skip(1).eq(isolated) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(isolated)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success()
+            && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "isolated test {test_name} did not pass: {}",
+        output.status
+    );
+    true
+}

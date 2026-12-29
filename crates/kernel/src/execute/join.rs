@@ -302,33 +302,30 @@ impl KeyLayout {
                 };
                 out.push(u8::from(b));
             }
-            KeyDomain::DateTime => {
-                let s = match value {
-                    BatchValue::DateTime(s) => s,
+            KeyDomain::DateTime | KeyDomain::Timestamp => {
+                let (micros, raw) = match (part.domain, value) {
+                    (KeyDomain::DateTime, BatchValue::DateTimeMicros(t))
+                    | (KeyDomain::Timestamp, BatchValue::TimestampMicros(t)) => (Some(t), ""),
+                    (KeyDomain::DateTime, BatchValue::DateTime(s))
+                    | (KeyDomain::Timestamp, BatchValue::Timestamp(s)) => {
+                        (crate::timestamp::calendar_micros(s), s)
+                    }
                     _ => {
                         return Err(Error::unsupported(
                             "value outside bound join comparison domain",
                         ));
                     }
                 };
-                let len = u32::try_from(s.len())
-                    .map_err(|_| Error::resource("join key length overflow"))?;
-                out.extend_from_slice(&len.to_le_bytes());
-                out.extend_from_slice(s.as_bytes());
-            }
-            KeyDomain::Timestamp => {
-                let s = match value {
-                    BatchValue::Timestamp(s) => s,
-                    _ => {
-                        return Err(Error::unsupported(
-                            "value outside bound join comparison domain",
-                        ));
-                    }
-                };
-                let len = u32::try_from(s.len())
-                    .map_err(|_| Error::resource("join key length overflow"))?;
-                out.extend_from_slice(&len.to_le_bytes());
-                out.extend_from_slice(s.as_bytes());
+                if let Some(t) = micros {
+                    out.push(1);
+                    out.extend_from_slice(&t.to_le_bytes());
+                } else {
+                    out.push(0);
+                    let len = u32::try_from(raw.len())
+                        .map_err(|_| Error::resource("join key length overflow"))?;
+                    out.extend_from_slice(&len.to_le_bytes());
+                    out.extend_from_slice(raw.as_bytes());
+                }
             }
             KeyDomain::Time => {
                 let t = match value {
@@ -342,13 +339,8 @@ impl KeyLayout {
                 out.extend_from_slice(&t.to_le_bytes());
             }
             KeyDomain::Bytes => {
-                let cell = value.into_cell();
-                let mut tmp = Vec::new();
-                super::spill::encode_cell(&cell, &mut tmp)?;
-                let len = u32::try_from(tmp.len())
-                    .map_err(|_| Error::resource("join key length overflow"))?;
-                out.extend_from_slice(&len.to_le_bytes());
-                out.extend_from_slice(&tmp);
+                // Every encoded cell is already self-delimiting.
+                super::spill::encode_batch_value(value, out)?;
             }
         }
         Ok(true)
@@ -1084,58 +1076,54 @@ impl Drop for CompactHashTable<'_> {
 fn payload_size_of(value: BatchValue<'_>) -> Result<usize> {
     match value {
         BatchValue::Null => Ok(1),
-        BatchValue::Int(_) | BatchValue::UInt(_) | BatchValue::Float(_) | BatchValue::Time(_) => {
-            Ok(9)
-        }
+        BatchValue::Int(_)
+        | BatchValue::UInt(_)
+        | BatchValue::Float(_)
+        | BatchValue::Time(_)
+        | BatchValue::DateTimeMicros(_)
+        | BatchValue::TimestampMicros(_) => Ok(9),
         BatchValue::Decimal(_) => Ok(25),
         BatchValue::DateDays(_) => Ok(5),
-        BatchValue::Text(v)
-        | BatchValue::Date(v)
-        | BatchValue::DecimalText(v)
-        | BatchValue::DateTime(v)
-        | BatchValue::Timestamp(v) => 9usize
-            .checked_add(v.len())
+        BatchValue::Text(_)
+        | BatchValue::Date(_)
+        | BatchValue::DecimalText(_)
+        | BatchValue::DateTime(_)
+        | BatchValue::Timestamp(_)
+        | BatchValue::Binary(_)
+        | BatchValue::Json(_)
+        | BatchValue::Vector(_)
+        | BatchValue::Vector64(_) => 9usize
+            .checked_add(value.payload_bytes())
             .ok_or_else(|| Error::resource("join payload overflow")),
-        BatchValue::Cell(c) => {
-            let mut tmp = Vec::new();
-            super::spill::encode_cell(c, &mut tmp)?;
-            5usize
-                .checked_add(tmp.len())
-                .ok_or_else(|| Error::resource("join payload overflow"))
-        }
     }
 }
 fn write_payload(value: BatchValue<'_>, out: &mut [u8], pos: &mut usize) -> Result<()> {
-    if let BatchValue::Cell(c) = value {
-        let mut tmp = Vec::new();
-        super::spill::encode_cell(c, &mut tmp)?;
-        let size = 5usize
-            .checked_add(tmp.len())
-            .ok_or_else(|| Error::resource("join payload overflow"))?;
-        let dst = &mut out[*pos..*pos + size];
-        dst[0] = 12;
-        dst[1..5].copy_from_slice(&(tmp.len() as u32).to_le_bytes());
-        dst[5..].copy_from_slice(&tmp);
-        *pos += size;
-        return Ok(());
-    }
     let size = payload_size_of(value)?;
     let dst = &mut out[*pos..*pos + size];
+    let mut variable = |tag: u8, data: &[u8]| {
+        dst[0] = tag;
+        dst[1..9].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        dst[9..].copy_from_slice(data);
+    };
     match value {
         BatchValue::Null => dst[0] = 0,
-        BatchValue::Int(v) => {
-            dst[0] = 1;
+        BatchValue::Int(v)
+        | BatchValue::Time(v)
+        | BatchValue::DateTimeMicros(v)
+        | BatchValue::TimestampMicros(v) => {
+            dst[0] = match value {
+                BatchValue::Int(_) => 1,
+                BatchValue::Time(_) => 11,
+                BatchValue::DateTimeMicros(_) => 12,
+                _ => 13,
+            };
             dst[1..9].copy_from_slice(&v.to_le_bytes());
         }
         BatchValue::UInt(v) => {
             dst[0] = 2;
             dst[1..9].copy_from_slice(&v.to_le_bytes());
         }
-        BatchValue::Text(v) => {
-            dst[0] = 3;
-            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
-            dst[9..].copy_from_slice(v.as_bytes());
-        }
+        BatchValue::Text(v) => variable(3, v.as_bytes()),
         BatchValue::Decimal(v) => {
             dst[0] = 4;
             dst[1..17].copy_from_slice(&v.coefficient.to_le_bytes());
@@ -1145,35 +1133,30 @@ fn write_payload(value: BatchValue<'_>, out: &mut [u8], pos: &mut usize) -> Resu
             dst[0] = 5;
             dst[1..5].copy_from_slice(&v.to_le_bytes());
         }
-        BatchValue::Date(v) => {
-            dst[0] = 6;
-            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
-            dst[9..].copy_from_slice(v.as_bytes());
-        }
+        BatchValue::Date(v) => variable(6, v.as_bytes()),
         BatchValue::Float(v) => {
             dst[0] = 7;
-            dst[1..9].copy_from_slice(&v.to_bits().to_le_bytes());
-        }
-        BatchValue::DecimalText(v) => {
-            dst[0] = 8;
-            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
-            dst[9..].copy_from_slice(v.as_bytes());
-        }
-        BatchValue::DateTime(v) => {
-            dst[0] = 9;
-            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
-            dst[9..].copy_from_slice(v.as_bytes());
-        }
-        BatchValue::Timestamp(v) => {
-            dst[0] = 10;
-            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
-            dst[9..].copy_from_slice(v.as_bytes());
-        }
-        BatchValue::Time(v) => {
-            dst[0] = 11;
             dst[1..9].copy_from_slice(&v.to_le_bytes());
         }
-        BatchValue::Cell(_) => unreachable!(),
+        BatchValue::DecimalText(v) => variable(8, v.as_bytes()),
+        BatchValue::DateTime(v) => variable(9, v.as_bytes()),
+        BatchValue::Timestamp(v) => variable(10, v.as_bytes()),
+        BatchValue::Json(v) => variable(14, v.as_bytes()),
+        BatchValue::Binary(v) => variable(15, v),
+        BatchValue::Vector(v) => {
+            dst[0] = 16;
+            dst[1..9].copy_from_slice(&(value.payload_bytes() as u64).to_le_bytes());
+            for (bytes, n) in dst[9..].chunks_exact_mut(4).zip(v) {
+                bytes.copy_from_slice(&n.to_le_bytes());
+            }
+        }
+        BatchValue::Vector64(v) => {
+            dst[0] = 17;
+            dst[1..9].copy_from_slice(&(value.payload_bytes() as u64).to_le_bytes());
+            for (bytes, n) in dst[9..].chunks_exact_mut(8).zip(v) {
+                bytes.copy_from_slice(&n.to_le_bytes());
+            }
+        }
     }
     *pos += size;
     Ok(())
@@ -1198,41 +1181,23 @@ impl<'a> MatchRef<'a> {
         column: usize,
         batch: &mut crate::batch::DataBatch,
         dst_col: usize,
-        payload_bytes: &mut usize,
+        charge: &mut dyn FnMut(usize) -> Result<()>,
     ) -> Result<()> {
         let mut rest = self.payload;
         for index in 0..=column {
             let tag = *rest.first().ok_or_else(|| bad("invalid join payload"))?;
             rest = &rest[1..];
-            if tag == 12 {
-                let len = u32::from_le_bytes(
-                    rest.get(..4)
-                        .ok_or_else(|| bad("invalid join payload"))?
-                        .try_into()
-                        .map_err(|_| bad("invalid join payload"))?,
-                ) as usize;
-                rest = &rest[4..];
-                let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
-                rest = &rest[len..];
+            if matches!(tag, 16 | 17) {
+                let bytes = Self::variable(&mut rest)?;
                 if index == column {
-                    let mut cur = super::spill::Cursor::new(data);
-                    let cell = cur.decode_cell()?;
-                    *payload_bytes = payload_bytes.saturating_add(len);
-                    batch.push_projected_exec_value(dst_col, &cell)?;
-                    return Ok(());
+                    charge(bytes.len())?;
+                    return batch.push_vector_bytes(dst_col, tag == 17, bytes);
                 }
                 continue;
             }
             let value = Self::decode_tagged(tag, &mut rest)?;
             if index == column {
-                if let BatchValue::Text(s)
-                | BatchValue::Date(s)
-                | BatchValue::DecimalText(s)
-                | BatchValue::DateTime(s)
-                | BatchValue::Timestamp(s) = value
-                {
-                    *payload_bytes = payload_bytes.saturating_add(s.len());
-                }
+                charge(value.payload_bytes())?;
                 batch.push_projected_fixed(dst_col, value)?;
                 return Ok(());
             }
@@ -1240,31 +1205,54 @@ impl<'a> MatchRef<'a> {
         Err(bad("invalid join payload column"))
     }
 
+    fn variable<'b>(rest: &mut &'b [u8]) -> Result<&'b [u8]> {
+        let size = rest.get(..8).ok_or_else(|| bad("invalid join payload"))?;
+        let len = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
+            .map_err(|_| bad("invalid join payload"))?;
+        *rest = &rest[8..];
+        let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
+        *rest = &rest[len..];
+        Ok(data)
+    }
+
     fn decode_tagged<'b>(tag: u8, rest: &mut &'b [u8]) -> Result<BatchValue<'b>> {
         let value = match tag {
             0 => BatchValue::Null,
-            1..=3 => {
+            1 | 2 | 7 | 11..=13 => {
                 let bytes: [u8; 8] = rest
                     .get(..8)
                     .ok_or_else(|| bad("invalid join payload"))?
                     .try_into()
-                    .map_err(|_| bad("invalid join payload"))?;
+                    .unwrap();
                 *rest = &rest[8..];
+                let n = i64::from_le_bytes(bytes);
                 match tag {
-                    1 => BatchValue::Int(i64::from_le_bytes(bytes)),
+                    1 => BatchValue::Int(n),
                     2 => BatchValue::UInt(u64::from_le_bytes(bytes)),
-                    _ => {
-                        let len = usize::try_from(u64::from_le_bytes(bytes))
-                            .map_err(|_| bad("invalid join payload"))?;
-                        let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
-                        *rest = &rest[len..];
-                        BatchValue::Text(
-                            std::str::from_utf8(data)
-                                .map_err(|_| bad("invalid join payload UTF-8"))?,
-                        )
+                    7 => BatchValue::Float(f64::from_le_bytes(bytes)),
+                    11 => BatchValue::Time(n),
+                    12 | 13
+                        if !(-62_135_596_800_000_000..=253_402_300_799_999_999).contains(&n) =>
+                    {
+                        return Err(bad("invalid join calendar"));
                     }
+                    12 => BatchValue::DateTimeMicros(n),
+                    _ => BatchValue::TimestampMicros(n),
                 }
             }
+            3 | 6 | 8..=10 | 14 => {
+                let s = std::str::from_utf8(Self::variable(rest)?)
+                    .map_err(|_| bad("invalid join payload UTF-8"))?;
+                match tag {
+                    3 => BatchValue::Text(s),
+                    6 => BatchValue::Date(s),
+                    8 => BatchValue::DecimalText(s),
+                    9 => BatchValue::DateTime(s),
+                    10 => BatchValue::Timestamp(s),
+                    _ => BatchValue::Json(s),
+                }
+            }
+            15 => BatchValue::Binary(Self::variable(rest)?),
             4 => {
                 let bytes = rest.get(..24).ok_or_else(|| bad("invalid join payload"))?;
                 let coefficient = i128::from_le_bytes(
@@ -1287,49 +1275,6 @@ impl<'a> MatchRef<'a> {
                     i32::from_le_bytes(bytes.try_into().map_err(|_| bad("invalid join payload"))?);
                 *rest = &rest[4..];
                 BatchValue::DateDays(days)
-            }
-            6 | 9 | 10 => {
-                let size = rest.get(..8).ok_or_else(|| bad("invalid join payload"))?;
-                let len = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
-                    .map_err(|_| bad("invalid join payload"))?;
-                *rest = &rest[8..];
-                let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
-                *rest = &rest[len..];
-                let s = std::str::from_utf8(data).map_err(|_| bad("invalid join payload UTF-8"))?;
-                match tag {
-                    6 => BatchValue::Date(s),
-                    9 => BatchValue::DateTime(s),
-                    _ => BatchValue::Timestamp(s),
-                }
-            }
-            7 => {
-                let bytes: [u8; 8] = rest
-                    .get(..8)
-                    .ok_or_else(|| bad("invalid join payload"))?
-                    .try_into()
-                    .map_err(|_| bad("invalid join payload"))?;
-                *rest = &rest[8..];
-                BatchValue::Float(f64::from_le_bytes(bytes))
-            }
-            8 => {
-                let size = rest.get(..8).ok_or_else(|| bad("invalid join payload"))?;
-                let len = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
-                    .map_err(|_| bad("invalid join payload"))?;
-                *rest = &rest[8..];
-                let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
-                *rest = &rest[len..];
-                BatchValue::DecimalText(
-                    std::str::from_utf8(data).map_err(|_| bad("invalid join payload UTF-8"))?,
-                )
-            }
-            11 => {
-                let bytes: [u8; 8] = rest
-                    .get(..8)
-                    .ok_or_else(|| bad("invalid join payload"))?
-                    .try_into()
-                    .map_err(|_| bad("invalid join payload"))?;
-                *rest = &rest[8..];
-                BatchValue::Time(i64::from_le_bytes(bytes))
             }
             _ => return Err(bad("invalid join payload")),
         };
@@ -1463,729 +1408,6 @@ impl Probe<'_> {
         }
         check_cancel(cancel)?;
         Ok(Flow::Continue)
-    }
-}
-
-pub(super) struct NestedLoopJoinOp {
-    pub(super) join_type: super::physical::JoinType,
-    pub(super) build: Box<super::physical::PhysicalOp>,
-    pub(super) probe: Box<super::physical::PhysicalOp>,
-    pub(super) build_projected: Vec<SlotId>,
-    pub(super) build_schema: crate::types::Schema,
-    pub(super) probe_schema: crate::types::Schema,
-    pub(super) output_sources: Vec<super::physical::JoinOutputSlot>,
-    pub(super) output_schema: crate::types::Schema,
-    pub(super) condition: Option<super::expression::BoundPredicate>,
-    pub(super) condition_sources: Vec<super::physical::JoinOutputSlot>,
-    pub(super) condition_schema: Option<crate::types::Schema>,
-}
-
-impl NestedLoopJoinOp {
-    fn emit_unmatched_probe(
-        &self,
-        probe_chunk: &DataChunk,
-        row: usize,
-        cancel: &AtomicBool,
-        gather: &mut super::physical::ChunkGather<'_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        use super::physical::JoinOutputSlot;
-        gather.push_row_with(cancel, sink, |batch, payload| {
-            for (col, source) in self.output_sources.iter().enumerate() {
-                let value = match *source {
-                    JoinOutputSlot::Probe(slot) => probe_chunk.value(SlotId(slot as u16), row)?,
-                    JoinOutputSlot::Build(_) => BatchValue::Null,
-                };
-                if let BatchValue::Text(s)
-                | BatchValue::Date(s)
-                | BatchValue::DecimalText(s)
-                | BatchValue::DateTime(s)
-                | BatchValue::Timestamp(s) = value
-                {
-                    *payload = payload.saturating_add(s.len());
-                }
-                batch.push_projected_fixed(col, value)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn emit_unmatched_build(
-        &self,
-        build_chunk: &DataChunk,
-        row: usize,
-        cancel: &AtomicBool,
-        gather: &mut super::physical::ChunkGather<'_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        use super::physical::JoinOutputSlot;
-        gather.push_row_with(cancel, sink, |batch, payload| {
-            for (col, source) in self.output_sources.iter().enumerate() {
-                let value = match *source {
-                    JoinOutputSlot::Probe(_) => BatchValue::Null,
-                    JoinOutputSlot::Build(idx) => {
-                        build_chunk.value(self.build_projected[idx], row)?
-                    }
-                };
-                if let BatchValue::Text(s)
-                | BatchValue::Date(s)
-                | BatchValue::DecimalText(s)
-                | BatchValue::DateTime(s)
-                | BatchValue::Timestamp(s) = value
-                {
-                    *payload = payload.saturating_add(s.len());
-                }
-                batch.push_projected_fixed(col, value)?;
-            }
-            Ok(())
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn emit_pair(
-        &self,
-        probe_chunk: &DataChunk,
-        probe_row: usize,
-        build_chunk: &DataChunk,
-        build_row: usize,
-        sources: &[super::physical::JoinOutputSlot],
-        cancel: &AtomicBool,
-        gather: &mut super::physical::ChunkGather<'_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        use super::physical::JoinOutputSlot;
-        gather.push_row_with(cancel, sink, |batch, payload| {
-            for (col, source) in sources.iter().enumerate() {
-                let value = match *source {
-                    JoinOutputSlot::Probe(slot) => {
-                        probe_chunk.value(SlotId(slot as u16), probe_row)?
-                    }
-                    JoinOutputSlot::Build(idx) => {
-                        build_chunk.value(self.build_projected[idx], build_row)?
-                    }
-                };
-                if let BatchValue::Text(s)
-                | BatchValue::Date(s)
-                | BatchValue::DecimalText(s)
-                | BatchValue::DateTime(s)
-                | BatchValue::Timestamp(s) = value
-                {
-                    *payload = payload.saturating_add(s.len());
-                }
-                batch.push_projected_fixed(col, value)?;
-            }
-            Ok(())
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn probe_chunk_against_block(
-        &self,
-        probe_chunk: &DataChunk,
-        build_chunks: &[DataChunk],
-        build_matched: &mut [Vec<bool>],
-        probe_matched: &mut [bool],
-        emit_matched_pairs: bool,
-        work_bytes: &mut usize,
-        exec: &super::physical::ExecContext<'_, '_, '_>,
-        gather: &mut super::physical::ChunkGather<'_>,
-        scratch: &mut super::expression::ExprScratch,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        let probe_rows = probe_chunk.selected().len();
-        if probe_rows == 0 || build_chunks.is_empty() {
-            return Ok(());
-        }
-        let build_total_rows: usize = build_chunks.iter().map(|c| c.selected().len()).sum();
-        let probe_row_bytes: usize = if probe_rows > 0 {
-            let mut sample = 0usize;
-            for col in 0..self.probe_schema.fields.len() {
-                if let Ok(
-                    BatchValue::Text(s)
-                    | BatchValue::Date(s)
-                    | BatchValue::DecimalText(s)
-                    | BatchValue::DateTime(s)
-                    | BatchValue::Timestamp(s),
-                ) = probe_chunk.value(SlotId(col as u16), 0)
-                {
-                    sample = sample.saturating_add(s.len());
-                }
-            }
-            sample.max(32)
-        } else {
-            32
-        };
-        let build_row_bytes: usize = build_chunks
-            .first()
-            .filter(|c| c.selected().len() > 0)
-            .map_or(32, |bc| {
-                let mut sample = 0usize;
-                for col in 0..bc.columns().len() {
-                    if let Ok(
-                        BatchValue::Text(s)
-                        | BatchValue::Date(s)
-                        | BatchValue::DecimalText(s)
-                        | BatchValue::DateTime(s)
-                        | BatchValue::Timestamp(s),
-                    ) = bc.value(SlotId(col as u16), 0)
-                    {
-                        sample = sample.saturating_add(s.len());
-                    }
-                }
-                sample.max(32)
-            });
-        let pair_bytes = probe_row_bytes.saturating_add(build_row_bytes).max(64);
-        *work_bytes = work_bytes.saturating_add(
-            probe_rows
-                .saturating_mul(build_total_rows)
-                .saturating_mul(pair_bytes),
-        );
-        if *work_bytes > 64_000_000 {
-            return Err(Error::resource("nested loop join exceeds work budget"));
-        }
-        if let Some(cond) = self.condition.as_ref() {
-            let eval_schema = self
-                .condition_schema
-                .as_ref()
-                .unwrap_or(&self.output_schema);
-            let eval_sources = if self.condition_schema.is_some() {
-                &self.condition_sources
-            } else {
-                &self.output_sources
-            };
-            let mut eval_gather =
-                super::physical::ChunkGather::new(eval_schema.clone(), exec.budget);
-            let mut pending_pairs: Vec<(usize, usize, usize)> =
-                Vec::with_capacity(super::physical::CHUNK_ROWS);
-            let mut flush_eval = |chunk: DataChunk,
-                                  pairs: &mut Vec<(usize, usize, usize)>,
-                                  build_matched: &mut [Vec<bool>],
-                                  probe_matched: &mut [bool]|
-             -> Result<()> {
-                let selected =
-                    cond.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
-                for idx in 0..selected.len() {
-                    let sel = selected.get(idx)? as usize;
-                    let (p_row, b_chunk_idx, b_row) = pairs[sel];
-                    probe_matched[p_row] = true;
-                    if let Some(bm) = build_matched.get_mut(b_chunk_idx) {
-                        bm[b_row] = true;
-                    }
-                    if emit_matched_pairs && self.condition_schema.is_some() {
-                        self.emit_pair(
-                            probe_chunk,
-                            p_row,
-                            &build_chunks[b_chunk_idx],
-                            b_row,
-                            &self.output_sources,
-                            exec.cancel,
-                            gather,
-                            sink,
-                        )?;
-                    }
-                }
-                pairs.clear();
-                if emit_matched_pairs && self.condition_schema.is_none() && selected.len() > 0 {
-                    let mut filtered = chunk;
-                    filtered.select(selected)?;
-                    sink(filtered)?;
-                }
-                Ok(())
-            };
-            for p_row in 0..probe_rows {
-                check_cancel(exec.cancel)?;
-                for (b_chunk_idx, b_chunk) in build_chunks.iter().enumerate() {
-                    let b_rows = b_chunk.selected().len();
-                    for b_row in 0..b_rows {
-                        pending_pairs.push((p_row, b_chunk_idx, b_row));
-                        eval_gather.push_row_with(
-                            exec.cancel,
-                            &mut |chunk| {
-                                flush_eval(chunk, &mut pending_pairs, build_matched, probe_matched)
-                            },
-                            |batch, payload| {
-                                for (col, source) in eval_sources.iter().enumerate() {
-                                    let value = match *source {
-                                        super::physical::JoinOutputSlot::Probe(slot) => {
-                                            probe_chunk.value(SlotId(slot as u16), p_row)?
-                                        }
-                                        super::physical::JoinOutputSlot::Build(idx) => {
-                                            b_chunk.value(self.build_projected[idx], b_row)?
-                                        }
-                                    };
-                                    if let BatchValue::Text(s)
-                                    | BatchValue::Date(s)
-                                    | BatchValue::DecimalText(s)
-                                    | BatchValue::DateTime(s)
-                                    | BatchValue::Timestamp(s) = value
-                                    {
-                                        *payload = payload.saturating_add(s.len());
-                                    }
-                                    batch.push_projected_fixed(col, value)?;
-                                }
-                                Ok(())
-                            },
-                        )?;
-                    }
-                }
-            }
-            eval_gather.flush(exec.cancel, &mut |chunk| {
-                flush_eval(chunk, &mut pending_pairs, build_matched, probe_matched)
-            })?;
-        } else {
-            for (p_row, pm) in probe_matched.iter_mut().enumerate().take(probe_rows) {
-                check_cancel(exec.cancel)?;
-                *pm = true;
-                for (b_chunk_idx, b_chunk) in build_chunks.iter().enumerate() {
-                    let b_rows = b_chunk.selected().len();
-                    for b_row in 0..b_rows {
-                        if let Some(bm) = build_matched.get_mut(b_chunk_idx) {
-                            bm[b_row] = true;
-                        }
-                        if emit_matched_pairs {
-                            self.emit_pair(
-                                probe_chunk,
-                                p_row,
-                                b_chunk,
-                                b_row,
-                                &self.output_sources,
-                                exec.cancel,
-                                gather,
-                                sink,
-                            )?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn execute(
-        &self,
-        exec: &super::physical::ExecContext<'_, '_, '_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        use super::physical::{
-            CHUNK_ROWS, ChunkGather, JoinType, is_limit_stopped, join_spill_threshold,
-        };
-        use super::spill::{self, HashPartitions, read_record};
-        use crate::batch::DataBatch;
-
-        let threshold = join_spill_threshold(exec.budget);
-        let build_exec = exec.without_limit_stop();
-        let mut build_chunks: Vec<DataChunk> = Vec::new();
-        let mut build_bytes = 0usize;
-        let mut build_rows = 0usize;
-        let mut build_spiller: Option<HashPartitions> = None;
-        let mut rec_buf = Vec::new();
-        let build_cols = self.build_schema.fields.len();
-
-        self.build.execute(&build_exec, &mut |chunk| {
-            let count = chunk.selected().len();
-            if count == 0 {
-                return Ok(());
-            }
-            build_rows += count;
-            if let Some(spiller) = &mut build_spiller {
-                for row in 0..count {
-                    check_cancel(exec.cancel)?;
-                    rec_buf.clear();
-                    spill::encode_chunk_row_cells(&chunk, row, build_cols, &mut rec_buf)?;
-                    spiller.write_record(0, &rec_buf)?;
-                }
-                return Ok(());
-            }
-            build_bytes += count * build_cols.max(1) * 32;
-            build_chunks.push(chunk);
-            if build_bytes > threshold {
-                let mut parts = HashPartitions::new("mors-exec-nlj-b", 1)?.with_budget(exec.budget);
-                for bc in build_chunks.drain(..) {
-                    for row in 0..bc.selected().len() {
-                        check_cancel(exec.cancel)?;
-                        rec_buf.clear();
-                        spill::encode_chunk_row_cells(&bc, row, build_cols, &mut rec_buf)?;
-                        parts.write_record(0, &rec_buf)?;
-                    }
-                }
-                build_spiller = Some(parts);
-            }
-            Ok(())
-        })?;
-
-        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
-        let mut unmatched_gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
-        let mut scratch = super::expression::ExprScratch::new(exec.budget)
-            .with_division_by_zero(exec.eval_env.division_by_zero_is_error);
-
-        if build_rows == 0 && self.join_type.drops_empty_build() {
-            return Ok(());
-        }
-        if build_rows == 0 && self.join_type.emits_unmatched() {
-            self.probe.execute(exec, &mut |probe_chunk| {
-                for row in 0..probe_chunk.selected().len() {
-                    check_cancel(exec.cancel)?;
-                    self.emit_unmatched_probe(
-                        &probe_chunk,
-                        row,
-                        exec.cancel,
-                        &mut unmatched_gather,
-                        sink,
-                    )?;
-                }
-                Ok(())
-            })?;
-            return unmatched_gather.flush(exec.cancel, sink);
-        }
-
-        let emit_matched_pairs = !self.join_type.is_semi_or_anti();
-
-        let mut work_bytes = 0usize;
-
-        if build_spiller.is_none() {
-            let mut build_matched: Vec<Vec<bool>> = if self.join_type.emits_unmatched_build() {
-                build_chunks
-                    .iter()
-                    .map(|c| vec![false; c.selected().len()])
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            self.probe.execute(exec, &mut |probe_chunk| {
-                if is_limit_stopped(exec) {
-                    return Ok(());
-                }
-                let p_rows = probe_chunk.selected().len();
-                if p_rows == 0 {
-                    return Ok(());
-                }
-                let mut probe_matched = vec![false; p_rows];
-                self.probe_chunk_against_block(
-                    &probe_chunk,
-                    &build_chunks,
-                    &mut build_matched,
-                    &mut probe_matched,
-                    emit_matched_pairs,
-                    &mut work_bytes,
-                    exec,
-                    &mut gather,
-                    &mut scratch,
-                    sink,
-                )?;
-                match self.join_type {
-                    JoinType::Left | JoinType::Full | JoinType::Anti => {
-                        for (row, &matched) in probe_matched.iter().enumerate() {
-                            if !matched {
-                                self.emit_unmatched_probe(
-                                    &probe_chunk,
-                                    row,
-                                    exec.cancel,
-                                    &mut unmatched_gather,
-                                    sink,
-                                )?;
-                            }
-                        }
-                    }
-                    JoinType::Semi => {
-                        for (row, &matched) in probe_matched.iter().enumerate() {
-                            if matched {
-                                self.emit_unmatched_probe(
-                                    &probe_chunk,
-                                    row,
-                                    exec.cancel,
-                                    &mut unmatched_gather,
-                                    sink,
-                                )?;
-                            }
-                        }
-                    }
-                    JoinType::Inner | JoinType::Right => {}
-                }
-                Ok(())
-            })?;
-            gather.flush(exec.cancel, sink)?;
-            if self.join_type.emits_unmatched_build() {
-                for (b_idx, b_chunk) in build_chunks.iter().enumerate() {
-                    for (b_row, &matched) in build_matched[b_idx].iter().enumerate() {
-                        if !matched {
-                            self.emit_unmatched_build(
-                                b_chunk,
-                                b_row,
-                                exec.cancel,
-                                &mut unmatched_gather,
-                                sink,
-                            )?;
-                        }
-                    }
-                }
-            }
-            return unmatched_gather.flush(exec.cancel, sink);
-        }
-
-        // Spilled build path: spill probe to disk (or keep in memory if small), then block nested loop.
-        let mut build_parts =
-            build_spiller.ok_or_else(|| bad("missing spilled nested loop build partitions"))?;
-        build_parts.finish_writers()?;
-        let mut probe_chunks: Vec<DataChunk> = Vec::new();
-        let mut probe_bytes = 0usize;
-        let mut probe_rows = 0usize;
-        let mut probe_spiller: Option<HashPartitions> = None;
-        let probe_cols = self.probe_schema.fields.len();
-
-        self.probe
-            .execute(&exec.without_limit_stop(), &mut |chunk| {
-                let count = chunk.selected().len();
-                if count == 0 {
-                    return Ok(());
-                }
-                probe_rows += count;
-                if let Some(spiller) = &mut probe_spiller {
-                    for row in 0..count {
-                        check_cancel(exec.cancel)?;
-                        rec_buf.clear();
-                        spill::encode_chunk_row_cells(&chunk, row, probe_cols, &mut rec_buf)?;
-                        spiller.write_record(0, &rec_buf)?;
-                    }
-                    return Ok(());
-                }
-                probe_bytes += count * probe_cols.max(1) * 32;
-                probe_chunks.push(chunk);
-                if probe_bytes > threshold {
-                    let mut parts =
-                        HashPartitions::new("mors-exec-nlj-p", 1)?.with_budget(exec.budget);
-                    for pc in probe_chunks.drain(..) {
-                        for row in 0..pc.selected().len() {
-                            check_cancel(exec.cancel)?;
-                            rec_buf.clear();
-                            spill::encode_chunk_row_cells(&pc, row, probe_cols, &mut rec_buf)?;
-                            parts.write_record(0, &rec_buf)?;
-                        }
-                    }
-                    probe_spiller = Some(parts);
-                }
-                Ok(())
-            })?;
-        if let Some(sp) = &mut probe_spiller {
-            sp.finish_writers()?;
-        }
-
-        let mut global_probe_matched = vec![false; probe_rows];
-        let mut build_reader = build_parts
-            .open_partition(0)?
-            .ok_or_else(|| bad("missing spilled nested loop build partition"))?;
-        let block_limit = (threshold / 2).max(64 * 1024);
-        let mut rec = Vec::new();
-
-        loop {
-            check_cancel(exec.cancel)?;
-            let mut block: Vec<DataChunk> = Vec::new();
-            let mut block_bytes = 0usize;
-            let mut batch_holder: Option<(DataBatch, Reservation)> = None;
-            while block_bytes < block_limit && read_record(&mut build_reader, &mut rec)? {
-                check_cancel(exec.cancel)?;
-                if batch_holder.is_none() {
-                    let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
-                        &self.build_schema,
-                        build_cols,
-                        CHUNK_ROWS,
-                        0,
-                    )?)?;
-                    batch_holder = Some((DataBatch::new_empty(&self.build_schema, None)?, ticket));
-                }
-                let (batch, _) = batch_holder
-                    .as_mut()
-                    .ok_or_else(|| bad("missing nested loop build batch"))?;
-                let mut cur = spill::Cursor::new(&rec);
-                cur.push_to_batch(batch, build_cols)?;
-                block_bytes += rec.len().max(32);
-                if batch.rows() == CHUNK_ROWS {
-                    let (b, t) = batch_holder
-                        .take()
-                        .ok_or_else(|| bad("missing nested loop build batch"))?;
-                    block.push(DataChunk::from_batch(b, t)?);
-                }
-            }
-            if let Some((b, t)) = batch_holder.take()
-                && b.rows() > 0
-            {
-                block.push(DataChunk::from_batch(b, t)?);
-            }
-            if block.is_empty() {
-                break;
-            }
-            let mut block_matched: Vec<Vec<bool>> = if self.join_type.emits_unmatched_build() {
-                block
-                    .iter()
-                    .map(|c| vec![false; c.selected().len()])
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut probe_offset = 0usize;
-            if let Some(pp) = &mut probe_spiller {
-                let mut pr = pp.open_partition(0)?.unwrap();
-                let mut p_rec = Vec::new();
-                let mut p_holder: Option<(DataBatch, Reservation)> = None;
-                let mut process_probe_chunk = |pc: &DataChunk| -> Result<()> {
-                    let n = pc.selected().len();
-                    self.probe_chunk_against_block(
-                        pc,
-                        &block,
-                        &mut block_matched,
-                        &mut global_probe_matched[probe_offset..probe_offset + n],
-                        emit_matched_pairs,
-                        &mut work_bytes,
-                        exec,
-                        &mut gather,
-                        &mut scratch,
-                        sink,
-                    )?;
-                    probe_offset += n;
-                    Ok(())
-                };
-                while read_record(&mut pr, &mut p_rec)? {
-                    check_cancel(exec.cancel)?;
-                    if p_holder.is_none() {
-                        let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
-                            &self.probe_schema,
-                            probe_cols,
-                            CHUNK_ROWS,
-                            0,
-                        )?)?;
-                        p_holder = Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
-                    }
-                    let (batch, _) = p_holder.as_mut().unwrap();
-                    let mut cur = spill::Cursor::new(&p_rec);
-                    cur.push_to_batch(batch, probe_cols)?;
-                    if batch.rows() == CHUNK_ROWS {
-                        let (b, t) = p_holder.take().unwrap();
-                        let pc = DataChunk::from_batch(b, t)?;
-                        process_probe_chunk(&pc)?;
-                    }
-                }
-                if let Some((b, t)) = p_holder.take()
-                    && b.rows() > 0
-                {
-                    let pc = DataChunk::from_batch(b, t)?;
-                    process_probe_chunk(&pc)?;
-                }
-            } else {
-                for pc in &probe_chunks {
-                    let n = pc.selected().len();
-                    self.probe_chunk_against_block(
-                        pc,
-                        &block,
-                        &mut block_matched,
-                        &mut global_probe_matched[probe_offset..probe_offset + n],
-                        emit_matched_pairs,
-                        &mut work_bytes,
-                        exec,
-                        &mut gather,
-                        &mut scratch,
-                        sink,
-                    )?;
-                    probe_offset += n;
-                }
-            }
-            if self.join_type.emits_unmatched_build() {
-                for (b_idx, b_chunk) in block.iter().enumerate() {
-                    for (b_row, &matched) in block_matched[b_idx].iter().enumerate() {
-                        if !matched {
-                            self.emit_unmatched_build(
-                                b_chunk,
-                                b_row,
-                                exec.cancel,
-                                &mut unmatched_gather,
-                                sink,
-                            )?;
-                        }
-                    }
-                }
-            }
-        }
-        gather.flush(exec.cancel, sink)?;
-
-        if matches!(
-            self.join_type,
-            JoinType::Left | JoinType::Full | JoinType::Anti | JoinType::Semi
-        ) {
-            let want_matched = self.join_type == JoinType::Semi;
-            let mut probe_offset = 0usize;
-            if let Some(pp) = &mut probe_spiller {
-                let mut pr = pp.open_partition(0)?.unwrap();
-                let mut p_rec = Vec::new();
-                let mut p_holder: Option<(DataBatch, Reservation)> = None;
-                let mut emit_probe = |pc: &DataChunk| -> Result<()> {
-                    let n = pc.selected().len();
-                    for (row, &matched) in global_probe_matched[probe_offset..probe_offset + n]
-                        .iter()
-                        .enumerate()
-                    {
-                        if matched == want_matched {
-                            self.emit_unmatched_probe(
-                                pc,
-                                row,
-                                exec.cancel,
-                                &mut unmatched_gather,
-                                sink,
-                            )?;
-                        }
-                    }
-                    probe_offset += n;
-                    Ok(())
-                };
-                while read_record(&mut pr, &mut p_rec)? {
-                    check_cancel(exec.cancel)?;
-                    if p_holder.is_none() {
-                        let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
-                            &self.probe_schema,
-                            probe_cols,
-                            CHUNK_ROWS,
-                            0,
-                        )?)?;
-                        p_holder = Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
-                    }
-                    let (batch, _) = p_holder.as_mut().unwrap();
-                    let mut cur = spill::Cursor::new(&p_rec);
-                    cur.push_to_batch(batch, probe_cols)?;
-                    if batch.rows() == CHUNK_ROWS {
-                        let (b, t) = p_holder.take().unwrap();
-                        let pc = DataChunk::from_batch(b, t)?;
-                        emit_probe(&pc)?;
-                    }
-                }
-                if let Some((b, t)) = p_holder.take()
-                    && b.rows() > 0
-                {
-                    let pc = DataChunk::from_batch(b, t)?;
-                    emit_probe(&pc)?;
-                }
-            } else {
-                for pc in &probe_chunks {
-                    let n = pc.selected().len();
-                    for (row, &matched) in global_probe_matched[probe_offset..probe_offset + n]
-                        .iter()
-                        .enumerate()
-                    {
-                        if matched == want_matched {
-                            self.emit_unmatched_probe(
-                                pc,
-                                row,
-                                exec.cancel,
-                                &mut unmatched_gather,
-                                sink,
-                            )?;
-                        }
-                    }
-                    probe_offset += n;
-                }
-            }
-        }
-        build_parts.remove_partition(0);
-        if let Some(mut pp) = probe_spiller {
-            pp.remove_partition(0);
-        }
-        unmatched_gather.flush(exec.cancel, sink)
     }
 }
 

@@ -77,6 +77,27 @@ pub(crate) fn resolve_column_slot<'a>(
     })
 }
 
+// MySQL cannot produce this quote style. The label also names a field in
+// intermediate schemas, but the label alone never grants access to a slot.
+pub(crate) fn bound_ident(name: impl Into<String>) -> Ident {
+    Ident::with_quote('[', name)
+}
+
+pub(crate) fn input_slot_name(index: usize) -> String {
+    format!("__mors_join_{index}")
+}
+
+pub(crate) fn input_slot(id: &Ident) -> Option<usize> {
+    if id.quote_style != Some('[') {
+        return None;
+    }
+    id.value.strip_prefix("__mors_join_")?.parse().ok()
+}
+
+fn bound_input(index: usize) -> Expr {
+    Expr::Identifier(bound_ident(input_slot_name(index)))
+}
+
 struct InnerSource {
     alias: String,
     fields: Vec<Field>,
@@ -97,7 +118,7 @@ pub(crate) fn bind_inner_slots(
     inputs: &[(TableFactor, Schema)],
     expressions: &mut [Expr],
 ) -> Result<Vec<Range<usize>>> {
-    bind_inner_slots_scoped(inputs, expressions, &[], None, InnerSlotBinding::Permissive)
+    bind_inner_slots_scoped(inputs, expressions, &[], None, InnerSlotBinding::Strict)
 }
 
 pub(crate) fn bind_inner_slots_scoped(
@@ -147,9 +168,6 @@ pub(crate) fn bind_inner_slots_scoped(
                    qualifier: Option<&Ident>,
                    column: &Ident|
      -> Result<Option<Expr>> {
-        if column.value.starts_with("__mors_join_") {
-            return Err(Error::unsupported("reserved column name"));
-        }
         if column.quote_style == Some('[') && column.value == "__mors_update_row_key" {
             let Some(qualifier) = qualifier else {
                 return Ok(None);
@@ -161,10 +179,7 @@ pub(crate) fn bind_inner_slots_scoped(
                     .is_some_and(|f| f.name == "__mors_row_key")
                     && crate::schema::name_eq(&source.alias, &qualifier.value)
                 {
-                    return Ok(Some(Expr::Identifier(Ident::new(format!(
-                        "__mors_join_{}",
-                        source.offset + source.fields.len() - 1
-                    )))));
+                    return Ok(Some(bound_input(source.offset + source.fields.len() - 1)));
                 }
             }
             return Err(Error::unsupported(
@@ -182,9 +197,7 @@ pub(crate) fn bind_inner_slots_scoped(
                 )
             }),
         ) {
-            ColumnLookup::Found { slot, .. } => Ok(Some(Expr::Identifier(Ident::new(format!(
-                "__mors_join_{slot}"
-            ))))),
+            ColumnLookup::Found { slot, .. } => Ok(Some(bound_input(slot))),
             ColumnLookup::Ambiguous => Err(Error::new(
                 1052,
                 "23000",
@@ -227,13 +240,13 @@ pub(crate) fn bind_inner_slots_scoped(
                         let q_ident = Ident::new(q);
                         let n_ident = Ident::new(n);
                         match (self.resolve)(Some(&q_ident), &n_ident) {
-                            Ok(Some(Expr::Identifier(id))) => col.value = id.value,
+                            Ok(Some(Expr::Identifier(id))) => *col = id,
                             Ok(_) => {}
                             Err(error) => return ControlFlow::Break(error),
                         }
                     } else {
                         match (self.resolve)(None, col) {
-                            Ok(Some(Expr::Identifier(id))) => col.value = id.value,
+                            Ok(Some(Expr::Identifier(id))) => *col = id,
                             Ok(_) => {}
                             Err(error) => return ControlFlow::Break(error),
                         }
@@ -295,16 +308,22 @@ pub(crate) fn bind_inner_slots_scoped(
                 return Err(Error::new(1054, "42S22", "unknown column in 'on clause'"));
             }
             if result.is_none() && binding != InnerSlotBinding::WithoutOuterScope {
-                let qualified_local = qualifier.is_some_and(|qualifier| {
+                if let Some(name) = qualifier.filter(|qualifier| {
                     visible
                         .iter()
                         .any(|source| crate::schema::name_eq(&source.alias, &qualifier.value))
-                });
-                if qualified_local {
+                }) {
+                    // ON is resolved against this join's visible inputs. Keep
+                    // its qualifier even when the table exists but the column does not.
+                    let missing = if range.is_some() {
+                        format!("'{}.{}'", name.value, column.value)
+                    } else {
+                        column.value.clone()
+                    };
                     return Err(Error::new(
                         20301,
                         "HY000",
-                        format!("invalid input: column {} does not exist", column.value),
+                        format!("invalid input: column {missing} does not exist"),
                     ));
                 }
                 if binding == InnerSlotBinding::Permissive {

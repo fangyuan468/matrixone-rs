@@ -242,12 +242,12 @@ fn selections_compose_in_prepared_aggregate_dml_and_fail_without_partial_writes(
         )
         .is_err()
     );
-    for q in [
+    for ddl in [
         "CREATE VIEW ev AS SELECT ELT(n,s,s) FROM selection",
         "CREATE VIEW fv AS SELECT FIELD(s,s) FROM selection",
         "CREATE VIEW mv AS SELECT MAKE_SET(n,s) FROM selection",
         "CREATE VIEW xv AS SELECT EXPORT_SET(n,s,s) FROM selection",
     ] {
-        assert!(s.execute(q, &[], false).is_err(), "{q}");
+        crate::common::check_view(&mut s, ddl);
     }
 }

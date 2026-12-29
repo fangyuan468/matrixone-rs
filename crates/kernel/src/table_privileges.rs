@@ -46,7 +46,7 @@ pub(crate) fn target(
             };
             (relation(table)?, DELETE)
         }
-        Command::Select(query, _) => {
+        Command::Select(query, _, _) => {
             if crate::sql::is_multi(query) {
                 return Err(crate::types::Error::unsupported(
                     "multi-source authorization requires per-source checks",

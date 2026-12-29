@@ -182,12 +182,11 @@ fn split_count_insert_select_keeps_failed_batches_atomic() {
             "data out of range: data type uint32, value '-1'"
         );
     }
-    assert!(
-        s.execute(
-            "CREATE VIEW split_view AS SELECT SPLIT_PART(v,'::',n) FROM counts",
-            &[],
-            false
-        )
-        .is_err()
+    crate::common::check_view_row_error(
+        &mut s,
+        "CREATE VIEW split_view AS SELECT SPLIT_PART(v,'::',n) FROM counts",
+        1690,
+        "22001",
+        "data out of range: data type uint, value '-1'",
     );
 }

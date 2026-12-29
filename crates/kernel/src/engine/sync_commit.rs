@@ -514,7 +514,7 @@ pub(super) fn execute_snapshot(
         let mut rewritten = query.clone();
         replace_snapshot_call(snapshot_projection(&mut rewritten)?, "0-0")?;
         let (description, _) = crate::execute::route::Route::describe_select(
-            &rewritten,
+            crate::sql::SelectInput::plain(&rewritten),
             &view,
             context,
             &session.cancel,
@@ -527,7 +527,7 @@ pub(super) fn execute_snapshot(
         let mut rewritten = query.clone();
         replace_snapshot_call(snapshot_projection(&mut rewritten)?, &point.id)?;
         let reply = session.engine.execution.select(
-            &rewritten,
+            crate::sql::SelectInput::plain(&rewritten),
             &view,
             session.engine.system_tables(),
             context,

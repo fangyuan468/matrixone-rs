@@ -3,9 +3,8 @@ use std::sync::atomic::AtomicBool;
 use sqlparser::ast::{Expr, Query, SetExpr, SetOperator, SetQuantifier, Value};
 
 use super::{
-    SharedCompile,
+    CompiledSelectPlan, SharedCompile,
     expr::{CompileEnv, compile_bound_expr_with_custom},
-    select::{CompiledSelectPlan, compile_select_with_state},
 };
 use crate::{
     batch::SlotId,
@@ -13,8 +12,8 @@ use crate::{
     context::EvalContext,
     execute::{
         expression::BoundExpr,
-        physical::{PhysicalOp, PhysicalPlan},
-        set::{SetBranch, SetCast, SetOp, union_kind},
+        physical::{PhysicalOp, PhysicalPlan, SetBranch, SetOp},
+        set::{SetCast, union_kind},
     },
     sort::SortDirection,
     storage::View,
@@ -82,8 +81,8 @@ pub(super) fn compile(
     let right_query = crate::sql::bare_query(right.as_ref().clone());
     let previous = std::mem::replace(&mut shared.set_branch, true);
     let branches = (|| -> Result<_> {
-        let left = compile_select_with_state(&left_query, shared, view, branch_context, cancel)?;
-        let right = compile_select_with_state(&right_query, shared, view, branch_context, cancel)?;
+        let left = shared.compile_query(&left_query, view, branch_context, cancel, None)?;
+        let right = shared.compile_query(&right_query, view, branch_context, cancel, None)?;
         Ok(left.zip(right))
     })();
     shared.set_branch = previous;
@@ -109,7 +108,7 @@ pub(super) fn compile(
         let right_expr = right_exprs[index].as_ref();
         let target = union_kind(&field.kind, left_expr, &right.kind, right_expr)?;
         if !all || *op != SetOperator::Union {
-            crate::aggregate::core::scalar_key(&target)?;
+            crate::aggregate::core::group_key(&target)?;
         }
         left_casts[index].target = target.clone();
         right_casts[index].target = target.clone();

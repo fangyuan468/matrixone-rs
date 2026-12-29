@@ -780,13 +780,12 @@ fn snapshot_v2_column_scopes_freeze_and_reopen() {
             let view = View::Write(tx, 0, None);
             let a =
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_table", "default.a")
-                    .unwrap()
                     .unwrap();
-            assert!(
+            let b =
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_table", "default.b")
-                    .unwrap()
-                    .is_some()
-            );
+                    .unwrap();
+            assert_eq!(b.table, "b");
+            assert_eq!(Some(b.table_id), view.schema("default.b").unwrap().id);
             assert!(
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_table", "otherdb.c")
                     .is_err()
@@ -836,7 +835,6 @@ fn snapshot_v2_column_scopes_freeze_and_reopen() {
             let view = View::Write(tx, 0, None);
             let a =
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_table", "default.a")
-                    .unwrap()
                     .unwrap();
             let mut values = Vec::new();
             crate::storage::column_catalog::visit_frozen(
@@ -872,14 +870,13 @@ fn snapshot_v2_column_scopes_freeze_and_reopen() {
         {
             let tx = engine.db.begin_read().unwrap();
             let view = View::Read(&tx, 0, None);
-            assert!(
+            let b =
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_table", "default.b")
-                    .unwrap()
-                    .is_some()
-            );
+                    .unwrap();
+            assert_eq!(b.table, "b");
+            assert_eq!(Some(b.table_id), view.schema("default.b").unwrap().id);
             let saved =
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_db", "default.b")
-                    .unwrap()
                     .unwrap();
             assert_eq!(saved.auto_increment_next.get(&0), Some(&71));
         }
@@ -904,8 +901,7 @@ fn snapshot_v2_preserves_sql_index_definitions_across_ddl() {
         session
             .with_view(|view| {
                 let member =
-                    crate::snapshots::v2::lookup_relation(&view, 0, false, snapshot, "default.t")?
-                        .expect("expected a V2 snapshot");
+                    crate::snapshots::v2::lookup_relation(&view, 0, false, snapshot, "default.t")?;
                 Ok(member
                     .schema
                     .indexes
@@ -1042,7 +1038,6 @@ fn snapshot_v2_private_new_table_and_rollback() {
                 "private_snap",
                 "default.fresh",
             )
-            .unwrap()
             .unwrap();
             let mut rows = Vec::new();
             crate::storage::column_catalog::visit_frozen(
@@ -1089,7 +1084,6 @@ fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
             let view = View::Write(&tx, 0, None);
             let relation =
                 crate::snapshots::v2::lookup_relation(&view, 0, false, "saved", "default.t")
-                    .unwrap()
                     .unwrap();
             if missing_root {
                 crate::storage::column_catalog::release_named(

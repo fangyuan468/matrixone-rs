@@ -103,8 +103,11 @@ fn string_search_runs_in_writes_aggregates_and_prepared_queries_with_atomic_fail
         sql(&mut s, "SELECT n FROM search_values ORDER BY id").rows,
         vec![vec![Cell::Int(2)], vec![Cell::Int(1)], vec![Cell::Int(1)]]
     );
-    for query in [
+    crate::common::check_view(
+        &mut s,
         "CREATE VIEW sv AS SELECT REPLACE(s,'/','.') FROM search_values",
+    );
+    for query in [
         "SELECT REPLACE('a','b')",
         "SELECT INSTR('a')",
         "SELECT LOCATE('a','b',1,2)",
@@ -145,13 +148,17 @@ fn string_search_common_calendar_and_numeric_dependencies_are_checked() {
         sql(&mut s, "SELECT DATE_FORMAT('2024-02-29','%V')").rows,
         vec![vec![text("08")]]
     );
+    for ddl in [
+        "CREATE VIEW av AS SELECT ABS(1) AS n",
+        "CREATE VIEW dv AS SELECT DATE_FORMAT('2024-02-29','%Y') AS n",
+    ] {
+        crate::common::check_view(&mut s, ddl);
+    }
     for query in [
         "SELECT ABS(-9223372036854775808)",
         "SELECT DATE_FORMAT('bad','%Y')",
         "SELECT 18446744073709551615 % CAST(-1 AS INT)",
         "SELECT 18446744073709551615 / CAST(1 AS SIGNED)",
-        "CREATE VIEW av AS SELECT ABS(1) AS n",
-        "CREATE VIEW dv AS SELECT DATE_FORMAT('2024-02-29','%Y') AS n",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");
     }
@@ -243,11 +250,11 @@ fn isnull_composes_with_string_inputs_and_rejects_invalid_children() {
         );
     }
     sql(&mut s, "SET @n=ISNULL(ABS(1.2))");
+    crate::common::check_view(&mut s, "CREATE VIEW null_view AS SELECT ISNULL(1)");
     for query in [
         "SELECT ISNULL()",
         "SELECT ISNULL(1,2)",
         "SELECT ISNULL(missing)",
-        "CREATE VIEW null_view AS SELECT ISNULL(1)",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");
     }

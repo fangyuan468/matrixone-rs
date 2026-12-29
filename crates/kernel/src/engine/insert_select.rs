@@ -653,7 +653,7 @@ pub(super) fn stage_direct_copy(
     }) {
         return Ok(None);
     }
-    let bound = crate::relation_bind::query(query, false)?;
+    let bound = crate::relation_bind::query(query)?;
     let SetExpr::Select(bound) = bound.body.as_ref() else {
         unreachable!();
     };
@@ -1253,7 +1253,7 @@ pub(super) fn independent_source(
     if output.fields.len() != projection.len() {
         return None;
     }
-    let query = crate::relation_bind::query(query, false).ok()?;
+    let query = crate::relation_bind::query(query).ok()?;
     Some(IndependentSource {
         query,
         source,

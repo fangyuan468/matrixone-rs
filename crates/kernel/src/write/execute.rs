@@ -734,50 +734,16 @@ fn execute_with_columns(
                         format!("table {} already exists", name.rsplit('.').next().unwrap()),
                     ));
                 }
-                let expanded_relations = crate::sql::is_multi(&query)
-                    || crate::bind::has_subquery(&query)
-                    || crate::sql::has_derived(&query);
-                let query = if expanded_relations {
-                    query
-                } else {
-                    crate::relation_bind::query(&query, true)?
-                };
-                crate::views::validate_dependencies(&query, &view, database, &name, cancel)?;
-                let mut bound = expanded_relations || crate::aggregate::core::needed(&query);
-                let mut schema = if bound {
-                    crate::views::bound_schema(
-                        &query,
-                        &view,
-                        context,
-                        cancel,
-                        crate::execute::route::Route::bind_query,
-                    )?
-                } else {
-                    crate::views::ensure_legacy_readable(&query)?;
-                    let (legacy_schema, needs_binding) = crate::views::schema_for_create(
-                        &query,
-                        &view,
-                        context,
-                        cancel,
-                        crate::execute::route::Route::bind_query,
-                    )?;
-                    if needs_binding {
-                        bound = true;
-                        crate::views::bound_schema(
-                            &query,
-                            &view,
-                            context,
-                            cancel,
-                            crate::execute::route::Route::bind_query,
-                        )?
-                    } else {
-                        legacy_schema
-                    }
-                };
-                if bound
-                    && !matches!(crate::sql::compile_stored(&query.to_string(), false),
-                    Ok(crate::sql::Command::Select(ref parsed, 0)) if parsed == &query)
-                {
+                let mut schema = crate::views::bind_definition(
+                    &query,
+                    &view,
+                    &name,
+                    context,
+                    cancel,
+                    crate::execute::route::Route::bind_query,
+                )?;
+                crate::views::normalize_schema(&mut schema)?;
+                if crate::views::parse_query(&source, false)? != query {
                     return Err(Error::unsupported("view definition cannot be rebound"));
                 }
                 schema.created_time = Some(creation_time(context)?);
@@ -787,18 +753,13 @@ fn execute_with_columns(
                     &mut schema,
                 )?;
                 let data = serde_json::to_vec(&schema).map_err(storage)?;
-                if source.is_empty() {
-                    return Err(storage("missing original CREATE VIEW source"));
-                }
                 let definition = crate::views::Definition {
-                    sql: query.to_string(),
+                    source,
                     database: database.to_owned(),
                     role: creator.role,
                     invoker: context.view_security_invoker,
-                    source: Some(source),
                     creator: creator.user,
                     definer: creator.definer.clone(),
-                    bound,
                 };
                 check_cancel(cancel)?;
                 crate::indexes::initialize(tx)?;

@@ -5,7 +5,6 @@ use super::dialect::{
     UPDATE_ORDER_NULLS_FIRST_SUFFIX, UPDATE_ORDER_NULLS_LAST_SUFFIX, alter_drop_foreign_key_name,
     alter_drop_index_name,
 };
-use super::normalize::rank_mode;
 use super::parse::{parse, parse_with_dialect};
 use super::relation::{
     MAX_JOIN_SOURCES, contains_dual, derived_source, global_count, has_derived_source,
@@ -22,7 +21,7 @@ use std::ops::ControlFlow;
 
 // Compare a reconstructed supported AST, so additional clauses cannot be ignored.
 fn supported(statement: &Statement, canonical: String) -> Result<()> {
-    if *statement != parse_with_dialect(&canonical, false, true)? {
+    if *statement != parse_with_dialect(&canonical, true)? {
         Err(Error::unsupported("statement contains unsupported clauses"))
     } else {
         Ok(())
@@ -77,7 +76,7 @@ fn autocommit_value(expr: &Expr) -> Result<bool> {
 fn validate_derived_source(table: &TableWithJoins, check_shape: bool) -> Result<()> {
     if let Some((subquery, _)) = derived_source(table)? {
         match classify(Statement::Query(Box::new(subquery.clone())), 0, check_shape)? {
-            Command::Select(_, _) => Ok(()),
+            Command::Select(_, _, _) => Ok(()),
             _ => Err(Error::unsupported("derived query is not implemented")),
         }
     } else {
@@ -185,7 +184,7 @@ pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
         return Err(error);
     }
     match classify(shape, bind.count, true)? {
-        Command::Select(_, _) => Ok(()),
+        Command::Select(_, _, _) => Ok(()),
         _ => Err(Error::unsupported("subquery is not implemented")),
     }
 }
@@ -311,7 +310,7 @@ pub(super) fn classify_snapshot_select(
     let mut shape = Statement::Query(query.clone());
     let _ = VisitMut::visit(&mut shape, &mut ClearVersions);
     classify_with_index_options(shape, count, check_shape, &[], None)?;
-    Ok(Command::Select(*query, count))
+    Ok(Command::Select(*query, count, Default::default()))
 }
 
 /// Exhaustively validate that a `Query` / `Select` AST contains no unsupported
@@ -336,7 +335,7 @@ fn validate_select_shape(query: &Query, select: &Select) -> Result<()> {
         || for_clause.is_some()
         || settings.is_some()
         || format_clause.is_some()
-        || (!limit_by.is_empty() && rank_mode(query).is_none())
+        || !limit_by.is_empty()
     {
         return Err(Error::unsupported("statement contains unsupported clauses"));
     }
@@ -405,7 +404,7 @@ fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Comm
                 query.to_string(),
             )?;
         }
-        return Ok(Command::Select(query.clone(), count));
+        return Ok(Command::Select(query.clone(), count, Default::default()));
     }
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err(Error::unsupported("only SELECT is implemented"));
@@ -439,7 +438,7 @@ fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Comm
                 ));
             }
             match classify(Statement::Query(subquery.clone()), 0, check_shape)? {
-                Command::Select(_, _) => (),
+                Command::Select(_, _, _) => (),
                 _ => return Err(Error::unsupported("derived query is not implemented")),
             }
         } else if crate::series::source(&select.from[0])?.is_none() {
@@ -453,7 +452,7 @@ fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Comm
     if check_shape {
         validate_select_shape(query, select)?;
     }
-    Ok(Command::Select(query.clone(), count))
+    Ok(Command::Select(query.clone(), count, Default::default()))
 }
 
 pub(super) fn classify_with_index_options(
@@ -568,7 +567,7 @@ pub(super) fn classify_with_index_options(
             {
                 if !matches!(
                     classify(inner.as_ref().clone(), count, check_shape)?,
-                    Command::Select(_, _)
+                    Command::Select(_, _, _)
                 ) {
                     return Err(Error::unsupported("EXPLAIN APPLY requires SELECT"));
                 }
@@ -1105,9 +1104,9 @@ pub(super) fn classify_with_index_options(
                 ));
             }
             match classify(Statement::Query(query.clone()), count, check_shape)? {
-                Command::Select(query, 0)
+                Command::Select(query, 0, _)
                     if !crate::series::uses(&query)
-                        && matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_none()) =>
+                        && matches!(query.body.as_ref(), SetExpr::Select(_)) =>
                 {
                     Ok(Command::CreateView(name.clone(), query, String::new()))
                 }

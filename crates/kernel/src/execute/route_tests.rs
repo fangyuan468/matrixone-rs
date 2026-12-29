@@ -413,8 +413,14 @@ fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
         .collect::<Vec<_>>();
     let ranges = crate::bind::columns::bind_inner_slots(&inputs, &mut expressions).unwrap();
     assert_eq!(ranges, vec![0..1, 1..2, 2..3]);
-    assert_eq!(expressions[0].to_string(), "__mors_join_0 = __mors_join_1");
-    assert_eq!(expressions[1].to_string(), "__mors_join_1 = __mors_join_2");
+    assert_eq!(
+        expressions[0].to_string(),
+        "[__mors_join_0] = [__mors_join_1]"
+    );
+    assert_eq!(
+        expressions[1].to_string(),
+        "[__mors_join_1] = [__mors_join_2]"
+    );
     let mut ambiguous = [Expr::Identifier(sqlparser::ast::Ident::new("id"))];
     assert!(crate::bind::columns::bind_inner_slots(&inputs, &mut ambiguous).is_err());
     let mut forged = [Expr::Identifier(sqlparser::ast::Ident::new(
@@ -424,6 +430,90 @@ fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
     let mut repeated = inputs.clone();
     repeated[1].0 = repeated[0].0.clone();
     assert!(crate::bind::columns::bind_inner_slots(&repeated, &mut []).is_err());
+}
+
+#[test]
+fn user_column_prefixes_cannot_forge_or_shadow_internal_slots() {
+    let path = test_path("bound-slot-origin");
+    let engine = Engine::open(&path).unwrap();
+    let mut s = engine.session();
+    sql(
+        &mut s,
+        "CREATE TABLE internal_names(id INT PRIMARY KEY, __mors_join_0 INT, __mors_window_0 INT, __mors_outer_0 INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO internal_names VALUES(1,22,33,44),(2,23,34,45)",
+    );
+    for q in [
+        "SELECT __mors_join_0 FROM internal_names ORDER BY id",
+        "SELECT `__mors_join_0` FROM internal_names ORDER BY id",
+        "SELECT l.__mors_join_0 FROM internal_names l JOIN internal_names r ON l.id=r.id ORDER BY l.id",
+        "SELECT x.__mors_join_0 FROM (SELECT __mors_join_0 FROM internal_names) x ORDER BY x.__mors_join_0",
+    ] {
+        assert_eq!(
+            sql(&mut s, q).rows,
+            vec![vec![Cell::Int(22)], vec![Cell::Int(23)]],
+            "{q}"
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT __mors_window_0,ROW_NUMBER() OVER (ORDER BY id) FROM internal_names ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(33), Cell::Int(1)],
+            vec![Cell::Int(34), Cell::Int(2)]
+        ]
+    );
+    for q in [
+        "SELECT __mors_join_0 FROM (SELECT id FROM internal_names) d",
+        "SELECT __mors_join_9 FROM internal_names",
+        "SELECT __mors_join_0 FROM internal_names l JOIN internal_names r ON l.id=r.id",
+        "SELECT __mors_window_1 FROM internal_names",
+    ] {
+        for prepare in [false, true] {
+            assert!(s.execute(q, &[], prepare).is_err(), "{q}");
+        }
+    }
+    sql(
+        &mut s,
+        "CREATE TABLE plain(id INT PRIMARY KEY, visible INT)",
+    );
+    sql(&mut s, "INSERT INTO plain VALUES (1,987),(2,654)");
+    for q in [
+        "SELECT id FROM plain ORDER BY __mors_join_0",
+        "SELECT id FROM plain ORDER BY `__MORS_JOIN_0`",
+        "SELECT id,ROW_NUMBER() OVER (ORDER BY __mors_join_0+1) FROM plain",
+        "SELECT id,MAX(__mors_join_0) OVER (ORDER BY id) FROM plain",
+        "SELECT MAX(id),ROW_NUMBER() OVER (ORDER BY __mors_agg_0) FROM plain",
+        "SELECT __mors_window_0,ROW_NUMBER() OVER (ORDER BY id) FROM plain",
+        "SELECT CONCAT_WS('x',__MORS_SF_0,id) FROM plain",
+        "SELECT l.id FROM plain l WHERE EXISTS (SELECT 1 FROM plain r WHERE __mors_sf_0=r.visible)",
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).expect_err(q);
+            assert_eq!((error.code, error.state), (20301, "HY000"), "{q}");
+        }
+    }
+    sql(
+        &mut s,
+        "CREATE TABLE outside_names(id INT PRIMARY KEY, __mors_sf_0 INT)",
+    );
+    sql(&mut s, "INSERT INTO outside_names VALUES (1,987),(2,20)");
+    assert_eq!(
+        sql(&mut s, "SELECT n.id,(SELECT CONCAT_WS('x',__mors_sf_0,r.id) FROM plain r WHERE r.id=1) FROM outside_names n ORDER BY n.id").rows,
+        vec![vec![Cell::Int(1), Cell::Text("987x1".into())],vec![Cell::Int(2),Cell::Text("20x1".into())]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT n.id FROM outside_names n WHERE EXISTS(SELECT 1 FROM plain r WHERE __mors_sf_0=r.visible)").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1638,6 +1728,72 @@ fn derived_topk_probes_only_when_executed() {
         assert_eq!(DECODED_ENTRIES.get() > 0, uses_index, "{query}");
     }
 
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn rank_modes_reach_only_their_scans_and_never_share_different_candidates() {
+    use crate::ivfflat::DECODED_ENTRIES;
+    let path = test_path("ivfflat-scoped-rank");
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE vr(id INT PRIMARY KEY, embedding VECF32(1))",
+    );
+    let rows = (1..=240)
+        .map(|n| format!("({n},'[{n}]')"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut session, &format!("INSERT INTO vr VALUES {rows}"));
+    sql(
+        &mut session,
+        "CREATE INDEX v_idx USING ivfflat ON vr(embedding) LISTS=8",
+    );
+    sql(&mut session, "SET probe_limit=8");
+    let base = "SELECT id FROM vr WHERE id>100 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    let post = format!("{base}'mode=post'");
+    let force = format!("{base}'mode=force'");
+    let expected = (101..=105)
+        .map(|id| vec![Cell::Int(id)])
+        .collect::<Vec<_>>();
+    let mut run = |query: &str, rows: &[Vec<Cell>]| {
+        DECODED_ENTRIES.set(0);
+        let prepared = session.execute(query, &[], true).unwrap();
+        assert!(prepared.rows.is_empty());
+        assert_eq!(
+            DECODED_ENTRIES.get(),
+            0,
+            "prepare read an index for {query}"
+        );
+        let reply = sql(&mut session, query);
+        assert_eq!(
+            serde_json::to_value(&reply.columns).unwrap(),
+            serde_json::to_value(&prepared.columns).unwrap(),
+            "{query}"
+        );
+        assert_eq!(reply.rows, rows, "{query}");
+        DECODED_ENTRIES.get()
+    };
+    let decoded = run(&post, &[]);
+    assert!(decoded > 0);
+    assert_eq!(run(&force, &expected), 0);
+    for (a, b) in [(&post, &force), (&force, &post)] {
+        for query in [
+            format!("({a}) UNION ALL ({b}) ORDER BY id"),
+            format!(
+                "WITH a AS ({a}), b AS ({b}) SELECT * FROM a UNION ALL SELECT * FROM b ORDER BY id"
+            ),
+            format!("SELECT * FROM ({a}) a UNION ALL SELECT * FROM ({b}) b ORDER BY id"),
+        ] {
+            assert_eq!(run(&query, &expected), decoded, "{query}");
+        }
+    }
+    let outer = "WITH q AS (SELECT id,l2_distance(embedding,'[0]') AS d FROM vr WHERE id>100) SELECT id FROM q ORDER BY d LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert_eq!(run(outer, &expected), 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

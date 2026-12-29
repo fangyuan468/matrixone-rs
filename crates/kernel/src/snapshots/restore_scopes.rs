@@ -531,13 +531,6 @@ pub(super) fn execute(
             )
             .map_err(storage)?;
             v2::validate_restore_column(tx, member, cancel)?;
-            if let v2::RelationStorage::LegacyCopy { relation } = &member.storage {
-                let source = View::Write(tx, INTERNAL_TENANT, None);
-                let schema = source.schema(relation)?;
-                if schema.view || !schema.foreign_keys.is_empty() {
-                    return Err(storage("invalid V2 frozen relation"));
-                }
-            }
             if db.tenant == context.tenant
                 && source_view
                     .temporary(&format!("{}.{}", db.name, member.table))?
@@ -690,10 +683,7 @@ pub(super) fn execute(
                 &principal,
             )?;
             let rebound = target.schema(&qualified)?;
-            if !rebound.view
-                || serde_json::to_vec(&rebound.fields).map_err(storage)?
-                    != serde_json::to_vec(&member.schema.fields).map_err(storage)?
-            {
+            if !rebound.view || rebound.fields != member.schema.fields {
                 return Err(Error::unsupported(
                     "restored view no longer matches frozen columns",
                 ));

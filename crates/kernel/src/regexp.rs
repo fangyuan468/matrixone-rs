@@ -3,11 +3,19 @@
 // pkg/sql/plan/function/func_builtin_regexp.go::regularLike/getPureMatchType/
 // regularSubstr/regularInstr/regularReplace.
 // Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
-use crate::{context::EvalContext, string_functions, types::*};
+use crate::{string_functions, time_zone::TimeZone, types::*};
 use regex::{Regex, RegexBuilder};
 use regex_syntax::ast::{self, Ast};
 use sqlparser::ast::Expr;
 use std::cell::{Cell as Counter, RefCell};
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Context<'a> {
+    pub(crate) patterns: &'a Patterns,
+    pub(crate) cancel: &'a AtomicBool,
+    pub(crate) time_zone: &'a TimeZone,
+}
 
 const MAX_PATTERN: usize = 4096;
 const MAX_WORK: usize = 16 * 1024 * 1024;
@@ -131,7 +139,7 @@ fn integer(value: Cell) -> Result<Option<i64>> {
     }
 }
 
-fn operand(value: Cell, kind: &Kind, context: EvalContext<'_>) -> Result<Option<String>> {
+fn operand(value: Cell, kind: &Kind, context: Context<'_>) -> Result<Option<String>> {
     match value {
         Cell::Binary(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
             Error::unsupported("regular expressions on non-UTF-8 bytes are not implemented")
@@ -144,7 +152,7 @@ pub(crate) fn evaluate<'a, F>(
     name: &str,
     values: &[&'a Expr],
     kinds: &[Kind],
-    context: EvalContext<'_>,
+    context: Context<'_>,
     eval: F,
 ) -> Result<Cell>
 where
@@ -224,18 +232,14 @@ where
             )
         })?
     };
-    let compiled = context
-        .regexp_patterns
-        .compile(&pattern, flags(&match_type)?)?;
+    let compiled = context.patterns.compile(&pattern, flags(&match_type)?)?;
     if compiled.folding && (!tail.is_ascii() || compiled.non_ascii) {
         return Err(Error::unsupported(
             "non-ASCII regular expression case folding is not implemented",
         ));
     }
     if like {
-        context
-            .regexp_patterns
-            .charge(tail.len(), compiled.weight)?;
+        context.patterns.charge(tail.len(), compiled.weight)?;
         let matched = compiled.regex.is_match(tail) ^ (name == "not_reg_match");
         check_cancel(context.cancel)?;
         return Ok(Cell::Int(i64::from(matched)));
@@ -270,10 +274,10 @@ fn next_match<'h>(
     text_len: usize,
     remaining: &mut usize,
     weight: usize,
-    context: EvalContext<'_>,
+    context: Context<'_>,
 ) -> Result<Option<regex::Match<'h>>> {
     check_cancel(context.cancel)?;
-    context.regexp_patterns.charge(*remaining, weight)?;
+    context.patterns.charge(*remaining, weight)?;
     let matched = matches.next();
     check_cancel(context.cancel)?;
     if let Some(m) = &matched {
@@ -286,7 +290,7 @@ fn evaluate_instr_replace<'a, F>(
     name: &str,
     values: &[&'a Expr],
     kinds: &[Kind],
-    context: EvalContext<'_>,
+    context: Context<'_>,
     eval: F,
 ) -> Result<Cell>
 where
@@ -370,7 +374,7 @@ where
             )
         })?
     };
-    let compiled = context.regexp_patterns.compile(pattern, 0).map_err(|e| {
+    let compiled = context.patterns.compile(pattern, 0).map_err(|e| {
         if e.code == 1105 {
             Error::new(
                 20203,

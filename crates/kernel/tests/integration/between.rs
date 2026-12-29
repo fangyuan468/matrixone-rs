@@ -98,15 +98,16 @@ fn between_filters_joins_and_writes_with_bound_parameters() {
 }
 
 #[test]
-fn between_is_not_persisted_in_view_definitions() {
+fn view_filters_and_projections_support_between() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE t(id INT)");
-    for query in [
-        "CREATE VIEW bad_where AS SELECT id FROM t WHERE id BETWEEN 1 AND 3",
-        "CREATE VIEW bad_projection AS SELECT id BETWEEN 1 AND 3 AS p FROM t",
+    sql(&mut session, "INSERT INTO t VALUES(NULL),(1),(3),(5)");
+    for ddl in [
+        "CREATE VIEW range_filter AS SELECT id FROM t WHERE id BETWEEN 1 AND 3",
+        "CREATE VIEW range_projection AS SELECT id BETWEEN 1 AND 3 AS p FROM t",
     ] {
-        assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1235);
+        crate::common::check_view(&mut session, ddl);
     }
     sql(
         &mut session,

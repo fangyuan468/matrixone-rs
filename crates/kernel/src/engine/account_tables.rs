@@ -1,4 +1,4 @@
-//! Shared internal account catalog table definitions and read-only helpers.
+//! Internal account catalog tables and bootstrap identity access.
 //! Kept free of sibling engine dependencies so roles, password policy, and
 //! accounts form an acyclic dependency graph.
 use super::{Error, FORMAT, Result, TENANTS, WriteTransaction, storage};
@@ -12,17 +12,32 @@ pub(super) const BOOTSTRAP: TableDefinition<&str, &[u8]> =
     TableDefinition::new("system_bootstrap_v1");
 pub(super) const BOOTSTRAP_UNINITIALIZED: &str = "uninitialized";
 
-pub(super) fn bootstrap_present(tx: &WriteTransaction) -> Result<bool> {
-    Ok(tx
-        .list_tables()
+pub(super) fn bootstrap_matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
+    let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+    if table
+        .get(BOOTSTRAP_UNINITIALIZED)
         .map_err(storage)?
-        .any(|table| table.name() == BOOTSTRAP.name()))
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let raw = table
+        .get("name")
+        .map_err(storage)?
+        .ok_or_else(|| storage("missing bootstrap name"))?;
+    let stored = std::str::from_utf8(raw.value()).map_err(storage)?;
+    Ok(stored == name)
+}
+
+pub(super) fn set_bootstrap_verifier(tx: &WriteTransaction, verifier: &[u8; 20]) -> Result<()> {
+    tx.open_table(BOOTSTRAP)
+        .map_err(storage)?
+        .insert("verifier", verifier.as_slice())
+        .map_err(storage)?;
+    Ok(())
 }
 
 pub(super) fn bootstrap_initialized(tx: &WriteTransaction) -> Result<bool> {
-    if !bootstrap_present(tx)? {
-        return Ok(false);
-    }
     let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
     Ok(table
         .get(BOOTSTRAP_UNINITIALIZED)
@@ -86,15 +101,18 @@ pub(super) struct Account {
     pub(super) comment: String,
 }
 
-// System roles can be the first persisted identity, before any account exists.
-pub(super) fn initialize_empty_directory(tx: &WriteTransaction) -> Result<()> {
+pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(TENANTS).map_err(storage)?;
     tx.open_table(ACCOUNTS).map_err(storage)?;
     tx.open_table(ADMINS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    if format.get("last_account_id").map_err(storage)?.is_none() {
-        format.insert("last_account_id", 0).map_err(storage)?;
-    }
+    tx.open_table(BOOTSTRAP)
+        .map_err(storage)?
+        .insert(BOOTSTRAP_UNINITIALIZED, &[1][..])
+        .map_err(storage)?;
+    tx.open_table(FORMAT)
+        .map_err(storage)?
+        .insert("last_account_id", 0)
+        .map_err(storage)?;
     Ok(())
 }
 

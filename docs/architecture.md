@@ -38,7 +38,7 @@ flowchart TD
 3. 执行器按列批传递数据。扫描、连接、聚合、窗口、集合、派生来源、视图以及受支持的子查询形状已接入。独立子查询和部分单层等值关联走 [SINGLE 与 MARK](adr/0197-unify-vector-executor-p3c1.md)。前者区分零行、一行和多行，后者保留集合比较的真、假和未知。单层确定性关联可按绑定后的外层依赖选择候选列批，在同一读视图和语句预算内复用普通 SELECT 子计划，覆盖聚合、HAVING 及每组排序切片。候选在首次消费时构建，复用限于本次执行。向量路径准备与执行共用列槽绑定，算术重载在编译时确定投影类型。覆盖范围见 [ADR 0198](adr/0198-unify-vector-executor-p3c2.md)、[ADR 0199](adr/0199-unify-vector-executor-p3c3.md) 和 [ADR 0200](adr/0200-single-query-executor.md)。
 4. 关联比较在列批执行中可按绑定的依赖值运行候选分区。直接列比较可用现有等值或范围索引，表达式比较可在分区内部执行。可安全共享的内侧输入按语句复用，易变表达式按实际外行求值。可绑定的嵌套查询通过中间候选输入传递跨级列，父子物理计划共享候选读取上限。 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)
 5. DML 的查询来源使用同一编译入口。写入和锁定读中的标量表达式按作用域槽调用已绑定的物理子计划。视图保留 DEFINER/INVOKER 授权上下文，锁定读从物理结果提取行身份。未实现的查询形状返回 1235 / 0A000。
-6. MySQL 普通查询和二进制预处理执行使用 `typed_batch_or_json`。Rust 在单次执行中通过 `ColumnChunkView` 借用已选行和可见列，桥接层预编码批次。执行成功后按 SCHEMA、BATCH、STATUS、END 传输。Go 在回调内校验列视图并直接流式写出 MySQL 文本或二进制行，不再累积全量 `RowDatas`，复用 JSON 路径的字段构建和状态更新。无结果集或不支持的列沿用 JSON，取消或消费失败释放续批。单批同时限制整帧 8 MiB、每列 4 MiB、行及单元格各 1,048,576。C-09.4b 直出路径跳过 `Reply.rows`。中途遇到超限行时恢复已编码前缀，继续物化剩余行。等待 Fetch 时只持有帧和状态，不持有执行内存租约。
+6. Go 通过 `mors_call` 向 Rust 发送 JSON 请求。MySQL 普通查询和二进制预处理执行选用[自适应结果格式](native-api.md#c-094a-自适应结果) `typed_batch_or_json`。Rust 在单次执行中通过 `ColumnChunkView` 借用已选行和可见列，桥接层预编码批次。执行成功后按 SCHEMA、BATCH、STATUS、END 传输。Go 在回调内校验列视图并直接流式写出 MySQL 文本或二进制行，不再累积全量 `RowDatas`，复用 JSON 路径的字段构建和状态更新。无结果集或不支持的列沿用 JSON，取消或消费失败释放续批。单批同时限制整帧 8 MiB、每列 4 MiB、行及单元格各 1,048,576。C-09.4b 直出路径跳过 `Reply.rows`。中途遇到超限行时恢复已编码前缀，继续物化剩余行。等待 Fetch 时只持有帧和状态，不持有执行内存租约。
    原生调用默认结果仍经 JSON 帧返回 Go，显式 `result_format: "typed_batch"` 的窄 plain SELECT 和已 Prepare 的 prepared SELECT 使用同一 typed 帧与 fetch 生命周期，单帧上限 8 MiB。prepare 阶段继续走 JSON，prepared typed execution 固定使用 `prepare: false` 和 `prepared_execution: true`。还有结果时由同一会话继续 fetch。typed 帧按 `SCHEMA → BATCH* → STATUS → END` 返回（Go 解码器已支持 `ERROR` typed frame 类型 4），Go 恢复现有 Reply 状态。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a 支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float、有符号整数、NULL、文本/VARCHAR、CHAR（0–255）、BLOB 和 JSON，C-09.3c 增加定长 VECF32/VECF64（1–4096 维）。Rust 按绑定类型写入 kind 12/13 和实际维度，Go 保留 SCHEMA kind 验证每一批，包括首批全 NULL 的结果。每批单列 payload 上限 4 MiB，适用于定长和变长列。严格 typed 模式拒绝上述范围外的类型，capability bit 仍未广告。C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 plain SELECT 接入和 C-09.2 prepared SELECT 接入均保持默认 JSON、MySQL 网关协议、ABI、cursor 和 buffer 所有权契约不变。
 
 ### 绑定与物理算法
@@ -55,14 +55,14 @@ S-01 的结构拆分只改变文件边界，不改变这条调用链。每个拆
 
 ## 数据如何写入和读回
 
-- **唯一布局。** [存储格式 91](adr/0192-single-column-engine.md) 统一持久表、CTAS 和会话临时表的列存路线。临时表使用私有内存 RocksDB。旧开发库格式不匹配时拒绝打开并提示重建。磁盘格式号 91 与冷对象编码版本 2 各自独立。v91 库内旧快照目录和 PITR 策略解码仍在生产路径，清理待单独评审。 [存储审计](benchmarks/a04-b05.md#库内旧记录)
+- **唯一布局。** [存储格式 91](adr/0192-single-column-engine.md) 统一持久表、CTAS 和会话临时表的列存路线。临时表使用私有内存 RocksDB。旧开发库格式不匹配时拒绝打开并提示重建。磁盘格式号 91 与冷对象编码版本 2 各自独立。打开和验证还核对[当前布局标记](adr/0220-binary-row-metadata.md)。命名快照只读 [MSH2 目录](adr/0180-column-named-snapshots.md)，时间点恢复只读当前策略和历史记录。
 - **写入。** Rust 维护事务写集、约束、目录和索引变更。RocksDB 保存热增量、墓碑及元数据，冷列块写成本地不可变 [MOBJ](../crates/kernel/src/storage/column_engine/object.rs)。读取依赖已发布的目录与事务可见性，不能仅凭文件存在判断提交成功。格式或提交机制变化须验证崩溃恢复、故障注入和重开。
 - **隔离。** 服务缺省使用 RC，持久数据按语句取已确认视图。显式 RR 在事务建立时固定 RocksDB 数据、目录和索引快照，暂存写叠加到同一读点。提交使用当前确认视图校验受影响的版本和约束。 [事务契约](adr/0203-service-repeatable-read.md)
 - **并发。** 写者准入、行锁、ID 预留和提交可见性分别由不同模块负责。已有对象 ID 和号段接口。先测等待与同步次数，再决定是否改变分配和发布方式。提交结果未知时不能当作已回滚重试。
 
 ## 计算资源与索引
 
-[调度器](../crates/kernel/src/execute/scheduler.rs)使用一个进程级共享 CPU 池。有效上限取主机可用并行度与 `MORS_PARALLEL_WORKERS` 的较小值，未设置配置时默认使用 2，至少保留 1。冷存储并行入口直接读取同一个上限，避免执行调度器与存储路径各自计算 worker 数。这不代表整个进程只有该数量的线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。其他路径应明确报告资源不足。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
+[调度器](../crates/kernel/src/execute/scheduler.rs)按进程级 CPU 许可限制并发，窗口排序和冷块扫描共用许可。工作线程仍按任务创建。有效上限取主机可用并行度与 `MORS_PARALLEL_WORKERS` 的较小值，未设置配置时默认使用 2，至少保留 1。冷存储并行入口直接读取同一个上限，避免执行调度器与存储路径各自计算 worker 数。这不代表整个进程只有该数量的线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。外排按生命周期计入文件读写缓冲和每路读入的最大序列化记录。解码后的归并堆和写入时的编码暂存尚未全部计入。预算较小时缩小归并路数，无法容纳最小归并时返回资源错误。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
 
 C-08 的生产并行边界已经用独立场景验证。冷块扫描和 ORDER BY 输入扫描可以使用 worker lane。[C-08.2e](adr/0204-multicore-morsel-scheduler.md) 允许顶层内存 Hash Join 在建表结束时按桶并行恢复重复键顺序。建表插入、probe、runtime filter、结果合并和 spill，ORDER BY 的排序主体，以及关联子查询的候选构建、依赖探测和结果合并仍在 producer 线程。
 

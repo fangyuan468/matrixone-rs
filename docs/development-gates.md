@@ -4,7 +4,7 @@
 
 | 要回答的问题 | 执行入口 | 结论范围 |
 | --- | --- | --- |
-| 改动能否集成？ | 第 1、2 节：定向测试 → `make check` → 风险专项 | 本候选的开发门禁 |
+| 改动能否集成？ | 第 1、2 节按修改范围选反例、相邻用法和专项 | 本候选的开发门禁 |
 | 具体 MO 行为是否对齐？ | 第 3 节：冻结 `mors`，逐文件回放，第 4 节判读 | 同一候选、配置、文件内实际比对的行为 |
 | 怎样补齐门禁？ | 第 5 节：修编排器、恢复 CI、补 RESTORE 触发、扩大架构检查 | 各项独立验收，进度见第 5 节 |
 | 能否替换现役 MO？ | 第 6 节：同机正式对照、隔离空库业务验收、迁移与回退 | 按[兼容矩阵的最终替代判定](compatibility.md#最终替代判定)单独放行 |
@@ -50,17 +50,23 @@ df -h .
 
 ## 2. 选择本次开发门禁
 
-先用能触发现象的最小测试定位；修复后重跑反例、近邻正例和下表适用专项。实际变更更新 [CHANGELOG](../CHANGELOG.md) 的变化、验证与限制。新增能力执行 `make inventory` 并审阅 `docs/code-size-report.md`；兼容变化同步[能力矩阵](compatibility.md)。行数用来发现职责问题，拆分依据是依赖、状态与生命周期。
+**正式替换 MO 前，只有用户明确指定才跑全量。** 日常开发、独立验收和提交合并都按本次修改的影响范围选测试。正式替换后也按风险防回退，共享机制影响全库或无法界定影响时再跑全量。正式替代结论仍按第 6 节单独验收。
 
-| 变更面 | 先验什么 | 集成时要交的证据 |
+先用最小输入复现，再按共享实现的实际调用方选取正常、失败及边界场景。记录受测版本、命中条数、退出码和未覆盖项。复用输入、依赖和行为均未改变的证据。返修仅补原反例和受影响项，遇到回归沿共同原因扩大范围。已失败的相关检查须查明原因并复验。过滤器命中零条不算通过。
+
+| 变更面 | 定向验证 | 需要补的证据 |
 | --- | --- | --- |
-| SQL、类型、元数据、事务隔离 | Rust 对应测试；真实连接验证值、列类型、错误，涉及可见性时用双会话 | `make check`；第 3 节相关原始 MO 文件及边界补测 |
-| 网关、认证、权限、ABI | 真实 MySQL 客户端测允许和拒绝；ABI 改动核对 C 头、Rust 导出、Go 检查，测生命周期、并发和版本混用 | `make check` 的匹配产物、Go `-race` 和客户路径；变更契约附 ADR |
-| 存储、索引、快照、恢复 | 对应格式、故障注入、回滚、重开与进程强杀；承诺旧读者行为时准备真实旧版本二进制 | `make check`；影响 RESTORE 或共享提交/发布阶段时加下方 16 路专项；记录实际执行及跳过项 |
-| 仅改文档 | 核对链接、命令帮助、目标展开及引用的代码事实 | 如实列出已跑项与尚未执行的集成项；文档检查只证明手册本身 |
-| 大文件结构拆分 | 先做函数级符号图、Tarjan SCC、外部引用和基线逐段等价性核对，再保持门面和外部调用方不变 | 结构等价日志、依赖 DAG、`git diff --check`、定向窄测、`make check-docker`、`make inventory` 和脚本单测 |
+| SQL、类型、元数据、事务隔离 | 选对应 Rust 测试，以真实客户端核对普通查询、SQL PREPARE 和二进制预处理的值、类型、错误及失败阶段 | 涉及可见性时用双会话。写入须回读并检查失败原子性与回滚。MO 行为有变时只补相关原例 |
+| 网关、认证、权限、ABI | 真实客户端验证允许与拒绝，选相关 Go 测试加 `-race` | ABI 改动核对 C 头、Rust 导出、Go 绑定及产物摘要，测生命周期、并发和版本混用 |
+| 存储、索引、快照、恢复 | 按受影响格式、写入与恢复路径验证故障注入、回滚、重开及强杀 | 影响 RESTORE 或共享提交、发布阶段时加下方恢复专项，核对实际执行和跳过项 |
+| 仅改文档，含代码验收后补文档 | 原作者核对链接、命令和引用事实 | 无需 CJ 复审或构建数据库，保留已有代码验收结论 |
+| 结构拆分、工具脚本 | 对照调用方、函数搬移和依赖，运行对应测试及脚本单测 | 涉及跨模块搬移时查依赖环和等价性。新增能力或增删代码文件运行 `make inventory`，审阅清单 |
 
-集成基线在[根 Makefile](../Makefile)：
+实际变更同步 [CHANGELOG](../CHANGELOG.md)，兼容变化同步[能力矩阵](compatibility.md)。常规 push 和 PR 由[现有 CI](../.github/workflows/ci.yml)检查显式模块依赖、清单脚本及 Rust 格式，纯 Markdown 变更跳过。行为测试按上表在任务树完成。CI 轻量检查不能代替本单验收。
+
+### 按需运行全量
+
+[根 Makefile](../Makefile) 保留完整检查入口。Linux 使用下列命令，远端仅通过手动触发 `local-kernel-contracts` 运行。
 
 ```bash
 make check
@@ -68,34 +74,36 @@ make check
 
 依次检查代码清单和 Python 测试、Rust 格式和 clippy（警告作为错误）、带 `restore-crash-test` 的 bridge 编译、workspace 测试、release 桥接构建、Go 客户端/原生/进程恢复测试（含 `-race`）、`go vet` 和 `mors version`。`make check` 的这次 release 构建关闭单线程 LTO（`CARGO_PROFILE_RELEASE_LTO=false`、`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`）。单独的 `make build` 不带这些变量，仍按 `Cargo.toml` 的 `[profile.release]` 做 `lto = "thin"` 和 `codegen-units = 1`。两条路径都把 `libmors_bridge.a` 固定到 `target/release/libmors_bridge.a`；设置了 `CARGO_TARGET_DIR` 时，`scripts/stage_bridge_archive.py` 在链接 Go 之前把该路径指到真实产物。检查日志中定向测试名、运行条数与 skip；过滤器命中零条时补选正确目标。Go 链接依赖 Rust 静态库，保留 Makefile 的库与头文件摘要绑定，避免旧缓存造成假通过。
 
-macOS 上跑完整门禁用：
+macOS 上按需执行完整检查时使用下列命令。
 
 ```bash
 make check-docker
 ```
 
-该目标使用 `deploy/Dockerfile.check` 的锁定工具链，按宿主机绝对路径挂载当前源码和 Git 元数据（链接工作树的 `.git` 文件指向仓库外的目录），并把 `CARGO_TARGET_DIR`、`CARGO_HOME`、`GOCACHE`、`GOMODCACHE` 放在可复用的 Docker 命名卷上。测试临时文件在容器 `/tmp`。容器内的 Rust 链接使用 `lld`（`RUSTFLAGS=-C link-arg=-fuse-ld=lld`），避免在 8GiB 虚拟机里用 GNU ld 同时链接 bridge 测试和合并后的内核集成测试时被杀掉。宿主机若设置了 `http_proxy` / `https_proxy`，构建镜像和容器内拉依赖会沿用它，并把 `127.0.0.1` 改写为 `host.docker.internal`。`NO_PROXY` 仍包含 `localhost`、`127.0.0.1` 和 `::1`，本地对象存储测试不会再被代理带走。原生 Linux 和 `.github/workflows/ci.yml` 仍直接执行 `make check`，不改链接器。
+该目标使用 `deploy/Dockerfile.check` 的锁定工具链，按宿主机绝对路径挂载当前源码和 Git 元数据（链接工作树的 `.git` 文件指向仓库外的目录），并把 `CARGO_TARGET_DIR`、`CARGO_HOME`、`GOCACHE`、`GOMODCACHE` 放在可复用的 Docker 命名卷上。测试临时文件在容器 `/tmp`。容器内的 Rust 链接使用 `lld`（`RUSTFLAGS=-C link-arg=-fuse-ld=lld`），避免在 8GiB 虚拟机里用 GNU ld 同时链接 bridge 测试和合并后的内核集成测试时被杀掉。宿主机若设置了 `http_proxy` / `https_proxy`，构建镜像和容器内拉依赖会沿用它，并把 `127.0.0.1` 改写为 `host.docker.internal`。`NO_PROXY` 仍包含 `localhost`、`127.0.0.1` 和 `::1`，本地对象存储测试不会再被代理带走。Linux 全量检查由 `make check` 执行。
 
-**核对测试的依据。** 计数以父测试和独立用例为准。用 libtest 的 --list --ignored 区分子进程夹具、手工正确性测试和性能采样。故障注入入口依赖父进程准备的临时目录，应运行父测试。不可把全部 ignored 直接当作可单独运行的测试集。SQL 兼容用例要在固定 MO 上先确认返回值、错误码、SQLSTATE 和失败后的事务状态，再在 Rust 上运行同一驱动。示例见[事务 DDL 对照](../compatibility/results/2026-12-12-moi-vector-transaction/test-quality.md)。
+**核对测试的依据。** 计数以父测试和独立用例为准。用 libtest 的 --list --ignored 区分子进程夹具、手工正确性测试和性能采样。故障注入入口依赖父进程准备的临时目录，应运行父测试。不可把全部 ignored 直接当作可单独运行的测试集。SQL 兼容用例优先复用已有的固定版本记录。返回值、错误码、SQLSTATE 或失败后的事务状态缺少依据时，再在固定 MO 上定向核实。
 
 ### S-01 结构拆分的额外门禁
 
 `scripts/code_inventory.py` 的顶层依赖检查不能证明嵌套模块和函数级调用图无环。每个 S-01 子任务必须在独立证据目录保存基线 SHA、原始输入、项级搬移清单、跨模块引用清单、Tarjan SCC 结果、依赖 DAG 和逐段等价性结果。发现互递归时，应把相互依赖的项放在同一子模块，或保留明确的薄门面边，不得凭文件名或行号假设职责已经独立。
 
-结构重构的验证顺序固定为定向窄测、格式和 Clippy、结构等价与 DAG、`make check-docker`、`make inventory`、代码清单脚本单测。任何一次编译、测试或脚本失败都要在最终回执中列出真实退出码，后续重跑不能覆盖首次失败证据。
+结构重构按受影响模块核对定向测试、格式与 Clippy、结构等价与依赖图。清单变化时运行 `make inventory` 和对应脚本单测。任何一次编译、测试或脚本失败都要在最终回执中列出真实退出码，后续重跑不能覆盖首次失败证据。
 
-涉及 RESTORE 时另运行：
+### 恢复专项
+
+涉及 RESTORE 或共享提交、发布阶段时，在独立 Linux 环境依次运行下列命令。
 
 ```bash
 make restore-wire-crash
 make build
 ```
 
-检查 `TestRocksRestoreWireCrash` 的 table/database/account/cluster × `after_object_sync`/`after_stage_replace`/`before_commit`/`after_commit` 共 16 个子测试实际运行并通过。普通 `check` 会编译该 feature，且有其他真实强杀测试；这 16 项需要专用插桩库和 `MORS_RUN_RESTORE_CRASH=1`。[测试入口](../internal/gateway/rocks_restore_crash_test.go)由 Make 目标启用。普通、插桩和实验构建会使用同名 `target/release/libmors_bridge.a`；请用各自独立工作树和产物目录，或串行执行。无论专项成功或中途失败，在同一目录再次使用普通 bridge 或冻结候选前，都先成功执行普通 `make build`。
+检查 `TestRocksRestoreWireCrash` 的 table、database、account、cluster、dropped_account、replaced_account、membership 七种范围与 `after_object_sync`/`after_stage_replace`/`before_commit`/`after_commit` 四个阶段共 28 个子测试实际运行并通过。普通 `check` 只编译该插桩路径。这 28 项需要专用插桩库和 `MORS_RUN_RESTORE_CRASH=1`。[测试入口](../internal/gateway/rocks_restore_crash_test.go)由 Make 目标启用。普通、插桩和实验构建会使用同名 `target/release/libmors_bridge.a`；请用各自独立工作树和产物目录，或串行执行。无论专项成功或中途失败，在同一目录再次使用普通 bridge 或冻结候选前，都先成功执行普通 `make build`。
 
 ## 3. 用 MO 原始文件验一个候选
 
-以下示例选择 `set/set_transaction.sql`，演示**一个文件**的完整过程。该文件验证 `SET TRANSACTION` 语法，事务隔离效果需另测。实际开发时替换为受影响的 `.sql` 或 `.test`，同时核对同名 `.result`。每次运行均使用新 label。
+默认不构建或启动 MO，不回放整套原例。优先复用同条件的固定源文件、预期、测试器和修前报告。需要新证据时，只选受影响的原例与边界输入。以下示例选择 `set/set_transaction.sql`，演示**一个文件**的完整过程。该文件验证 `SET TRANSACTION` 语法，事务隔离效果需另测。实际开发时替换为受影响的 `.sql` 或 `.test`，同时核对同名 `.result`。每次运行均使用新 label。
 
 **准备输入。** `MO_SOURCE` 指向已有的固定 MO checkout；示例默认取主工作树旁边的 `matrixone`，可提前设置绝对路径覆盖。只读使用 MO 源码；若版本或输入有变动，另备干净的固定 checkout。官方用例和资源保持原样。
 
@@ -116,7 +124,7 @@ java -version
 mvn --version
 ```
 
-**冻结一次。** 使用普通构建和独立的 `target/mo-tester`（Java 17+、Maven、Git，首次准备需要获取固定版本依赖）。`make mo-tester` 编译固定官方 tester，应用[严格元数据宽度补丁](../upstream/mo-tester-metadata.patch)和[内置库清理补丁](../upstream/mo-tester-builtin-cleanup.patch)，并运行两项自检。清理补丁保护测试器自动清理所用的内置库；原 SQL 脚本内的语句仍发给服务端。保留这一口径；发现差异时保留原 `.result` 和比较器。
+**冻结一次。** 已有相同输入和工具版本的可用产物时跳过相应构建。首次准备使用普通构建和独立的 `target/mo-tester`（Java 17+、Maven、Git，首次准备需要获取固定版本依赖）。`make mo-tester` 编译固定官方 tester，应用[严格元数据宽度补丁](../upstream/mo-tester-metadata.patch)和[内置库清理补丁](../upstream/mo-tester-builtin-cleanup.patch)，并运行两项自检。清理补丁保护测试器自动清理所用的内置库；原 SQL 脚本内的语句仍发给服务端。保留这一口径；发现差异时保留原 `.result` 和比较器。
 
 ```bash
 make mo-tester
@@ -152,19 +160,19 @@ if test -f "$OUT/summary.json"; then python3 -m json.tool "$OUT/summary.json"; e
 1. **先验身份和覆盖。** 检查退出码及 `summary.json`：`binary_sha256` 对上 `$RUN/binary.sha256`；`mo_revision` 对上基线；保留 `tester_revision`、`tester_diff_sha256`、`tester_classes_and_jars_sha256`、`case_result_sha256`、`scope`、用户、隔离级别与 label。逐文件核对 `files` 和计划文件，记录实际比较数 `success + failed`，分别列出 `ignored`、`abnormal`、`unreported_files`、`unexecuted_files`。不同二进制、配置或测试器口径分开报告。
 2. **通过。** 要求退出 0、`status=passed`，预定验证的文件和目标行为确实参加比较；无失败、异常、超时、漏报或基础设施错误。上游忽略块单列并扣除；若目标语句被忽略，它仍未验证。非空统计和一次文件通过仅覆盖记录中的语义与配置。
 3. **出现差异。** 对照 `first-mismatches.json`、`error.txt` 与原 `.result`，找到第一个偏差的 SQL、预期和实际值，再查 `tester.log`、`server.log`。区分产品语义（值、字段元数据、错误、可见性）和环境问题（服务启动、fixture、清理、超时、结果解析）。后续连锁错误从首差定位；混合失败保留两类证据。先在相同配置的隔离固定 MO 上确认不明确的边界，再给 `matrixone-rs` 的共同机制加最小反例和近邻正例。若 MO 原始库缺该边界，保留参考版本、实际结果及本地用例。
-4. **阻塞或未执行。** 没有摘要时读 `$RUN/$LABEL.log`；有摘要但无实质比较、缺 `.result`、漏文件、工具未启动、进程超时或连接失败时，记录首个阻塞和恢复条件。修正输入或环境后用新 label 重跑；只有代码或证据变化才重试。保留旧日志。产品修复后重建并冻结新候选，在新候选上重跑声明所依赖的文件。
+4. **阻塞或未执行。** 没有摘要时读 `$RUN/$LABEL.log`；有摘要但无实质比较、缺 `.result`、漏文件、工具未启动、进程超时或连接失败时，记录首个阻塞和恢复条件。修正输入或环境后用新 label 重跑；只有代码或证据变化才重试。保留旧日志。产品修复后按影响范围补验。声明某一版本的原例成绩时，列明实际受测二进制和文件，不把旧版成绩归给新版本。
 5. **登记结论。** 向[兼容矩阵](compatibility.md)按具体行为填写 Planned / Implemented / Verified / Gap / Unverified。附候选 SHA、二进制摘要、配置、计划文件/实跑文件、语句成功/失败/忽略/异常计数、阻塞/未执行文件、首差和证据目录。合入或回收工作树前，把需长期引用的脱敏摘要与日志保存在项目约定的证据位置。历史调查见 [MO 回归记录](mo-regression.md)。
 
 ## 5. 门禁整改顺序
 
-第 1 项已修复；第 2–4 项待实施。缺口按 `b6469bd`（2026-12-08）记录，开始每项前复查现状。
+第 1、4 项已接入。第 2 项已区分日常与手动全量，第 3 项仍按影响范围手工执行。缺口按 `b6469bd`（2026-12-08）记录，开始每项前复查现状。
 
 | 顺序 | 已观察到的缺口 | 实施与完成条件 |
 | --- | --- | --- |
 | 1. 修 MO 全套与隔离重跑编排（已修复） | [suite](../scripts/mo_regression_suite.py) 和 [isolate](../scripts/mo_regression_isolate.py) 构造的参数缺 `transaction_isolation`，非空领域在发 SQL 前阻塞；空目录因 `all([])` 返回 `passed` 和退出 0。 | 两个入口共用[单跑参数](../scripts/mo_regression.py)；suite 检查清单、输入摘要、完整报告和实际 SQL 比对数，逐文件保留差异、上游忽略、阻塞和未执行。isolate 继承冻结二进制及隔离级别，续跑核对已保存记录与子报告。验收命令和实测结果见下方。 |
-| 2. 让 CI 可运行且约束集成 | [现行工作流](../.github/workflows/ci.yml)在 push/PR 的 Ubuntu、macOS 各用 15 分钟串行跑 `make check`、`make experiments`；Go 缓存关闭，Python 版本未锁。审计时 `main` 未启用保护或必需检查；运行 `47801851373` 两个平台因账户计费限制未启动。 | 管理员先恢复 runner/计费；锁定 Python 3.11+，分别测两平台冷、热耗时和磁盘峰值，按实测定预算。按风险把实验分到独立任务（相关变更及定期执行），保留两平台基础门禁。检查实际集成 SHA 与状态名称，验证成功和故意失败的隔离样例。经仓库负责人明确授权，再启用适配现有合入方式的必需检查；验收失败状态确实阻止合入。恢复前保留本地日志，标记远端未验证。历史本机耗时不能用于判定托管任务超时。 |
-| 3. 自动触发 RESTORE 专项 | `make check` 只编译该插桩路径；CI 没有运行 `make restore-wire-crash` 的步骤。 | 为快照、RESTORE、共享提交/存储发布、bridge 及其构建/门禁改动增加隔离任务，并安排定期全跑。以相关路径、无关路径各验一次触发规则；保存 16 个子测试名与结果，检查无 skip，普通产物仍可独立构建。接入前按第 2 节手工执行。 |
-| 4. 扩大架构检查覆盖 | [清单脚本](../scripts/code_inventory.py)对内核依赖环及直接 ABI 依赖的检查按父路径精确匹配 `crates/kernel/src`，嵌套模块未纳入这两项。现有其他清单与跨语言检查继续有效。 | 在[清单测试](../scripts/test_code_inventory.py)先放嵌套合法引用、嵌套跨职责依赖环和直接 ABI 依赖反例；按实际 Rust 模块路径递归归属并解析依赖。合法结构通过，两种违规都报具体路径且退出非零。再对现有树运行清单检查，区分真实违规与解析误报，更新覆盖说明。接入前人工审阅变更涉及的嵌套调用链。 |
+| 2. 按范围运行 CI | [现行工作流](../.github/workflows/ci.yml)的 push 和 PR 只运行轻量检查，手动触发才跑 Linux 全量。历史运行 `47801851373` 曾因计费限制未启动。 | 核对事件、受测 SHA、实际步骤与终态。托管平台未运行时只报告本地证据。 |
+| 3. RESTORE 专项 | `make check` 只编译插桩路径，不能证明强杀恢复。 | 按第 2 节对受影响的恢复路径运行 `make restore-wire-crash`，保存 28 个子测试的结果，检查无跳过并恢复普通产物。 |
+| 4. 扩大架构检查覆盖（已接入） | [清单脚本](../scripts/code_inventory.py)按 Rust 模块声明、路径和导入归属检查内核的显式依赖与直接 ABI 引用。除顶层外还检查 `engine`、`execute`、`execute/compile`、`execute/physical`、`rocks`、`snapshots`、`sql`、`storage`、`storage/column_engine` 和 `write`。 | [清单测试](../scripts/test_code_inventory.py)通过真实脚本入口检查嵌套合法结构、循环依赖及 ABI 违规，覆盖分组导入、别名和 `#[path]`。失败须报出路径并返回非零。宏生成、方法分派及执行时递归仍须结合调用图和测试核对。 |
 
 **第 1 项的首个反例可以直接跑。** 以下检查只把 suite 的产物根目录指向临时目录，用空的 case 树调用真实 `suite()`；占位二进制不会被执行。修前会看到零文件的 `passed` 和断言失败。修后应拒绝空清单并给出可定位的原因。这个反例只检验空清单判定。
 

@@ -1,16 +1,9 @@
-//! Type alignment and execution for binary SQL set operations.
-use std::collections::BTreeMap;
-
-use sqlparser::ast::{Expr, Ident, SetOperator};
-
+//! Shared result types and conversions for SQL set operations.
 use crate::{
-    batch::{DataChunk, SlotId, lease::Budget},
     context::EvalContext,
-    keys::{EqualityKey, equality_key},
-    types::{Cell, Error, Kind, Result, Schema, check_cancel},
+    types::{Cell, Error, Kind, Result},
 };
-
-use super::physical::{ChunkGather, ExecContext, PhysicalPlan, is_limit_stopped};
+use sqlparser::ast::{Expr, Ident};
 
 fn union_decimal_kind(kinds: &[&Kind]) -> Result<Kind> {
     let mut scale = 0usize;
@@ -53,6 +46,13 @@ pub(crate) fn union_kind(
     }
     if right_expr.is_some_and(crate::conditional::null_literal) {
         return Ok(left.clone());
+    }
+    // MO resolves the cheaper COALESCE conversion to VECF32 in either order.
+    if let (Kind::Vector(n), Kind::Vector64(m)) | (Kind::Vector64(m), Kind::Vector(n)) =
+        (left, right)
+        && n == m
+    {
+        return Ok(Kind::Vector(*n));
     }
     let kinds = [left, right];
     if kinds.iter().any(|kind| kind.is_text())
@@ -112,6 +112,7 @@ impl SetCast {
         let target = &self.target;
         if untyped_null
             || source == target
+            || matches!((source, target), (Kind::Vector64(m), Kind::Vector(n)) if m == n)
             || (source.is_number() && *target == Kind::Bool)
             || (calendar_kind(source) && matches!(target, Kind::DateTime(_) | Kind::Timestamp(_)))
         {
@@ -130,7 +131,7 @@ impl SetCast {
         }
     }
 
-    fn convert(&self, value: Cell, context: EvalContext<'_>) -> Result<Cell> {
+    pub(super) fn convert(&self, value: Cell, context: EvalContext<'_>) -> Result<Cell> {
         if value == Cell::Null {
             return Ok(value);
         }
@@ -138,6 +139,9 @@ impl SetCast {
         let target = &self.target;
         if &self.source == target {
             return Ok(value);
+        }
+        if matches!(target, Kind::Vector(_)) {
+            return crate::vector::coerce(value, target);
         }
         if *target == Kind::Bool {
             return crate::conditional::coerce_bool(value);
@@ -167,205 +171,5 @@ impl SetCast {
                 "UNION branch result conversion is not implemented",
             ))
         }
-    }
-}
-
-pub(super) struct SetBranch {
-    pub(super) plan: PhysicalPlan,
-    pub(super) casts: Vec<SetCast>,
-}
-
-type RowFilter<'a> = dyn FnMut(&[Cell]) -> Result<bool> + 'a;
-
-impl SetBranch {
-    pub(super) fn is_passthrough(&self) -> bool {
-        self.casts
-            .iter()
-            .all(|cast| cast.source == cast.target && cast.exact_literal.is_none())
-    }
-
-    fn consume(
-        &self,
-        exec: &ExecContext<'_, '_, '_>,
-        schema: &Schema,
-        mut keep: Option<&mut RowFilter<'_>>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        let context = exec
-            .eval_env
-            .context
-            .ok_or_else(|| Error::unsupported("set operation requires an evaluation context"))?;
-        let passthrough = self.is_passthrough();
-        if passthrough && keep.is_none() {
-            return self.plan.execute_subplan(exec, sink);
-        }
-        let mut gather = ChunkGather::new(schema.clone(), exec.budget);
-        let mut cells = Vec::with_capacity(self.casts.len());
-        self.plan.execute_subplan(exec, &mut |mut chunk| {
-            if is_limit_stopped(exec) {
-                return Ok(());
-            }
-            let count = chunk.selected().len();
-            let _selection = if passthrough {
-                Some(exec.budget.reserve(count * size_of::<u32>())?)
-            } else {
-                None
-            };
-            let mut kept = if passthrough {
-                Vec::with_capacity(count)
-            } else {
-                Vec::new()
-            };
-            for row in 0..chunk.selected().len() {
-                check_cancel(exec.cancel)?;
-                cells.clear();
-                for (col, cast) in self.casts.iter().enumerate() {
-                    let value = chunk.value(SlotId(col as u16), row)?.into_cell();
-                    cells.push(cast.convert(value, context)?);
-                }
-                if match keep.as_deref_mut() {
-                    Some(keep) => keep(&cells)?,
-                    None => true,
-                } {
-                    if passthrough {
-                        kept.push(row as u32);
-                    } else {
-                        gather.push_cells(&cells, exec.cancel, sink)?;
-                        if is_limit_stopped(exec) {
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-            if passthrough {
-                if kept.is_empty() {
-                    return Ok(());
-                }
-                if kept.len() != chunk.selected().len() {
-                    chunk.select(crate::batch::SelectionVector::from_indices(
-                        exec.budget,
-                        &kept,
-                    )?)?;
-                }
-                sink(chunk)
-            } else {
-                gather.flush(exec.cancel, sink)
-            }
-        })
-    }
-}
-
-struct KeyCounts {
-    counts: BTreeMap<Vec<EqualityKey>, usize>,
-    memory: crate::batch::lease::Reservation,
-    bytes: usize,
-}
-
-impl KeyCounts {
-    fn new(budget: &Budget) -> Result<Self> {
-        Ok(Self {
-            counts: BTreeMap::new(),
-            memory: budget.reserve(0)?,
-            bytes: 0,
-        })
-    }
-
-    fn count(&mut self, row: &[Cell]) -> Result<&mut usize> {
-        let key = row.iter().map(equality_key).collect::<Result<Vec<_>>>()?;
-        match self.counts.entry(key) {
-            std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                let bytes = row.iter().fold(128usize, |sum, value| {
-                    sum.saturating_add(128)
-                        .saturating_add(crate::aggregate::core::payload(value))
-                });
-                let reserved = self.bytes.saturating_add(bytes);
-                if reserved > crate::sort::distinct_memory_limit() {
-                    return Err(Error::resource("set operation exceeds DISTINCT key budget"));
-                }
-                self.memory.resize(reserved)?;
-                self.bytes = reserved;
-                Ok(entry.insert(0))
-            }
-        }
-    }
-
-    fn matches(&mut self, row: &[Cell], consume: bool) -> Result<bool> {
-        let key = row.iter().map(equality_key).collect::<Result<Vec<_>>>()?;
-        let Some(count) = self.counts.get_mut(&key).filter(|count| **count != 0) else {
-            return Ok(false);
-        };
-        if consume {
-            *count -= 1;
-        }
-        Ok(true)
-    }
-}
-
-pub(super) struct SetOp {
-    pub(super) operator: SetOperator,
-    pub(super) all: bool,
-    pub(super) left: SetBranch,
-    pub(super) right: SetBranch,
-    pub(super) schema: Schema,
-}
-
-impl SetOp {
-    pub(super) fn execute(
-        &self,
-        exec: &ExecContext<'_, '_, '_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-    ) -> Result<()> {
-        if is_limit_stopped(exec) {
-            return Ok(());
-        }
-        if self.operator == SetOperator::Union && self.all {
-            self.left.consume(exec, &self.schema, None, sink)?;
-            return self.right.consume(exec, &self.schema, None, sink);
-        }
-        let mut seen = KeyCounts::new(exec.budget)?;
-        let mut unique = |row: &[Cell]| {
-            if self.all {
-                return Ok(true);
-            }
-            let count = seen.count(row)?;
-            let first = *count == 0;
-            *count = 1;
-            Ok(first)
-        };
-        if self.operator == SetOperator::Union {
-            self.left
-                .consume(exec, &self.schema, Some(&mut unique), sink)?;
-            if !is_limit_stopped(exec) {
-                self.right
-                    .consume(exec, &self.schema, Some(&mut unique), sink)?;
-            }
-            return Ok(());
-        }
-
-        let mut counts = KeyCounts::new(exec.budget)?;
-        self.right.consume(
-            &exec.without_limit_stop(),
-            &self.schema,
-            Some(&mut |row| {
-                *counts.count(row)? += 1;
-                Ok(false)
-            }),
-            &mut |_| Ok(()),
-        )?;
-        self.left.consume(
-            exec,
-            &self.schema,
-            Some(&mut |row| {
-                let intersect = self.operator == SetOperator::Intersect;
-                let found = counts.matches(row, intersect && self.all)?;
-                if found == intersect {
-                    unique(row)
-                } else {
-                    Ok(false)
-                }
-            }),
-            sink,
-        )
     }
 }

@@ -31,24 +31,7 @@ fn column_hot_row_cost(row: &[Cell], projection: &[bool]) -> Result<usize> {
         if !required {
             continue;
         }
-        let payload = match value {
-            Cell::Decimal(v)
-            | Cell::Date(v)
-            | Cell::DateTime(v)
-            | Cell::Timestamp(v)
-            | Cell::Json(v)
-            | Cell::Text(v) => v.len(),
-            Cell::Binary(v) => v.len(),
-            Cell::Vector(v) => v
-                .len()
-                .checked_mul(std::mem::size_of::<f32>())
-                .ok_or_else(|| Error::resource("column scan budget overflow"))?,
-            Cell::Vector64(v) => v
-                .len()
-                .checked_mul(std::mem::size_of::<f64>())
-                .ok_or_else(|| Error::resource("column scan budget overflow"))?,
-            _ => 0,
-        };
+        let payload = row_cell_payload(value);
         cost = cost
             .checked_add(std::mem::size_of::<Cell>())
             .and_then(|n| n.checked_add(payload))
@@ -80,25 +63,15 @@ fn live_hot_row_hint(
     let mut rows = 0u64;
     snapshot.column_visit_from_with_io(&prefix, &prefix, None, |key, value| {
         check_cancel(cancel)?;
-        if key.len() == prefix.len() + 8 && !hot_head_deleted(value) {
+        if key.len() != prefix.len() + 8 {
+            return Err(storage("invalid row head key"));
+        }
+        if !column_layout::hot_head_deleted(value).map_err(storage)? {
             rows = rows.saturating_add(1);
         }
         Ok(rows < CAP)
     })?;
     Ok(rows)
-}
-
-fn hot_head_deleted(bytes: &[u8]) -> bool {
-    #[derive(serde::Deserialize)]
-    struct HeadDeleted {
-        deleted: bool,
-    }
-    if bytes.len() < 10 || &bytes[..6] != b"MLAY\x02\x00" {
-        return true;
-    }
-    serde_json::from_slice::<HeadDeleted>(&bytes[10..])
-        .map(|head| head.deleted)
-        .unwrap_or(true)
 }
 
 #[cfg(test)]

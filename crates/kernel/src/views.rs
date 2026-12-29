@@ -6,9 +6,7 @@ use crate::sql::relation;
 use crate::storage::{CATALOG, View, tenant_key};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
-use sqlparser::ast::{
-    Expr, Ident, Query, SelectItem, SetExpr, Visit, Visitor, WildcardAdditionalOptions,
-};
+use sqlparser::ast::{Expr, Ident, Query, SelectItem, SetExpr, Visit, Visitor};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
@@ -27,24 +25,29 @@ pub(crate) struct Creator {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Definition {
-    pub sql: String,
+    pub source: String,
     pub database: String,
     // The role ID outlives its user, and is never reassigned to a new role.
     pub role: Option<u64>,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub invoker: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definer: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub bound: bool,
 }
 
-fn is_false(value: &bool) -> bool {
-    !value
+/// Reparse the submitted DDL. Rendering the SELECT and tokenizing it a
+/// second time changes, among other things, backslashes in LIKE patterns.
+pub(crate) fn parse_query(source: &str, prepare: bool) -> Result<Query> {
+    let crate::sql::Command::CreateView(_, query, _) = crate::sql::compile(source, &[], prepare)?
+    else {
+        return Err(storage("invalid stored view query"));
+    };
+    Ok(query)
+}
+
+impl Definition {
+    pub(crate) fn query(&self) -> Result<Query> {
+        parse_query(&self.source, false).map_err(|_| storage("invalid stored view query"))
+    }
 }
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
@@ -78,18 +81,18 @@ pub(crate) fn validate_version(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-/// Bind a durable SELECT using the same projection owner as execution.
-pub(crate) fn bound_schema(
+/// Both PREPARE and execution bind against durable sources. Only execution
+/// materializes the view's catalog columns and checks for duplicate headings.
+pub(crate) fn bind_definition(
     query: &Query,
     view: &View<'_>,
+    target: &str,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     bind: impl FnOnce(&Query, &View<'_>, EvalContext<'_>, &AtomicBool) -> Result<Schema>,
 ) -> Result<Schema> {
-    let durable = view.without_temporary();
-    let mut schema = bind(query, &durable, context, cancel)?;
-    normalize_schema(&mut schema)?;
-    Ok(schema)
+    validate_dependencies(query, view, context.database, target, cancel)?;
+    bind(query, &view.without_temporary(), context, cancel)
 }
 
 pub(crate) fn normalize_schema(schema: &mut Schema) -> Result<()> {
@@ -104,7 +107,11 @@ pub(crate) fn normalize_schema(schema: &mut Schema) -> Result<()> {
         field.origin_name = (name != field.name).then(|| field.name.clone());
         field.name = name;
         if !names.insert(field.name.clone()) {
-            return Err(Error::new(1060, "42S21", "duplicate column"));
+            return Err(Error::new(
+                3819,
+                "HY000",
+                format!("constraint violation: duplicate column \"{}\"", field.name),
+            ));
         }
         field.default = None;
         field.on_update = None;
@@ -116,7 +123,22 @@ pub(crate) fn normalize_schema(schema: &mut Schema) -> Result<()> {
     Ok(())
 }
 
-/// Validate the complete single-source chain before a definition is committed.
+fn dependency_schema(view: &View<'_>, name: &str) -> Result<Schema> {
+    view.schema(name).map_err(|error| {
+        if !error.fatal && matches!(error.code, 1049 | 1146) {
+            let code = if error.code == 1146 { 1064 } else { 1049 };
+            Error::new(
+                code,
+                "HY000",
+                crate::schema::relation_error(name, error).message,
+            )
+        } else {
+            error
+        }
+    })
+}
+
+/// Validate persistent sources and reject cycles before binding the projection.
 pub(crate) fn validate_dependencies(
     query: &Query,
     view: &View<'_>,
@@ -140,15 +162,10 @@ pub(crate) fn validate_dependencies(
                 if name == target || stack.contains(&name) || stack.len() >= 32 {
                     return Err(Error::unsupported("cyclic or excessively nested view"));
                 }
-                view.schema(&name)?;
+                dependency_schema(view, &name)?;
                 if let Some(definition) = definition(view, &name)? {
                     stack.insert(name.clone());
-                    let crate::sql::Command::Select(inner, 0) =
-                        crate::sql::compile_stored(&definition.sql, false)
-                            .map_err(|_| storage("invalid stored view query"))?
-                    else {
-                        return Err(storage("invalid stored view query"));
-                    };
+                    let inner = definition.query()?;
                     walk(&inner, view, &definition.database, target, stack, cancel)?;
                     stack.remove(&name);
                 }
@@ -175,7 +192,7 @@ pub(crate) fn validate_dependencies(
                 let name = table_name(relation(&source)?, &database)?;
                 if name == target
                     || durable.virtual_system_table(&name)?.is_some()
-                    || durable.schema(&name)?.view
+                    || dependency_schema(&durable, &name)?.view
                 {
                     return Err(Error::unsupported(
                         "subquery views require ordinary base tables",
@@ -202,7 +219,7 @@ pub(crate) fn validate_dependencies(
                 if name == target || seen.contains(&name) {
                     return Err(Error::unsupported("cyclic view dependency"));
                 }
-                if durable.schema(&name)?.view
+                if dependency_schema(&durable, &name)?.view
                     || (!subqueries.is_empty() && durable.virtual_system_table(&name)?.is_some())
                 {
                     return Err(Error::unsupported(
@@ -219,7 +236,7 @@ pub(crate) fn validate_dependencies(
         if name == target || !seen.insert(name.clone()) || seen.len() > 32 {
             return Err(Error::unsupported("cyclic or excessively nested view"));
         }
-        let source_schema = durable.schema(&name)?;
+        let source_schema = dependency_schema(&durable, &name)?;
         if !subqueries.is_empty()
             && (source_schema.view || durable.virtual_system_table(&name)?.is_some())
         {
@@ -230,13 +247,7 @@ pub(crate) fn validate_dependencies(
         let Some(definition) = definition(&durable, &name)? else {
             return Ok(());
         };
-        let crate::sql::Command::Select(inner, 0) =
-            crate::sql::compile_stored(&definition.sql, false)
-                .map_err(|_| storage("invalid stored view query"))?
-        else {
-            return Err(storage("invalid stored view query"));
-        };
-        current = inner;
+        current = definition.query()?;
         database = definition.database;
     }
 }
@@ -446,25 +457,19 @@ pub(crate) fn altered_column_schemas(
             .strip_prefix(&prefix)
             .ok_or_else(|| storage("invalid view tenant"))?;
         let definition: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
-        let command = crate::sql::compile_stored(&definition.sql, false)
-            .map_err(|_| storage("invalid stored view query"))?;
-        let crate::sql::Command::Select(query, 0) = command else {
-            return Err(storage("invalid stored view query"));
-        };
+        let query = definition.query()?;
         if crate::sql::is_multi(&query) {
-            if !definition.bound {
-                return Err(storage("invalid multi-source stored view query"));
-            }
             continue;
         }
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(storage("invalid stored view query"));
         };
-        let Some(offset) = select
-            .projection
-            .iter()
-            .position(|item| matches!(item, SelectItem::Wildcard(_)))
-        else {
+        let Some(offset) = select.projection.iter().position(|item| {
+            matches!(
+                item,
+                SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..)
+            )
+        }) else {
             continue;
         };
         let from = select
@@ -596,368 +601,6 @@ pub(crate) fn altered_column_schemas(
         }
     }
     Ok(result)
-}
-
-pub(crate) fn ensure_legacy_readable(query: &Query) -> Result<()> {
-    struct NewArithmetic;
-    impl Visitor for NewArithmetic {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(
-                expr,
-                Expr::BinaryOp {
-                    op: sqlparser::ast::BinaryOperator::MyIntegerDivide
-                        | sqlparser::ast::BinaryOperator::Modulo,
-                    ..
-                }
-            ) || matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("mod"))
-            {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    if query.visit(&mut NewArithmetic).is_break() {
-        return Err(Error::unsupported(
-            "stored views using DIV or MOD are not implemented",
-        ));
-    }
-    if !matches!(crate::sql::parse_legacy(&query.to_string()),
-        Ok(sqlparser::ast::Statement::Query(parsed)) if parsed.as_ref() == query)
-    {
-        return Err(Error::unsupported(
-            "view definition cannot be read by older versions",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn schema(
-    query: &Query,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-    _cancel: &AtomicBool,
-) -> Result<Schema> {
-    schema_inner(query, view, context.database, false).map(|(schema, _)| schema)
-}
-
-pub(crate) fn schema_for_create(
-    query: &Query,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-    bind: impl FnOnce(&Query, &View<'_>, EvalContext<'_>, &AtomicBool) -> Result<Schema>,
-) -> Result<(Schema, bool)> {
-    bind(query, view, context, cancel)?;
-    schema_inner(query, view, context.database, true)
-}
-
-fn schema_inner(
-    query: &Query,
-    view: &View<'_>,
-    database: &str,
-    allow_bound: bool,
-) -> Result<(Schema, bool)> {
-    struct Between;
-    impl Visitor for Between {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(
-                expr,
-                Expr::Between { .. } | Expr::Like { .. } | Expr::ILike { .. }
-            ) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    // An older reader cannot execute BETWEEN in a persisted SQL definition.
-    if query.visit(&mut Between).is_break() {
-        return Err(Error::unsupported(
-            "stored views using BETWEEN or LIKE are not implemented",
-        ));
-    }
-    if crate::sql::is_multi(query) {
-        return Err(Error::unsupported("multi-source views are not implemented"));
-    }
-    if crate::numeric_cast::in_query(query) {
-        return Err(Error::unsupported(
-            "stored views using numeric CAST are not implemented",
-        ));
-    }
-    if crate::string_functions::in_query(query) {
-        return Err(Error::unsupported(
-            "stored views using string functions are not implemented",
-        ));
-    }
-    if crate::temporal_components::in_query(query) {
-        return Err(Error::unsupported(
-            "stored views using temporal component functions are not implemented",
-        ));
-    }
-    let conditional = crate::conditional::in_query(query);
-    if conditional && !allow_bound {
-        return Err(Error::unsupported(
-            "stored views using conditional expressions are not implemented",
-        ));
-    }
-    if matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_some()) {
-        return Err(Error::unsupported(
-            "stored views using SELECT DISTINCT are not implemented",
-        ));
-    }
-    // Older readers must still understand every persisted view definition.
-    struct NewExpressions(bool);
-    impl Visitor for NewExpressions {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            let new_function = matches!(expr, Expr::Function(f) if {
-                let name = f.name.to_string().to_ascii_lowercase();
-                crate::temporal_conversion::supports(&name)
-                    || crate::json::Modifier::for_function(&name).is_some()
-                    || matches!(name.as_str(), "isnull" | "sleep")
-            });
-            if new_function
-                || matches!(
-                    expr,
-                    Expr::TypedString { .. }
-                        | Expr::Collate { .. }
-                        | Expr::Extract { .. }
-                        | Expr::IsTrue(_)
-                        | Expr::IsFalse(_)
-                        | Expr::IsNotTrue(_)
-                        | Expr::IsNotFalse(_)
-                        | Expr::IsUnknown(_)
-                        | Expr::IsNotUnknown(_)
-                        | Expr::BinaryOp {
-                            op: sqlparser::ast::BinaryOperator::BitwiseAnd
-                                | sqlparser::ast::BinaryOperator::BitwiseOr
-                                | sqlparser::ast::BinaryOperator::BitwiseXor,
-                            ..
-                        }
-                )
-            {
-                self.0 = true;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    let mut temporal = NewExpressions(false);
-    let _ = query.visit(&mut temporal);
-    if temporal.0 {
-        return Err(Error::unsupported(
-            "stored views using new scalar conversions are not implemented",
-        ));
-    }
-    // A format-gated aggregate view is a separate storage capability.
-    if crate::aggregate::core::needed(query) {
-        return Err(Error::unsupported(
-            "stored grouped/aggregate views are not implemented",
-        ));
-    }
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return Err(Error::unsupported("view query is not implemented"));
-    };
-    let source = select
-        .from
-        .first()
-        .map(|from| table_name(relation(from)?, database))
-        .transpose()?;
-    let source = source.as_ref().map(|name| view.schema(name)).transpose()?;
-    // Older readers cannot execute scalar division or string addition.
-    // Existing vector/numeric arithmetic views keep their reader contract.
-    struct NewArithmetic<'a> {
-        source: Option<&'a Schema>,
-        allow_bound_decimal: bool,
-        bound_decimal: bool,
-    }
-    impl Visitor for NewArithmetic<'_> {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Ceil { .. } | Expr::Floor { .. })
-                || matches!(expr, Expr::Function(f) if crate::scalar_math::supports(&f.name.to_string().to_ascii_lowercase()))
-            {
-                return ControlFlow::Break(());
-            }
-            if matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "abs" | "sqrt"))
-                && !matches!(crate::bind::validate_expr(expr, self.source), Ok(kind) if crate::vector_ops::is_vector(&kind))
-            {
-                return ControlFlow::Break(());
-            }
-            if matches!(
-                expr,
-                Expr::BinaryOp {
-                    op: sqlparser::ast::BinaryOperator::Plus
-                        | sqlparser::ast::BinaryOperator::Minus
-                        | sqlparser::ast::BinaryOperator::Multiply
-                        | sqlparser::ast::BinaryOperator::Divide,
-                    ..
-                }
-            ) && matches!(
-                crate::bind::validate_expr(expr, self.source),
-                Ok(Kind::Decimal(..))
-            ) {
-                if self.allow_bound_decimal {
-                    self.bound_decimal = true;
-                    return ControlFlow::Continue(());
-                }
-                return ControlFlow::Break(());
-            }
-            if matches!(
-                expr,
-                Expr::BinaryOp {
-                    op: sqlparser::ast::BinaryOperator::Plus
-                        | sqlparser::ast::BinaryOperator::Minus
-                        | sqlparser::ast::BinaryOperator::Multiply,
-                    ..
-                }
-            ) && matches!(
-                crate::bind::validate_expr(expr, self.source),
-                Ok(Kind::Uint64)
-            ) {
-                return ControlFlow::Break(());
-            }
-            if matches!(
-                expr,
-                Expr::BinaryOp {
-                    op: sqlparser::ast::BinaryOperator::Divide,
-                    ..
-                }
-            ) && !matches!(crate::bind::validate_expr(expr, self.source), Ok(kind) if crate::vector_ops::is_vector(&kind))
-            {
-                return ControlFlow::Break(());
-            }
-            if let Expr::BinaryOp { left, op, right } = expr
-                && matches!(
-                    op,
-                    sqlparser::ast::BinaryOperator::Eq
-                        | sqlparser::ast::BinaryOperator::NotEq
-                        | sqlparser::ast::BinaryOperator::Lt
-                        | sqlparser::ast::BinaryOperator::LtEq
-                        | sqlparser::ast::BinaryOperator::Gt
-                        | sqlparser::ast::BinaryOperator::GtEq
-                )
-                && let (Ok(left), Ok(right)) = (
-                    crate::bind::validate_expr(left, self.source),
-                    crate::bind::validate_expr(right, self.source),
-                )
-            {
-                let text =
-                    |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
-                // UINT64/text comparison already existed before this stage.
-                let integer = |kind: &Kind| kind.is_integer() && *kind != Kind::Uint64;
-                if (integer(&left) && text(&right)) || (integer(&right) && text(&left)) {
-                    return ControlFlow::Break(());
-                }
-            }
-            if matches!(
-                expr,
-                Expr::BinaryOp {
-                    op: sqlparser::ast::BinaryOperator::Plus,
-                    ..
-                }
-            ) && matches!(
-                crate::bind::validate_expr(expr, self.source),
-                Ok(Kind::Varchar(_))
-            ) {
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    let mut arithmetic = NewArithmetic {
-        source: source.as_ref(),
-        allow_bound_decimal: allow_bound,
-        bound_decimal: false,
-    };
-    if query.visit(&mut arithmetic).is_break() {
-        return Err(Error::unsupported(
-            "stored views using new arithmetic or integer/text comparisons are not implemented",
-        ));
-    }
-    let mut fields = Vec::new();
-    let mut names = HashSet::new();
-    for item in &select.projection {
-        match item {
-            SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
-                let source = source.as_ref().ok_or_else(crate::bind::no_tables_used)?;
-                for field in &source.fields {
-                    if !names.insert(field.name.clone()) {
-                        return Err(Error::new(1060, "42S21", "duplicate column"));
-                    }
-                    fields.push(Field {
-                        origin_name: None,
-                        name: field.name.clone(),
-                        kind: field.kind.clone(),
-                        nullable: field.nullable,
-                        auto_increment: false,
-                        float_display: field.float_display,
-                        sequence_slot: None,
-                        default: None,
-                        on_update: None,
-                        comment: String::new(),
-                    });
-                }
-            }
-            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                let name = match item {
-                    SelectItem::ExprWithAlias { alias, .. } => ident(&alias.value)?,
-                    _ => match expr {
-                        Expr::Identifier(name) => ident(&name.value)?,
-                        _ => {
-                            return Err(Error::unsupported(
-                                "view expressions require a column alias",
-                            ));
-                        }
-                    },
-                };
-                if !names.insert(name.clone()) {
-                    return Err(Error::new(1060, "42S21", "duplicate column"));
-                }
-                let float_display = match expr {
-                    Expr::Identifier(name) => source.as_ref().and_then(|schema| {
-                        let index = crate::schema::field_index(schema, &name.value).ok()?;
-                        schema.fields[index].float_display
-                    }),
-                    _ => None,
-                };
-                fields.push(Field {
-                    origin_name: None,
-                    name,
-                    kind: crate::bind::validate_expr(expr, source.as_ref())?,
-                    nullable: true,
-                    auto_increment: false,
-                    float_display,
-                    sequence_slot: None,
-                    default: None,
-                    on_update: None,
-                    comment: String::new(),
-                });
-            }
-            _ => return Err(Error::unsupported("view projection is not implemented")),
-        }
-    }
-    if fields.is_empty() || fields.len() > 64 {
-        return Err(Error::unsupported("view requires 1..64 columns"));
-    }
-    Ok((
-        Schema {
-            fields,
-            id: None,
-            database_id: None,
-            primary_id: None,
-            primary: vec![],
-            indexes: Vec::new(),
-            foreign_keys: Vec::new(),
-            sequence: None,
-            created_time: None,
-            comment: String::new(),
-            view: true,
-        },
-        conditional || arithmetic.bound_decimal,
-    ))
 }
 
 fn grant_key(tenant: u64, scope: &str, role: u64) -> String {
@@ -1192,12 +835,8 @@ pub(crate) fn validate_catalog(
             || schema.fields.len() > 64
             || schema.fields.iter().any(|field| {
                 field.auto_increment
-                    || !(if definition.bound {
-                        column_ident(&Ident::with_quote('`', &field.name))
-                    } else {
-                        ident(&field.name)
-                    })
-                    .is_ok_and(|name| name == field.name)
+                    || !column_ident(&Ident::with_quote('`', &field.name))
+                        .is_ok_and(|name| name == field.name)
                     || !fields.insert(&field.name)
             })
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
@@ -1206,10 +845,7 @@ pub(crate) fn validate_catalog(
                 .is_err()
             || (!definition.database.is_empty()
                 && !ident(&definition.database).is_ok_and(|v| v == definition.database))
-            || !matches!(
-                crate::sql::compile_stored(&definition.sql, false),
-                Ok(crate::sql::Command::Select(ref query, 0)) if definition.bound || !crate::sql::is_multi(query)
-            )
+            || definition.query().is_err()
             || !valid_role
         {
             return Err(storage("invalid view definition metadata"));

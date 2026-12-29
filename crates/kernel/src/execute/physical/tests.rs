@@ -8,16 +8,12 @@ use crate::storage::{
     column_mvcc::CommitOutcome,
 };
 
-static TEST_SPILL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 struct S2aTestGuards {
     dir: std::path::PathBuf,
-    _spill_lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl S2aTestGuards {
     fn new(tag: &str, parent_limit: usize) -> (Self, Budget) {
-        let lock = TEST_SPILL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let parent = Budget::new(parent_limit);
         TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         let dir = std::env::temp_dir().join(format!(
@@ -29,13 +25,7 @@ impl S2aTestGuards {
                 .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        (
-            Self {
-                dir,
-                _spill_lock: lock,
-            },
-            parent,
-        )
+        (Self { dir }, parent)
     }
 }
 
@@ -183,6 +173,9 @@ fn s2a_cold_block_zonemap_pruning_and_hot_overlay_parity() {
 
 #[test]
 fn s2a_runtime_filter_pushdown_and_empty_short_circuit_parity() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("rf", 64 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -243,6 +236,9 @@ fn s2a_runtime_filter_pushdown_and_empty_short_circuit_parity() {
 
 #[test]
 fn s2a_forced_join_agg_sort_spill_parity_and_cleanup() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("spill", 64 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -311,7 +307,375 @@ fn s2a_forced_join_agg_sort_spill_parity_and_cleanup() {
 }
 
 #[test]
+fn external_sort_preserves_input_order_across_merge_passes() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use crate::execute::route::LAST_STATS;
+    let (guard, parent) = S2aTestGuards::new("stable-sort", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    let dir = guard.dir.join("spill");
+    std::fs::create_dir(&dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(dir.clone())));
+    exec(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY,k INT,z INT)",
+    );
+    let rows = (1..=171)
+        .map(|i| format!("({i},3,NULL)"))
+        .collect::<Vec<_>>();
+    exec(
+        &mut session,
+        &format!("INSERT INTO t VALUES {}", rows.join(",")),
+    );
+    for (n, order, runs) in [
+        (64, "k", 64),
+        (65, "k", 65),
+        (65, "z", 65),
+        (65, "k,id DESC", 65),
+        (128, "k", 128),
+        (171, "k", 171),
+        (171, "z DESC,k", 171),
+        (171, "id % 5 DESC,k", 171),
+        (171, "k LIMIT 9 OFFSET 4", 0),
+    ] {
+        let sql = format!("SELECT id FROM t WHERE id <= {n} ORDER BY {order}");
+        spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+        let memory = exec(&mut session, &sql);
+        assert_eq!(LAST_STATS.get().0, 0, "{sql}");
+        if order == "k" {
+            assert_eq!(
+                memory.rows,
+                (1..=n).map(|id| vec![Cell::Int(id)]).collect::<Vec<_>>()
+            );
+        }
+        spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(1));
+        let actual = exec(&mut session, &sql);
+        assert_eq!(LAST_STATS.get().0, runs, "{sql}");
+        assert_eq!(actual.rows, memory.rows, "{sql}");
+        assert_eq!(
+            serde_json::to_value(actual.columns).unwrap(),
+            serde_json::to_value(memory.columns).unwrap(),
+            "{sql}"
+        );
+        assert_eq!(parent.used(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    assert_eq!(spill::spill_used_bytes(), 0);
+}
+
+#[test]
+fn window_sort_uses_shared_workers_and_keeps_row_numbers_when_spilling() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use super::window::WINDOW_SORT_TASKS;
+    let (guard, parent) = S2aTestGuards::new("window-sort", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    exec(&mut session, "CREATE TABLE w (id INT PRIMARY KEY, k INT)");
+    exec(
+        &mut session,
+        "INSERT INTO w SELECT result,3 FROM generate_series(1,4097) g",
+    );
+    let sql = "SELECT id, ROW_NUMBER() OVER (ORDER BY k, id DESC) AS rn FROM w ORDER BY id";
+    WINDOW_SORT_TASKS.set(0);
+    let actual = exec(&mut session, sql);
+    assert_eq!(
+        WINDOW_SORT_TASKS.get(),
+        usize::from(crate::cpu_pool::CpuPool::shared().limit() > 1)
+    );
+    assert_eq!(actual.rows.len(), 4097);
+    for (row, id) in actual.rows.iter().zip(1..=4097) {
+        assert_eq!(row, &[Cell::Int(id), Cell::Int(4098 - id)]);
+    }
+    assert_eq!(parent.used(), 0);
+    WINDOW_SORT_TASKS.set(0);
+    spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(32 * 1024));
+    assert_eq!(exec(&mut session, sql).rows, actual.rows);
+    assert_eq!(WINDOW_SORT_TASKS.get(), 0);
+    assert!(crate::execute::route::LAST_STATS.get().0 > 1);
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+}
+
+#[test]
+fn external_sort_charges_each_merge_buffer_once_and_releases_on_stop() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use crate::sort::SortDirection;
+    use crate::types::Error;
+    let (guard, parent) = S2aTestGuards::new("merge-budget", 3 * 65536);
+    std::fs::create_dir(&guard.dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
+    let asc = SortDirection {
+        ascending: true,
+        nulls_first: true,
+    };
+    for (n, limit, stop, code) in [
+        (1, 64, "none", 0),
+        (2, 128, "none", 0),
+        (4, 192, "none", 0),
+        (9, 192, "none", 0),
+        (4, 191, "none", 1037),
+        (9, 192, "cancel", 1317),
+        (9, 192, "sink", 1105),
+    ] {
+        let budget = Budget::with_parent(limit * 1024, &parent);
+        let cancel = AtomicBool::new(false);
+        let mut runs = spill::ExternalSortRuns::new().unwrap();
+        for i in 1..=n {
+            runs.write_run([(&[Cell::Null][..], &[Cell::Int(i)][..])], &budget, &cancel)
+                .unwrap();
+            assert_eq!(parent.used(), 0);
+        }
+        let mut rows = Vec::new();
+        let result = runs.merge_into(&[asc], &budget, &cancel, |row| {
+            rows.push(row[0].clone());
+            match stop {
+                "cancel" => cancel.store(true, AtomicOrdering::Release),
+                "sink" => return Err(Error::new(1105, "HY000", "test sink stopped")),
+                _ => {}
+            }
+            Ok(())
+        });
+        if code == 0 {
+            result.unwrap();
+            assert_eq!(rows, (1..=n).map(Cell::Int).collect::<Vec<_>>());
+            assert_eq!(budget.peak(), limit * 1024);
+        } else {
+            assert_eq!(result.unwrap_err().code, code);
+            assert_eq!(rows.len(), usize::from(stop != "none"));
+        }
+        assert_eq!(budget.used(), 0);
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(std::fs::read_dir(&guard.dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn external_sort_propagates_key_comparison_errors_across_runs() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use crate::sort::{SortDirection, compare_sort_values};
+    let (guard, parent) = S2aTestGuards::new("merge-compare", 3 * 65536);
+    std::fs::create_dir(&guard.dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
+    let asc = SortDirection {
+        ascending: true,
+        nulls_first: true,
+    };
+    let cancel = AtomicBool::new(false);
+    for bad in [Cell::Text("bad".into()), Cell::Float(f64::NAN)] {
+        let expected = compare_sort_values(&Cell::Int(3), &bad, asc).unwrap_err();
+        for (count, prefix) in [(2, false), (5, false), (2, true)] {
+            let budget = Budget::with_parent(3 * 65536, &parent);
+            let mut runs = spill::ExternalSortRuns::new().unwrap();
+            for _ in 1..count {
+                runs.write_run([(&[Cell::Int(3)][..], &[][..])], &budget, &cancel)
+                    .unwrap();
+            }
+            let keys = [[Cell::Int(1)], [bad.clone()]];
+            runs.write_run(
+                keys[usize::from(!prefix)..]
+                    .iter()
+                    .map(|k| (&k[..], &k[..])),
+                &budget,
+                &cancel,
+            )
+            .unwrap();
+            let mut emitted = Vec::new();
+            let error = runs
+                .merge_into(&[asc], &budget, &cancel, |row| {
+                    emitted.push(row.to_vec());
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(error.code, expected.code);
+            assert_eq!(error.state, expected.state);
+            assert_eq!(error.message, expected.message);
+            assert_eq!(
+                emitted,
+                if prefix {
+                    vec![vec![Cell::Int(1)]]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(budget.used(), 0);
+            assert_eq!(parent.used(), 0);
+            assert_eq!(spill::spill_used_bytes(), 0);
+            assert_eq!(std::fs::read_dir(&guard.dir).unwrap().count(), 0);
+        }
+    }
+}
+
+#[test]
+fn external_sort_reserves_actual_record_sizes_for_wide_runs() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use crate::sort::SortDirection;
+    let (guard, parent) = S2aTestGuards::new("wide-merge", 256 * 1024);
+    std::fs::create_dir(&guard.dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
+    let cancel = AtomicBool::new(false);
+    let asc = SortDirection {
+        ascending: true,
+        nulls_first: true,
+    };
+    let rows = [Cell::Text("a".repeat(65537)), Cell::Text("b".repeat(87234))];
+    for short in [true, false] {
+        let mut runs = spill::ExternalSortRuns::new().unwrap();
+        for row in &rows {
+            runs.write_run(
+                [(&[Cell::Null][..], std::slice::from_ref(row))],
+                &parent,
+                &cancel,
+            )
+            .unwrap();
+        }
+        // One row per run, minus each on-disk length prefix.
+        let required = runs.total_bytes() - 4 * runs.run_count();
+        let budget = Budget::with_parent(required - usize::from(short), &parent);
+        let mut n = 0;
+        let result = runs.merge_into(&[asc], &budget, &cancel, |row| {
+            assert_eq!(row, &rows[n..=n]);
+            n += 1;
+            Ok(())
+        });
+        if short {
+            assert_eq!(result.unwrap_err().code, 1037);
+            assert_eq!(n, 0);
+        } else {
+            result.unwrap();
+            assert_eq!(n, 2);
+            assert_eq!(budget.peak(), required);
+        }
+        assert_eq!(budget.used(), 0);
+        assert_eq!(parent.used(), 0);
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(std::fs::read_dir(&guard.dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn spill_partition_budget_follows_open_readers_and_writers() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    let (guard, parent) = S2aTestGuards::new("partition-budget", 2 * 65536);
+    std::fs::create_dir(&guard.dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
+    for limit in [0, 4095, 4096, 65536, 2 * 65536] {
+        let budget = Budget::with_parent(limit, &parent);
+        let mut parts = spill::HashPartitions::new("budget", 2, &budget).unwrap();
+        assert!(parts.open_partition(1).unwrap().is_none());
+        assert_eq!(budget.used(), 0);
+        let result = parts.write_record(0, b"row");
+        if limit < 4096 {
+            assert_eq!(result.unwrap_err().code, 1037);
+            assert_eq!(parts.partition_rows(0), 0);
+            assert_eq!(parent.used(), 0);
+            continue;
+        }
+        result.unwrap();
+        let capacity = limit.min(65536);
+        let premature = parts.open_partition(0).err().unwrap();
+        assert_eq!(premature.code, 1105);
+        assert!(premature.message.contains("writer is still open"));
+        assert_eq!(budget.used(), capacity);
+        assert_eq!(parent.used(), capacity);
+        parts.finish_writers().unwrap();
+        assert_eq!(parent.used(), 0);
+        let mut reader = parts.open_partition(0).unwrap().unwrap();
+        assert_eq!(parent.used(), capacity);
+        let second = parts.open_partition(0);
+        if limit > capacity {
+            let other = second.unwrap().unwrap();
+            assert_eq!(budget.used(), 2 * capacity);
+            drop(other);
+        } else {
+            assert_eq!(second.err().unwrap().code, 1037);
+        }
+        assert_eq!(spill::read_record(&mut reader).unwrap(), Some(&b"row"[..]));
+        assert_eq!(spill::read_record(&mut reader).unwrap(), None);
+        assert_eq!(budget.used(), capacity);
+        drop(reader);
+        assert_eq!(parent.used(), 0);
+        parts.truncate_last_for_test(8);
+        assert_eq!(parts.open_partition(0).err().unwrap().code, 1105);
+        assert_eq!(budget.used(), 0);
+        assert_eq!(parent.used(), 0);
+    }
+    assert_eq!(std::fs::read_dir(&guard.dir).unwrap().count(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+}
+
+#[test]
+fn spill_partition_checks_framing_and_large_records_before_replay() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    let (guard, parent) = S2aTestGuards::new("framing", 256 * 1024);
+    std::fs::create_dir(&guard.dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
+    for size in [0, 3, 4096, 65536, 65537] {
+        let row = vec![7; size];
+        let limit = size.max(4096);
+        let budget = Budget::with_parent(limit, &parent);
+        let mut parts = spill::HashPartitions::new("record", 1, &budget).unwrap();
+        parts.write_record(0, &row).unwrap();
+        parts.finish_writers().unwrap();
+        if size > 4096 {
+            let other = budget.reserve(1).unwrap();
+            assert_eq!(parts.open_partition(0).err().unwrap().code, 1037);
+            drop(other);
+        }
+        let mut r = parts.open_partition(0).unwrap().unwrap();
+        assert_eq!(parent.used(), limit);
+        assert_eq!(spill::read_record(&mut r).unwrap(), Some(row.as_slice()));
+        assert_eq!(spill::read_record(&mut r).unwrap(), None);
+        drop(r);
+        assert_eq!(parent.used(), 0);
+        parts.replace_record_length_for_test(0, u32::MAX);
+        let mut r = parts.open_partition(0).unwrap().unwrap();
+        assert_eq!(spill::read_record(&mut r).unwrap_err().code, 1105);
+        drop(r);
+        assert_eq!(parent.used(), 0);
+    }
+    {
+        let mut parts = spill::HashPartitions::new("missing", 1, &parent).unwrap();
+        parts.write_record(0, b"abc").unwrap();
+        parts.write_record(0, b"def").unwrap();
+        parts.finish_writers().unwrap();
+        parts.truncate_last_for_test(7);
+        assert_eq!(parts.open_partition(0).err().unwrap().code, 1105);
+    }
+    for (tag, n) in [(14, 24), (15, 4)] {
+        let mut bytes = vec![tag];
+        bytes.extend(vec![0x7f; n]);
+        assert_eq!(
+            spill::Cursor::new(&bytes).decode_cell().unwrap_err().code,
+            1105
+        );
+    }
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+    assert_eq!(std::fs::read_dir(&guard.dir).unwrap().count(), 0);
+}
+
+#[test]
 fn s2a_spill_cap_exceeded_returns_resource_error_without_leak() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("cap", 64 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -400,6 +764,9 @@ fn count_distinct_integer_boundary_and_having() {
 
 #[test]
 fn select_distinct_json_batches_spill_and_release() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("json-distinct", 32 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -496,6 +863,9 @@ fn select_distinct_json_batches_spill_and_release() {
 
 #[test]
 fn count_distinct_spill_mixed_cancel_and_release() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("count-distinct", 32 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -551,6 +921,15 @@ fn count_distinct_spill_mixed_cancel_and_release() {
     let err = session.execute(scalar, &[], false).unwrap_err();
     assert_eq!(err.code, 1037);
     assert_eq!(tight.used(), 0);
+    // The directory needs 1 MiB. With only two keys, reserving all 32
+    // writers up front would reject a query that fits with on-demand buffers.
+    let partial = Budget::new(1536 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(partial.clone())));
+    assert_eq!(exec(&mut session, scalar).rows, vec![vec![Cell::Int(2)]]);
+    assert!(crate::execute::route::LAST_STATS.get().0 > 0);
+    assert!(partial.peak() > 1024 * 1024);
+    assert_eq!(partial.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
     spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
     assert_eq!(exec(&mut session, scalar).rows, vec![vec![Cell::Int(2)]]);
     assert_eq!(tight.used(), 0);
@@ -591,6 +970,9 @@ fn count_distinct_spill_mixed_cancel_and_release() {
 
 #[test]
 fn count_distinct_repeat_order_and_spill_bytes() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("distinct-repeat", 32 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -623,6 +1005,9 @@ fn count_distinct_repeat_order_and_spill_bytes() {
 
 #[test]
 fn count_distinct_rejects_truncated_partition_and_retries() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("distinct-truncated", 32 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -649,6 +1034,9 @@ fn count_distinct_rejects_truncated_partition_and_retries() {
 
 #[test]
 fn count_distinct_interleaved_wide_keys_across_groups() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
     let (guard, parent) = S2aTestGuards::new("distinct-wide-repeat", 32 * 1024 * 1024);
     let engine = Engine::open(&guard.dir).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -677,4 +1065,304 @@ fn count_distinct_interleaved_wide_keys_across_groups() {
         assert_eq!(parent.used(), 0);
         assert_eq!(spill::spill_used_bytes(), 0);
     }
+}
+
+#[test]
+fn compact_payloads_match_after_spill_and_release_memory() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use crate::execute::route::LAST_STATS;
+    let (guard, parent) = S2aTestGuards::new("compact-spill", 96 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut s = engine.session();
+    exec(&mut s, "SET time_zone='+00:00'");
+    exec(
+        &mut s,
+        "CREATE TABLE v(id INT PRIMARY KEY, a VECF32(2), b VECF64(2), j JSON, d DATETIME(6), t TIMESTAMP(6), x VARBINARY(4))",
+    );
+    let values = (1..=96).map(|i| {
+        if i % 11 == 0 {
+            format!("({i},NULL,NULL,NULL,NULL,NULL,NULL)")
+        } else {
+            format!("({i},'[{i},3]','[1.5,{i}]','[{i}]','1969-12-31 23:59:59.{i:06}','2024-01-01 23:59:59.{i:06}','ab')")
+        }
+    }).collect::<Vec<_>>();
+    exec(
+        &mut s,
+        &format!("INSERT INTO v VALUES {}", values.join(",")),
+    );
+    seal_blocks(&engine, "default.v", 24);
+    for sql in [
+        "SELECT a,b,x,j,d,t FROM v ORDER BY id DESC",
+        "SELECT l.id,l.a,r.a,l.b,r.b,l.x,r.x,l.j,r.j,l.d,r.d,l.t,r.t FROM v l JOIN v r ON l.t=r.t AND l.d=r.d ORDER BY l.id",
+        "SELECT l.a,r.a,l.b,r.b,l.d,r.t FROM v l LEFT JOIN v r ON l.id=r.id ORDER BY l.id",
+    ] {
+        spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+        spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+        let expected = exec(&mut s, sql);
+        assert_eq!(
+            expected.rows.len(),
+            if sql.contains("l.t=r.t") { 88 } else { 96 }
+        );
+        assert_eq!(LAST_STATS.get().0, 0);
+        spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(1));
+        spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(2048));
+        let actual = exec(&mut s, sql);
+        assert!(LAST_STATS.get().0 > 0);
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(parent.used(), 0);
+    }
+}
+
+#[test]
+fn vector_metric_projection_borrows_flat_columns_and_keeps_error_semantics() {
+    use crate::execute::expression::{
+        TEST_VECTOR_METRIC_ROWS, expr_eval_counters, reset_expr_eval_counters,
+    };
+    let (guard, parent) = S2aTestGuards::new("metric-path", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE v(id INT PRIMARY KEY, a VECF32(2), b VECF64(2))",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO v VALUES(1,'[3,4]','[3,4]'),(2,NULL,NULL),(3,'[16777216,0]','[16777217,0]')",
+    );
+    reset_expr_eval_counters();
+    let result = exec(
+        &mut s,
+        "SELECT vector_dims(a),summation(a),l1_norm(a),l2_norm(a),inner_product(a,b),cosine_similarity(a,b),cosine_distance(a,b),l2_distance(a,b),l2_distance_sq(b,'[0,0]') FROM v WHERE id<=2",
+    );
+    assert_eq!(
+        result.rows[0],
+        vec![
+            Cell::Int(2),
+            Cell::Float(7.0),
+            Cell::Float(7.0),
+            Cell::Float(5.0),
+            Cell::Float(-25.0),
+            Cell::Float(1.0),
+            Cell::Float(0.0),
+            Cell::Float(0.0),
+            Cell::Float(25.0)
+        ]
+    );
+    assert_eq!(result.rows[1], vec![Cell::Null; 9]);
+    assert_eq!(TEST_VECTOR_METRIC_ROWS.get(), 18);
+    assert_eq!(expr_eval_counters().1, 0);
+    assert_eq!(
+        exec(
+            &mut s,
+            "SELECT l2_distance(a,b),inner_product(a,b) FROM v WHERE id=3"
+        )
+        .rows[0],
+        vec![Cell::Float(1.0), Cell::Float(-281474976710656.0)]
+    );
+    assert_eq!(
+        exec(&mut s, "SELECT l2_distance(a,'invalid') FROM v WHERE id=2").rows[0],
+        vec![Cell::Null]
+    );
+    assert!(
+        exec(&mut s, "SELECT l2_distance(a,'invalid') FROM v WHERE id<0")
+            .rows
+            .is_empty()
+    );
+    for (sql, message) in [
+        (
+            "SELECT l2_distance(a,'invalid') FROM v WHERE id=1",
+            "internal error: malformed vector input: invalid",
+        ),
+        (
+            "SELECT cosine_similarity(a,'[0,0]') FROM v WHERE id=1",
+            "internal error: cosine similarity: one of the vector is zero",
+        ),
+        (
+            "SELECT l2_distance(a,'[1]') FROM v WHERE id=1",
+            "internal error: vector dimension not matched",
+        ),
+    ] {
+        let error = s
+            .execute(sql, &[], false)
+            .expect_err("invalid metric succeeded");
+        assert_eq!((error.code, error.state), (20101, "HY000"), "{sql}");
+        assert_eq!(error.message, message, "{sql}");
+        assert_eq!(parent.used(), 0);
+    }
+    reset_expr_eval_counters();
+    exec(&mut s, "SELECT normalize_l2(a) FROM v WHERE id=1");
+    assert!(expr_eval_counters().1 > 0);
+    assert_eq!(TEST_VECTOR_METRIC_ROWS.get(), 0);
+    assert_eq!(parent.used(), 0);
+}
+
+#[test]
+fn gather_rejects_large_vector_before_appending_and_releases_ticket() {
+    let (guard, _) = S2aTestGuards::new("gather-budget", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(&mut s, "CREATE TABLE v(id INT PRIMARY KEY, a VECF64(4096))");
+    let schema = exec(&mut s, "SELECT a FROM v").result_schema.unwrap();
+    let base = DataBatch::scan_allocation_bound(&schema, 1, CHUNK_ROWS, 0).unwrap();
+    let parent = Budget::new(base + 1024);
+    let budget = Budget::with_parent(base * 2, &parent);
+    let mut gather = ChunkGather::new(schema, &budget);
+    let elements = [1.0; 4096];
+    let value = crate::batch::BatchValue::Vector64(&elements);
+    let err = gather
+        .push_row_with(
+            &AtomicBool::new(false),
+            &mut |_| panic!("delivered partial row"),
+            |batch, charge| {
+                charge(value.payload_bytes())?;
+                batch.push_projected_fixed(0, value)
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code, 1037);
+    assert!(gather.batch.as_ref().unwrap().0.complete_columns());
+    assert_eq!((parent.used(), budget.used()), (base, base));
+    drop(gather);
+    assert_eq!((parent.used(), budget.used()), (0, 0));
+}
+
+#[test]
+fn vector_groups_use_the_same_keys_on_spill_and_release_resources() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    use crate::execute::route::LAST_STATS;
+    let (guard, parent) = S2aTestGuards::new("vector-groups", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE vectors(id INT PRIMARY KEY,a VECF32(2),b VECF64(2))",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO vectors VALUES (1,'[2,1]','[2,1]'),(2,'[0,1]','[0,1]'),(3,NULL,NULL),(4,'[-0,1]','[-0,1]'),(5,NULL,NULL),(6,'[0,-1]','[0,-1]')",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO vectors SELECT id+6,subvector(a,3),subvector(b,3) FROM vectors WHERE id IN (1,2)",
+    );
+    let all = "SELECT id,a,b FROM vectors ORDER BY id";
+    let before = exec(&mut s, all).rows;
+    assert_eq!(before.len(), 8);
+    assert_eq!(
+        &before[6][1..],
+        &[Cell::Vector(vec![]), Cell::Vector64(vec![])]
+    );
+    seal_blocks(&engine, "default.vectors", 4);
+    drop(s);
+    drop(engine);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    assert_eq!(exec(&mut s, all).rows, before);
+    assert_eq!(
+        exec(&mut s, "SELECT id,a,b FROM vectors WHERE id=7").rows,
+        [before[6].clone()]
+    );
+    let values = [
+        Cell::Null,
+        Cell::Vector(vec![]),
+        Cell::Vector(vec![0., -1.]),
+        Cell::Vector(vec![0., 1.]),
+        Cell::Vector(vec![2., 1.]),
+    ];
+    let grouped = "SELECT a,COUNT(*) FROM vectors GROUP BY a ORDER BY a";
+    let count = "SELECT COUNT(DISTINCT a), COUNT(DISTINCT b) FROM vectors";
+    let distinct = "SELECT DISTINCT a,a FROM vectors ORDER BY 1";
+    let expr = "SELECT subvector(a,1),COUNT(*) FROM vectors GROUP BY subvector(a,1) ORDER BY 1";
+    let expected = values
+        .iter()
+        .zip([2, 2, 1, 2, 1])
+        .map(|(v, n)| vec![v.clone(), Cell::Int(n)])
+        .collect::<Vec<_>>();
+    for (query, rows) in [
+        (grouped, expected.clone()),
+        (expr, expected),
+        (
+            distinct,
+            values.iter().map(|v| vec![v.clone(), v.clone()]).collect(),
+        ),
+        (count, vec![vec![Cell::Int(4), Cell::Int(4)]]),
+    ] {
+        spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+        assert_eq!(exec(&mut s, query).rows, rows, "{query}");
+        assert_eq!(LAST_STATS.get().0, 0);
+        spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(1));
+        aggregate::FORCE_DISTINCT_COLLISIONS.set(true);
+        assert_eq!(exec(&mut s, query).rows, rows, "{query}");
+        assert!(LAST_STATS.get().0 > 0, "{query}");
+        assert_eq!((parent.used(), spill::spill_used_bytes()), (0, 0));
+    }
+    for query in [grouped, count] {
+        aggregate::CANCEL_AGG_SPILL_REPLAY.set(true);
+        let err = s.execute(query, &[], false).unwrap_err();
+        assert_eq!(err.code, 1317);
+        s.cancel.store(false, AtomicOrdering::Release);
+        assert_eq!((parent.used(), spill::spill_used_bytes()), (0, 0));
+    }
+    let small = Budget::new(1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(small.clone())));
+    assert_eq!(s.execute(count, &[], false).unwrap_err().code, 1037);
+    assert_eq!((small.used(), spill::spill_used_bytes()), (0, 0));
+}
+
+#[test]
+fn vector_arithmetic_borrows_typed_columns_including_decimal64() {
+    use crate::execute::expression::{
+        TEST_VECTOR_ARITHMETIC_ROWS, expr_eval_counters, reset_expr_eval_counters,
+    };
+    let (guard, parent) = S2aTestGuards::new("vector-numeric", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE vec(id INT PRIMARY KEY,a VECF32(2), b VECF64(2), d DECIMAL(4,2))",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO vec VALUES(1,'[3,4]','[3,4]',0.5),(2,NULL,NULL,0.0),(3,'[3,4]','[3,4]',NULL)",
+    );
+    reset_expr_eval_counters();
+    let actual = exec(&mut s, "SELECT a+d,a-d,a*d,a/d,b+d,b-d,d*b,b/d FROM vec");
+    assert_eq!(
+        actual.rows[0],
+        vec![
+            Cell::Vector(vec![3.5, 4.5]),
+            Cell::Vector(vec![2.5, 3.5]),
+            Cell::Vector(vec![1.5, 2.]),
+            Cell::Vector(vec![6., 8.]),
+            Cell::Vector64(vec![3.5, 4.5]),
+            Cell::Vector64(vec![2.5, 3.5]),
+            Cell::Vector64(vec![1.5, 2.]),
+            Cell::Vector64(vec![6., 8.]),
+        ]
+    );
+    assert_eq!(actual.rows[1..], [vec![Cell::Null; 8], vec![Cell::Null; 8]]);
+    assert_eq!(TEST_VECTOR_ARITHMETIC_ROWS.get(), 24);
+    assert_eq!(expr_eval_counters().1, 0);
+    reset_expr_eval_counters();
+    assert_eq!(
+        exec(&mut s, "SELECT a+b,a+1,a*a FROM vec WHERE id=1").rows[0],
+        vec![
+            Cell::Vector64(vec![6., 8.]),
+            Cell::Vector(vec![4., 5.]),
+            Cell::Vector(vec![9., 16.])
+        ]
+    );
+    assert_eq!(TEST_VECTOR_ARITHMETIC_ROWS.get(), 3);
+    assert_eq!(expr_eval_counters().1, 0);
+    reset_expr_eval_counters();
+    exec(&mut s, "SELECT a+'[1,1]' FROM vec WHERE id=1");
+    assert_eq!(TEST_VECTOR_ARITHMETIC_ROWS.get(), 0);
+    assert!(expr_eval_counters().1 > 0);
+    assert_eq!(parent.used(), 0);
 }

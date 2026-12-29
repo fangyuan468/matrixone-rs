@@ -2,38 +2,43 @@ use super::*;
 
 #[cfg(test)]
 #[test]
-fn legacy_dual_definitions_retain_their_original_relation() {
-    // Older definitions may intentionally refer to a real unqualified table
-    // named dual. Changing live syntax must not reinterpret persisted SQL.
-    let Command::Select(query, _) = compile_stored("SELECT n FROM dual", false).unwrap() else {
-        panic!("expected stored query");
-    };
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        unreachable!();
-    };
-    assert_eq!(select.from.len(), 1);
-    assert_eq!(relation(&select.from[0]).unwrap().to_string(), "dual");
+fn view_dual_matches_select_without_losing_qualified_sources() {
+    for (table, count) in [("dual", 0), ("db.dual", 1)] {
+        let select = format!("SELECT 1 AS n FROM {table}");
+        let Command::Select(expected, 0, _) = compile(&select, &[], false).unwrap() else {
+            panic!("expected SELECT");
+        };
+        let Command::CreateView(_, query, source) =
+            compile(&format!("CREATE VIEW v AS {select}"), &[], false).unwrap()
+        else {
+            panic!("expected CREATE VIEW");
+        };
+        assert_eq!(query, expected);
+        assert_eq!(crate::views::parse_query(&source, false).unwrap(), query);
+        assert_eq!(sources(&query).unwrap().len(), count);
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn index_option_extraction_tracks_secondary_constraints() {
-    let (_, options, _, _) = parse_details(
+    let options = parse_details(
         "CREATE TABLE d.t(id INT PRIMARY KEY, value INT, note VARCHAR(10), UNIQUE KEY u(value) COMMENT 'unique', KEY n(note) USING BTREE COMMENT 'ordinary')",
         false,
     )
-    .unwrap();
+    .unwrap().index_options;
     assert_eq!(options.len(), 2);
     assert_eq!(options[0].comment, "unique");
     assert_eq!(options[0].algorithm, "");
     assert_eq!(options[1].comment, "ordinary");
     assert_eq!(options[1].algorithm, "BTREE");
 
-    let (_, options, _, _) = parse_details(
+    let options = parse_details(
         "CREATE INDEX i USING BTREE ON d.t(value) COMMENT 'created'",
         false,
     )
-    .unwrap();
+    .unwrap()
+    .index_options;
     assert_eq!(options.len(), 1);
     assert_eq!(options[0].comment, "created");
     assert_eq!(options[0].algorithm, "BTREE");
@@ -44,7 +49,7 @@ mod snapshot_source_tests {
     use super::*;
 
     fn prepared_sources(sql: &str) -> Vec<(String, String)> {
-        let Command::Select(query, _) = compile(sql, &[], true).unwrap() else {
+        let Command::Select(query, _, _) = compile(sql, &[], true).unwrap() else {
             panic!("expected SELECT");
         };
         struct Sources(Vec<(String, String)>);
@@ -90,7 +95,7 @@ mod snapshot_source_tests {
                 ("d.t".into(), "right".into()),
             ]
         );
-        let Command::Select(_, parameters) = compile(
+        let Command::Select(_, parameters, _) = compile(
             "SELECT ? FROM d.t {snapshot='s'} WHERE id=?",
             &[Cell::Int(13), Cell::Int(27)],
             false,
@@ -242,7 +247,7 @@ mod w4_p1d1_tests {
     #[test]
     fn w4_p1d1_parameter_binding_and_existing_rejections() {
         let query = "WITH a AS (SELECT ? AS n) SELECT n FROM a WHERE n > ?";
-        let (statement, _, _, _) = parse_details(query, false).unwrap();
+        let statement = parse_details(query, false).unwrap().statement;
         assert!(
             validate_cte_parameter_order(&statement, false)
                 .unwrap()
@@ -325,16 +330,115 @@ mod nested_select_tests {
         let text = format!("SELECT l.id FROM ({inner}) l JOIN (SELECT id FROM t) r ON l.id=r.id");
         assert!(matches!(
             compile(&text, &[], true).unwrap(),
-            Command::Select(_, 1)
+            Command::Select(_, 1, _)
         ));
         assert!(matches!(
             compile(&text, &[Cell::Int(1)], false).unwrap(),
-            Command::Select(_, 1)
+            Command::Select(_, 1, _)
         ));
         let invalid = text.replace(
             "SELECT id FROM t WHERE",
             "SELECT DISTINCT ON (id) id FROM t WHERE",
         );
         assert!(compile(&invalid, &[], true).is_err());
+    }
+}
+
+#[test]
+fn rank_options_are_query_metadata_and_never_limit_by_identifiers() {
+    for (option, expected) in [
+        ("'mode=pre'", RankMode::Pre),
+        ("'mode=post'", RankMode::Post),
+        ("'mode=force'", RankMode::Force),
+        ("'fudge_factor=3.0'", RankMode::Default),
+    ] {
+        let sql = format!(
+            "SELECT `__mors_rank_mode_post` FROM t WHERE id=? ORDER BY id LIMIT 2 BY RANK WITH OPTION {option};"
+        );
+        for prepare in [false, true] {
+            let args = [Cell::Int(1)];
+            let Command::Select(query, 1, meta) =
+                compile(&sql, if prepare { &[] } else { &args }, prepare).unwrap()
+            else {
+                panic!("lost SELECT metadata")
+            };
+            assert_eq!(meta.rank(&query), Some(expected));
+            assert!(query.limit_by.is_empty());
+            assert_eq!(query.to_string().matches("__mors_rank_mode_").count(), 1);
+        }
+    }
+    for sql in [
+        "SELECT __mors_rank_mode_pre FROM t LIMIT 1",
+        "SELECT 'BY RANK WITH OPTION' FROM t LIMIT 1",
+        "SELECT id FROM (SELECT `__mors_rank_mode_force` AS id FROM t) d LIMIT 2",
+    ] {
+        let Command::Select(q, 0, meta) = compile(sql, &[], false).unwrap() else {
+            panic!()
+        };
+        assert_eq!(meta.rank(&q), None);
+        assert!(q.limit_by.is_empty());
+    }
+    for sql in [
+        "SELECT id FROM t LIMIT 1 BY __mors_rank_mode_pre",
+        "SELECT id FROM t LIMIT 1 BY `__mors_rank_mode_post` BY RANK WITH OPTION 'mode=force'",
+        "SELECT (SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=pre')",
+        "SELECT id FROM (SELECT id FROM t BY RANK WITH OPTION 'mode=pre') d LIMIT 1",
+        "(SELECT id FROM t LIMIT 1 BY RANK WITH OPTION) UNION ALL SELECT 1",
+        "(SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=bad') UNION ALL SELECT 1",
+        "(SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=pre',) UNION ALL SELECT 1",
+        "(SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=pre' AND id=2) UNION SELECT 1",
+        "SELECT id FROM t UNION SELECT id FROM t LIMIT 2 BY RANK WITH OPTION 'mode=pre'",
+        "INSERT INTO out_table SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=post'",
+        "SELECT id FROM t WHERE id=2 BY RANK WITH OPTION 'mode=post'; SELECT 1",
+        "SELECT id FROM (SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=pre') d FOR UPDATE",
+        "SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=pre' BY RANK WITH OPTION 'mode=post'",
+        "SELECT id FROM t LIMIT 1 BY RANK WITH OPTION 'mode=invalid'",
+    ] {
+        for prepare in [false, true] {
+            assert!(compile(sql, &[], prepare).is_err(), "{sql}");
+        }
+    }
+}
+
+#[test]
+fn rank_modes_are_bound_to_select_locations_through_cte_and_set_lowering() {
+    use sqlparser::ast::{Query, Visit, Visitor};
+    use std::ops::ControlFlow;
+    struct Capture<'a>(&'a ParsedQueryMeta, Vec<RankMode>, Vec<Query>);
+    impl Visitor for Capture<'_> {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            assert!(query.limit_by.is_empty());
+            if let Some(mode) = self.0.rank(query) {
+                self.1.push(mode);
+                self.2.push(query.clone());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let sql = "WITH a AS (SELECT id FROM t ORDER BY id LIMIT 3 BY RANK WITH OPTION 'mode=post'),
+                    b AS (SELECT id FROM t ORDER BY id LIMIT 3 BY RANK WITH OPTION 'mode=force')
+               SELECT * FROM a UNION ALL SELECT * FROM b UNION ALL SELECT * FROM a
+               UNION ALL (SELECT id FROM t ORDER BY id LIMIT 3 BY /* BY RANK WITH OPTION */ RANK WITH OPTION 'mode=pre','fudge_factor=4')
+               ORDER BY id LIMIT 2";
+    for prepare in [false, true] {
+        let Command::Select(query, 0, meta) = compile(sql, &[], prepare).unwrap() else {
+            panic!()
+        };
+        let mut seen = Capture(&meta, Vec::new(), Vec::new());
+        let _ = query.visit(&mut seen);
+        assert_eq!(
+            seen.1,
+            [
+                RankMode::Post,
+                RankMode::Force,
+                RankMode::Post,
+                RankMode::Pre
+            ]
+        );
+        assert_eq!(seen.2[0], seen.2[1]);
+        assert!(!meta.same_plan(&seen.2[0], &seen.2[1]));
+        assert!(meta.same_plan(&seen.2[0], &seen.2[2]));
+        assert!(meta.rank(&query).is_none());
     }
 }

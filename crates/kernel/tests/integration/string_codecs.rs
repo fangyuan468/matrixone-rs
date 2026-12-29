@@ -133,17 +133,21 @@ fn serial_order_and_aggregate_derived_extract() {
 }
 
 #[test]
-fn codecs_reject_unimplemented_types_persistence_and_public_internal_spelling() {
+fn codecs_support_views_and_reject_unimplemented_types_and_public_internal_spelling() {
     let f = Fixture::new();
     let mut s = f.session();
+    for ddl in [
+        "CREATE VIEW v AS SELECT SERIAL(1)",
+        "CREATE VIEW v AS SELECT TO_BASE64('a')",
+    ] {
+        crate::common::check_view(&mut s, ddl);
+    }
     for q in [
         "SELECT SERIAL()",
         "SELECT FROM_BASE64()",
         "SELECT SERIAL(CAST('2026-01-01' AS DATE))",
         "SELECT SERIAL_EXTRACT(SERIAL(1),0,CAST(NULL AS BIGINT))",
         "SELECT SERIAL_EXTRACT(SERIAL(1),0 AS DECIMAL(65))",
-        "CREATE VIEW v AS SELECT SERIAL(1)",
-        "CREATE VIEW v AS SELECT TO_BASE64('a')",
     ] {
         assert!(s.execute(q, &[], false).is_err(), "{q}");
     }

@@ -145,7 +145,7 @@ fn aes_session_modes_are_isolated_and_rebound_on_execute() {
 }
 
 #[test]
-fn aes_dml_failure_is_atomic_and_new_persistent_views_are_rejected() {
+fn aes_dml_failure_is_atomic_and_persistent_views_preserve_results() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE cipher(id INT,b BLOB,v VARCHAR(5))");
@@ -180,13 +180,9 @@ fn aes_dml_failure_is_atomic_and_new_persistent_views_are_rejected() {
         ]
     );
     for name in ["AES_ENCRYPT", "AES_DECRYPT"] {
-        assert!(
-            s.execute(
-                &format!("CREATE VIEW cv AS SELECT {name}(b,'k') FROM cipher"),
-                &[],
-                false
-            )
-            .is_err()
+        crate::common::check_view(
+            &mut s,
+            &format!("CREATE VIEW cv AS SELECT {name}(b,'k') FROM cipher"),
         );
     }
 }

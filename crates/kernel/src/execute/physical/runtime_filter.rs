@@ -1,6 +1,7 @@
+use crate::lock_order::{LockLevel, OrderedMutex};
 use crate::storage::column_engine_read::PruneOp;
 use crate::types::{Cell, Kind};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const RF_BLOOM_WORDS: usize = 32 * 1024;
 const RF_BLOOM_MAX_ROWS: usize = 524_288;
@@ -129,13 +130,13 @@ struct RuntimeFilterEntry {
 }
 
 pub(in crate::execute) struct RuntimeFilterTable {
-    entries: Mutex<Vec<RuntimeFilterEntry>>,
+    entries: OrderedMutex<Vec<RuntimeFilterEntry>>,
 }
 
 impl RuntimeFilterTable {
     pub(in crate::execute) fn new() -> Self {
         Self {
-            entries: Mutex::new(Vec::new()),
+            entries: OrderedMutex::new(LockLevel::RuntimeFilters, Vec::new()),
         }
     }
 

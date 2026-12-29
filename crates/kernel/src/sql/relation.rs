@@ -362,19 +362,10 @@ pub(super) fn contains_dual(table: &TableWithJoins) -> bool {
 }
 
 // Pinned MO bindTable treats even quoted, unqualified DUAL as a columnless
-// VALUE_SCAN. Normalize only validated live SQL, before source authorization
-// and routing. Qualified db.dual and legacy stored definitions stay relations.
-pub(super) fn normalize_dual(statement: &mut Statement) -> Result<()> {
-    if normalize_dual_sources(statement)? && matches!(statement, Statement::CreateView { .. }) {
-        return Err(Error::unsupported(
-            "persistent DUAL views are not implemented",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn normalize_dual_sources(ast: &mut impl VisitMut) -> Result<bool> {
-    struct Dual(bool);
+// VALUE_SCAN. Normalize before source authorization and routing.
+// A qualified db.dual still denotes a real relation in every statement.
+pub(super) fn normalize_dual_sources(ast: &mut impl VisitMut) -> Result<()> {
+    struct Dual;
     impl VisitorMut for Dual {
         type Break = Error;
 
@@ -403,14 +394,12 @@ pub(super) fn normalize_dual_sources(ast: &mut impl VisitMut) -> Result<bool> {
                 return ControlFlow::Break(error);
             }
             select.from.clear();
-            self.0 = true;
             ControlFlow::Continue(())
         }
     }
-    let mut visitor = Dual(false);
-    match ast.visit(&mut visitor) {
+    match ast.visit(&mut Dual) {
         ControlFlow::Break(error) => Err(error),
-        ControlFlow::Continue(()) => Ok(visitor.0),
+        ControlFlow::Continue(()) => Ok(()),
     }
 }
 

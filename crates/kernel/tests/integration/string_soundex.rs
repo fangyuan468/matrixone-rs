@@ -110,13 +110,9 @@ fn soundex_composes_in_prepared_predicates_groups_and_atomic_writes() {
         sql(&mut s, "SELECT h FROM phonetic ORDER BY id").rows,
         before
     );
-    assert!(
-        s.execute(
-            "CREATE VIEW phonetic_view AS SELECT SOUNDEX(s) FROM phonetic",
-            &[],
-            false
-        )
-        .is_err()
+    crate::common::check_view(
+        &mut s,
+        "CREATE VIEW phonetic_view AS SELECT SOUNDEX(s) FROM phonetic",
     );
 }
 

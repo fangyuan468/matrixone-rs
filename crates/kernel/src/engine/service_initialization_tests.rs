@@ -1119,3 +1119,58 @@ fn new_database_stamps_version_91_across_restart_snapshot_restore_and_damage() {
     drop(engine);
     std::fs::remove_dir_all(column).unwrap();
 }
+
+#[test]
+fn unformatted_identity_directory_is_never_reseeded() {
+    for missing in ["version", "format"] {
+        let path =
+            std::env::temp_dir().join(format!("mors-identity-{missing}-{}", std::process::id()));
+        let store = path.join(crate::storage::DATABASE_FILE);
+        {
+            let engine = Engine::open(&path).unwrap();
+            engine.initialize_bootstrap("fixture", [7; 20]).unwrap();
+            engine
+                .session()
+                .execute("create role operator_role", &[], false)
+                .unwrap();
+            let tx = engine.db.begin_write().unwrap();
+            if missing == "version" {
+                tx.open_table(FORMAT).unwrap().remove("version").unwrap();
+            } else {
+                assert!(tx.delete_table(FORMAT).unwrap());
+            }
+            tx.commit().unwrap();
+        }
+        let error = Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            .err()
+            .unwrap();
+        assert!(
+            error.message.contains("missing storage format metadata"),
+            "{error:?}"
+        );
+        {
+            let db = Database::builder().open(&store).unwrap();
+            let tx = db.begin_write().unwrap();
+            assert!(account_tables::bootstrap_matches(&tx, "fixture").unwrap());
+            assert!(
+                tx.open_table(roles::ROLES)
+                    .unwrap()
+                    .get("operator_role")
+                    .unwrap()
+                    .is_some()
+            );
+            if missing == "version" {
+                let format = tx.open_table(FORMAT).unwrap();
+                assert!(format.get("version").unwrap().is_none());
+                assert_eq!(format.get("last_principal_id").unwrap().unwrap().value(), 1);
+            } else {
+                assert!(
+                    !tx.list_tables()
+                        .unwrap()
+                        .any(|table| table.name() == FORMAT.name())
+                );
+            }
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

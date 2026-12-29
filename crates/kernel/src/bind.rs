@@ -350,18 +350,9 @@ pub(crate) fn args(function: &Function) -> Result<Vec<&Expr>> {
     Ok(values)
 }
 
-fn metric_args(
-    name: &str,
-    values: &[&Expr],
-    schema: Option<&Schema>,
-    validation: Option<EvalContext<'_>>,
-) -> Result<()> {
-    let kinds = values
-        .iter()
-        .map(|e| validate_expr_with(e, schema, validation))
-        .collect::<Result<Vec<_>>>()?;
+fn metric_args(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<()> {
     if kinds.iter().any(Kind::is_number) {
-        return Err(function_argument_error(name, values, &kinds));
+        return Err(function_argument_error(name, values, kinds));
     }
     Ok(())
 }
@@ -1049,8 +1040,11 @@ fn validate_expr_uncached(
                     format!("invalid input: column {} does not exist", name.value),
                 )
             };
-            if let Some(index) = schema.and_then(|schema| field_index(schema, &name.value).ok()) {
-                return Ok(schema.unwrap().fields[index].kind.clone());
+            if let Some(schema) = schema
+                && validation.is_none_or(|context| context.can_read_local(name))
+                && let Ok(index) = field_index(schema, &name.value)
+            {
+                return Ok(schema.fields[index].kind.clone());
             }
             if let Some(resolved) =
                 outer_reference(expr, validation.and_then(|context| context.outer))?
@@ -1643,7 +1637,9 @@ fn validate_expr_uncached(
                     {
                         return crate::arithmetic::validate(op, left, &l, right, &r);
                     }
-                    if l == Kind::Uint64 || r == Kind::Uint64 {
+                    let vector =
+                        crate::vector_ops::is_vector(&l) || crate::vector_ops::is_vector(&r);
+                    if !vector && (l == Kind::Uint64 || r == Kind::Uint64) {
                         return crate::arithmetic::uint64_kind(op, left, &l, right, &r);
                     }
                     if matches!(l, Kind::Date) || matches!(r, Kind::Date) {
@@ -1660,12 +1656,12 @@ fn validate_expr_uncached(
                     if matches!(l, Kind::Time(_)) || matches!(r, Kind::Time(_)) {
                         return Err(Error::unsupported("TIME arithmetic is not implemented"));
                     }
-                    if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
-                        return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));
-                    }
                     if let Some(kind) = crate::vector_ops::arithmetic_kind(op, &l, &r, left, right)?
                     {
                         return Ok(kind);
+                    }
+                    if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
+                        return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));
                     }
                     if *op == BinaryOperator::Divide {
                         return crate::arithmetic::validate(op, left, &l, right, &r);
@@ -1936,13 +1932,10 @@ fn validate_expr_uncached(
                     crate::string_functions::validate(name, &values, &kinds)
                 }
                 "subvector" if (2..=3).contains(&values.len()) => {
-                    let kind = validate_expr(values[0], schema)?;
-                    for value in &values[1..] {
-                        if crate::vector_ops::is_vector(&validate_expr(value, schema)?) {
-                            return Err(Error::unsupported("vector slice index must be numeric"));
-                        }
+                    if kinds[1..].iter().any(crate::vector_ops::is_vector) {
+                        return Err(Error::unsupported("vector slice index must be numeric"));
                     }
-                    match kind {
+                    match &kinds[0] {
                         Kind::Vector64(_) => Ok(Kind::Vector64(65535)),
                         Kind::Vector(_) | Kind::Text | Kind::Char(_) | Kind::Varchar(_) => {
                             Ok(Kind::Vector(65535))
@@ -1972,22 +1965,22 @@ fn validate_expr_uncached(
                 name @ ("inner_product" | "cosine_similarity" | "cosine_distance")
                     if values.len() == 2 =>
                 {
-                    metric_args(name, &values, schema, validation)?;
+                    metric_args(name, &values, &kinds)?;
                     Ok(Kind::Float)
                 }
                 name @ ("summation" | "l1_norm" | "l2_norm") if values.len() == 1 => {
-                    metric_args(name, &values, schema, validation)?;
+                    metric_args(name, &values, &kinds)?;
                     Ok(Kind::Float)
                 }
                 "normalize_l2" if values.len() == 1 => {
-                    metric_args("normalize_l2", &values, schema, validation)?;
-                    Ok(match validate_expr(values[0], schema)? {
-                        kind @ (Kind::Vector(_) | Kind::Vector64(_)) => kind,
+                    metric_args("normalize_l2", &values, &kinds)?;
+                    Ok(match &kinds[0] {
+                        kind @ (Kind::Vector(_) | Kind::Vector64(_)) => kind.clone(),
                         _ => Kind::Vector(65535),
                     })
                 }
                 "vector_dims" if values.len() == 1 => {
-                    validate_expr(values[0], schema)?;
+                    metric_args("vector_dims", &values, &kinds)?;
                     Ok(Kind::Int)
                 }
                 "version" | "database" if values.is_empty() => Ok(Kind::Text),

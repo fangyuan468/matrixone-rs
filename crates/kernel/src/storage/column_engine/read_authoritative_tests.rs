@@ -2662,7 +2662,7 @@ fn many_object_blocks_stream_under_per_block_budget() {
     }))
     .unwrap();
     let schema: Schema =
-        serde_json::from_value(serde_json::json!({"fields":[field, wide, amount],"primary":null}))
+        serde_json::from_value(serde_json::json!({"fields":[field, wide, amount],"primary":[]}))
             .unwrap();
     let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
     let snapshot = db.begin_read().unwrap();
@@ -2718,15 +2718,7 @@ fn many_object_blocks_stream_under_per_block_budget() {
                     total_bytes += range.len as usize;
                     tx.column_put(
                         format::column_key(1, 2, id, range.column_id),
-                        catalog::encode_object_location(&catalog::ObjectLocation {
-                            object_id: range.object_id,
-                            block_id: id,
-                            column_id: range.column_id,
-                            offset: range.offset,
-                            len: range.len,
-                            checksum: range.checksum,
-                            directory_index: range.directory_index,
-                        })?,
+                        catalog::encode_object_location(&range),
                     )?;
                     refs.push(catalog::ColumnRef {
                         column_id: range.column_id,
@@ -2745,9 +2737,6 @@ fn many_object_blocks_stream_under_per_block_budget() {
                     max_row_id: None,
                     min_sort_key: None,
                     max_sort_key: None,
-                    coverage_token: None,
-                    statistics: None,
-                    filter: None,
                     column_statistics: vec![],
                     columns: refs,
                 });
@@ -2888,7 +2877,7 @@ fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
             })
             .collect();
         let schema: Schema =
-            serde_json::from_value(serde_json::json!({"fields":fields,"primary":null})).unwrap();
+            serde_json::from_value(serde_json::json!({"fields":fields,"primary":[]})).unwrap();
         let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
         assert!(matches!(
             publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cs)),

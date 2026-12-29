@@ -57,10 +57,13 @@ fn exact_decimal_casts_compose_with_strings_and_numeric_targets() {
             "{statement}"
         );
     }
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW decimal_cast_view AS SELECT CAST('1' AS DECIMAL(8,2))",
+    );
     for statement in [
         "SELECT CAST(CAST(1.25 AS DOUBLE) AS DECIMAL(8,2))",
         "SELECT CAST(BINARY('1') AS DECIMAL(8,2))",
-        "CREATE VIEW decimal_cast_view AS SELECT CAST('1' AS DECIMAL(8,2))",
     ] {
         assert_eq!(
             session.execute(statement, &[], false).unwrap_err().code,
@@ -209,16 +212,9 @@ fn bitwise_integer_and_binary_overloads_and_date_diagnostics() {
         sql(&mut session, "SELECT * FROM bit_source ORDER BY id").rows,
         before
     );
-    assert_eq!(
-        session
-            .execute(
-                "CREATE VIEW bit_view AS SELECT a & a FROM bit_source",
-                &[],
-                false
-            )
-            .unwrap_err()
-            .code,
-        1235
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW bit_view AS SELECT a & a FROM bit_source",
     );
     sql(&mut session, "CREATE TABLE date_trim(d DATE)");
     let error = session

@@ -349,6 +349,7 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
         evaluation_cache: None,
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
+        bound_slots_only: false,
         join_reorder_forbidden: false,
         binding_only: false,
         group_bindings: None,
@@ -430,7 +431,7 @@ fn classify_in_context(
     }
     let mut staged_select = false;
     let (relation, selection, assignments, insert, write) = match command {
-        crate::sql::Command::Select(query, _) => {
+        crate::sql::Command::Select(query, _, _) => {
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Ok(None);
             };
@@ -795,7 +796,7 @@ fn classify_in_context(
                         && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
                 });
             if scan_filtered
-                && let crate::sql::Command::Select(query, _) = command
+                && let crate::sql::Command::Select(query, _, _) = command
                 && matches!(
                     crate::bind::unparenthesized(predicate),
                     Expr::Exists { negated: false, .. } | Expr::InSubquery { negated: false, .. }
@@ -1778,7 +1779,7 @@ fn unique_locks(
 fn single_table_lock_scope(command: &crate::sql::Command) -> bool {
     use crate::sql::Command;
     match command {
-        Command::Select(query, _) => {
+        Command::Select(query, _, _) => {
             query.with.is_none()
                 && !crate::sql::has_snapshot_sources(query)
                 && !crate::bind::has_subquery(query)
@@ -2071,6 +2072,7 @@ pub(super) fn pin_autocommit_update(
         evaluation_cache: None,
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
+        bound_slots_only: false,
         join_reorder_forbidden: false,
         binding_only: false,
         group_bindings: None,

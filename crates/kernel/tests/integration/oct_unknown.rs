@@ -99,11 +99,11 @@ fn oct_float_diagnostics_and_bounded_text_preserve_atomic_writes() {
             .code,
         1037
     );
+    crate::common::check_view(&mut s, "CREATE VIEW bad_oct AS SELECT OCT('12')");
     for query in [
         "SELECT OCT(CAST('1' AS BINARY))",
         "SELECT OCT(CAST('[1]' AS JSON))",
         "SELECT OCT(CAST('12:00:00' AS TIME))",
-        "CREATE VIEW bad_oct AS SELECT OCT('12')",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");
     }
@@ -189,12 +189,8 @@ fn unknown_tests_nullness_without_truth_conversion_and_propagates_errors() {
         sql(&mut s, "DELETE FROM nulls WHERE v IS NOT UNKNOWN").affected,
         3
     );
-    assert!(
-        s.execute(
-            "CREATE VIEW bad_unknown AS SELECT v IS UNKNOWN FROM nulls",
-            &[],
-            false
-        )
-        .is_err()
+    crate::common::check_view(
+        &mut s,
+        "CREATE VIEW bad_unknown AS SELECT v IS UNKNOWN FROM nulls",
     );
 }

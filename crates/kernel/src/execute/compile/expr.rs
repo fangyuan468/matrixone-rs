@@ -7,11 +7,8 @@ use sqlparser::ast::{
 };
 
 use super::{
-    aggregate::{
-        contains_aggregate, is_aggregate_name, is_distinct_function, simple_function_args,
-    },
-    logical::InternalRef,
-    subquery::detached_probe,
+    logical::{InternalRef, detached_probe},
+    syntax::{contains_aggregate, is_aggregate_name, is_distinct_function, simple_function_args},
 };
 use crate::{
     batch::{SlotId, TypedScalar},
@@ -411,18 +408,18 @@ pub(super) fn collect_slots_with(
             match node {
                 Expr::MatchAgainst { columns, .. } => {
                     for col in columns {
-                        if let Some(index) = InternalRef::join_slot_from_name(&col.value) {
+                        if let Some(index) = crate::bind::columns::input_slot(col) {
                             self.out.insert(index);
                         }
                     }
                     ControlFlow::Continue(())
                 }
                 Expr::Identifier(id) => {
-                    if let Some(index) = InternalRef::join_slot_from_name(&id.value) {
+                    if let Some(index) = crate::bind::columns::input_slot(id) {
                         self.out.insert(index);
                         ControlFlow::Continue(())
                     } else if let Some(outer_set) = self.outer_out.as_deref_mut()
-                        && let Some(index) = InternalRef::outer_slot_from_name(&id.value)
+                        && let Some(index) = InternalRef::outer_slot_ident(id)
                     {
                         outer_set.insert(index);
                         ControlFlow::Continue(())
@@ -458,7 +455,7 @@ pub(super) fn supported_key_kind(kind: &Kind) -> bool {
 pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> Option<Expr> {
     Some(match crate::bind::unparenthesized(expr) {
         Expr::Identifier(id) => {
-            let global = InternalRef::join_slot_from_name(&id.value)?;
+            let global = crate::bind::columns::input_slot(id)?;
             let local = global.checked_sub(base)?;
             let field = schema.fields.get(local)?;
             Expr::Identifier(Ident::new(&field.name))
@@ -512,7 +509,7 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
             let columns = columns
                 .iter()
                 .map(|column| {
-                    let global = InternalRef::join_slot_from_name(&column.value)?;
+                    let global = crate::bind::columns::input_slot(column)?;
                     let field = schema.fields.get(global.checked_sub(base)?)?;
                     Some(Ident::new(&field.name))
                 })
@@ -736,7 +733,7 @@ pub(super) struct FulltextSource {
 }
 
 pub(super) struct CompileEnv<'a> {
-    pub(super) ivfflat_query: Option<&'a sqlparser::ast::Query>,
+    pub(super) ivfflat_query: Option<(&'a sqlparser::ast::Query, Option<crate::sql::RankMode>)>,
     pub(super) context: EvalContext<'a>,
     pub(super) subqueries: &'a [SubqueryBinding],
     pub(super) fulltext_sources: &'a [FulltextSource],
@@ -851,7 +848,7 @@ fn compile_scalar_fallback(
                     self.names.push(name.clone());
                     name
                 });
-                *node = Expr::Identifier(Ident::new(name.as_str()));
+                *node = Expr::Identifier(crate::bind::columns::bound_ident(name.as_str()));
                 return ControlFlow::Continue(());
             }
             if let Some(global) = slot_index(node) {
@@ -868,7 +865,7 @@ fn compile_scalar_fallback(
                     self.names.push(name.clone());
                     name
                 });
-                *node = Expr::Identifier(Ident::new(name.as_str()));
+                *node = Expr::Identifier(crate::bind::columns::bound_ident(name.as_str()));
                 return ControlFlow::Continue(());
             }
             if matches!(node, Expr::MatchAgainst { .. }) {
@@ -879,7 +876,7 @@ fn compile_scalar_fallback(
                         self.sources
                             .push(FallbackSource::Expression(Box::new(bound)));
                         self.names.push(name.clone());
-                        *node = Expr::Identifier(Ident::new(name));
+                        *node = Expr::Identifier(crate::bind::columns::bound_ident(name));
                         return ControlFlow::Continue(());
                     }
                     Ok(None) => return ControlFlow::Break(()),
@@ -909,7 +906,7 @@ fn compile_scalar_fallback(
                 self.sources
                     .push(FallbackSource::Expression(Box::new(bound)));
                 self.names.push(name.clone());
-                *node = Expr::Identifier(Ident::new(name));
+                *node = Expr::Identifier(crate::bind::columns::bound_ident(name));
             }
             ControlFlow::Continue(())
         }
@@ -941,7 +938,11 @@ fn compile_scalar_fallback(
     for (field, name) in schema.fields.iter_mut().zip(names) {
         field.name = name;
     }
-    let kind = match crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context) {
+    let kind = match crate::bind::validate_expr_in(
+        &rewritten,
+        Some(&schema),
+        cenv.context.for_bound_slots(),
+    ) {
         Ok(kind) => kind,
         Err(error) if cenv.binding_complete => return Err(error),
         Err(_) => return Ok(None),
@@ -1110,7 +1111,7 @@ fn compile_match_against(
     else {
         return Ok(None);
     };
-    let index = |column: &Ident| InternalRef::join_slot_from_name(&column.value);
+    let index = |column: &Ident| crate::bind::columns::input_slot(column);
     let Some(globals) = columns.iter().map(index).collect::<Option<Vec<_>>>() else {
         return Err(crate::fulltext::missing_index());
     };
@@ -1535,6 +1536,22 @@ pub(super) fn compile_bound_expr_fast(
             let r_bound = probe_bound_expr(right, slot_lookup, None, cenv, custom)?;
             let l_kind = l_bound.kind().clone();
             let r_kind = r_bound.kind().clone();
+            if crate::vector_ops::is_vector(&l_kind) || crate::vector_ops::is_vector(&r_kind) {
+                if ![&l_bound, &r_bound].into_iter().all(|arg| {
+                    matches!(arg, BoundExpr::Slot { .. } | BoundExpr::Const(_))
+                        && (arg.kind().is_number() || crate::vector_ops::is_vector(arg.kind()))
+                }) {
+                    return None;
+                }
+                let kind = crate::vector_ops::arithmetic_kind(op, &l_kind, &r_kind, left, right)
+                    .ok()??;
+                return Some(BoundExpr::ScalarBinary {
+                    op: op.clone(),
+                    left: Box::new(l_bound),
+                    right: Box::new(r_bound),
+                    kind,
+                });
+            }
             if let Some(plan) =
                 crate::decimal::arithmetic_plan(op, left, &l_kind, right, &r_kind).ok()?
                 && matches!(plan.result(), Kind::Decimal(1..=38, _))
@@ -2099,6 +2116,62 @@ fn compile_extra_native_func(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundExpr> {
+    if let Some(metric) = crate::vector_metrics::Metric::parse(name) {
+        if args.len() != metric.arity() {
+            return None;
+        }
+        let mut inputs = Vec::with_capacity(args.len());
+        for arg in args {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                return None;
+            };
+            let input = compile_bound_expr_fast(e, slot_lookup, None, cenv, custom)?;
+            match &input {
+                BoundExpr::Slot {
+                    kind: Kind::Vector(_) | Kind::Vector64(_),
+                    ..
+                } => {}
+                BoundExpr::Const(s)
+                    if matches!(
+                        s.value(),
+                        Cell::Null | Cell::Text(_) | Cell::Vector(_) | Cell::Vector64(_)
+                    ) => {}
+                _ => return None,
+            }
+            inputs.push(input);
+        }
+        let wide = metric.wide(
+            inputs.iter().any(|i| matches!(i.kind(), Kind::Vector(_))),
+            inputs.iter().any(|i| matches!(i.kind(), Kind::Vector64(_))),
+        );
+        for input in &mut inputs {
+            if let BoundExpr::Const(s) = input
+                && matches!(s.value(), Cell::Text(_))
+            {
+                // Invalid literals must still respect empty input and NULL propagation.
+                let values = crate::vector::decode(s.value().clone(), wide).ok()?;
+                let n = values.len();
+                *s = if wide {
+                    TypedScalar::new(Kind::Vector64(n), Cell::Vector64(values)).ok()?
+                } else {
+                    TypedScalar::new(
+                        Kind::Vector(n),
+                        Cell::Vector(values.into_iter().map(|v| v as f32).collect()),
+                    )
+                    .ok()?
+                };
+            }
+        }
+        return Some(BoundExpr::ScalarFunc {
+            func: NativeScalarFunc::VectorMetric { metric, wide },
+            args: inputs,
+            kind: if metric == crate::vector_metrics::Metric::Dimensions {
+                Kind::Int
+            } else {
+                Kind::Float
+            },
+        });
+    }
     if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
         let FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)) = &args[0] else {
             return None;

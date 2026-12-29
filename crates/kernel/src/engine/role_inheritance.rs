@@ -106,7 +106,6 @@ pub(super) fn grantable_roles(
 }
 
 pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
-    upgrade_memberships(tx)?;
     tx.open_table(EDGES).map_err(storage)?;
 
     Ok(())
@@ -213,7 +212,7 @@ fn direct_inherited(
 ) -> Result<Vec<(u64, String)>> {
     fn get(
         edges: &impl ReadableTable<&'static str, &'static str>,
-        grant_times: Option<&impl ReadableTable<&'static str, u64>>,
+        grant_times: &impl ReadableTable<&'static str, u64>,
         tenant: u64,
         role: u64,
         cancel: &AtomicBool,
@@ -231,13 +230,11 @@ fn direct_inherited(
             if stored_tenant != tenant || grantee != role || !valid_name(value.value()) {
                 return Err(storage("invalid role inheritance metadata"));
             }
-            let granted_time = match grant_times {
-                Some(table) => table
-                    .get(key.value())
-                    .map_err(storage)?
-                    .map_or(0, |value| value.value()),
-                None => 0,
-            };
+            let granted_time = grant_times
+                .get(key.value())
+                .map_err(storage)?
+                .ok_or_else(|| storage("missing inherited role rewrite grant time"))?
+                .value();
             result.push((granted_time, granted, value.value().to_owned()));
         }
         result.sort_unstable_by_key(|(granted_time, granted, _)| (*granted_time, *granted));
@@ -247,32 +244,22 @@ fn direct_inherited(
             .collect())
     }
     match view {
-        View::Read(tx, _, _) => {
-            let grant_times = Some(
-                tx.open_table(super::super::role_rules::GRANT_TIMES)
-                    .map_err(storage)?,
-            );
-            get(
-                &tx.open_table(EDGES).map_err(storage)?,
-                grant_times.as_ref(),
-                tenant,
-                role,
-                cancel,
-            )
-        }
-        View::Write(tx, _, _) => {
-            let grant_times = Some(
-                tx.open_table(super::super::role_rules::GRANT_TIMES)
-                    .map_err(storage)?,
-            );
-            get(
-                &tx.open_table(EDGES).map_err(storage)?,
-                grant_times.as_ref(),
-                tenant,
-                role,
-                cancel,
-            )
-        }
+        View::Read(tx, _, _) => get(
+            &tx.open_table(EDGES).map_err(storage)?,
+            &tx.open_table(super::grant_options::GRANT_TIMES)
+                .map_err(storage)?,
+            tenant,
+            role,
+            cancel,
+        ),
+        View::Write(tx, _, _) => get(
+            &tx.open_table(EDGES).map_err(storage)?,
+            &tx.open_table(super::grant_options::GRANT_TIMES)
+                .map_err(storage)?,
+            tenant,
+            role,
+            cancel,
+        ),
     }
 }
 
@@ -609,17 +596,14 @@ fn view_base_owner_or_all(
             return Ok(crate::ownership::owns_table(view, tenant, &source, role)?
                 || crate::table_privileges::allows_all(view, tenant, &source, role, false)?);
         };
-        let command = crate::sql::compile_stored(&definition.sql, false)
-            .map_err(|_| storage("invalid stored view query"))?;
-        let crate::sql::Command::Select(query, _) = &command else {
-            return Ok(false);
-        };
+        let query = definition.query()?;
         let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             return Ok(false);
         };
         if select.from.len() != 1 || !select.from[0].joins.is_empty() {
             return Ok(false);
         }
+        let command = crate::sql::Command::Select(query, 0, Default::default());
         let Some((name, crate::table_privileges::SELECT)) =
             crate::table_privileges::target(&command, &definition.database)?
         else {

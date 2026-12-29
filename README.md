@@ -129,7 +129,7 @@ make build
 ./bin/mors version
 ```
 
-在 macOS 上用 `make check-docker` 运行完整检查。详见[开发门禁](docs/development-gates.md)和[容器配置](docs/container-replacement.md)。
+开发时按[修改范围](docs/development-gates.md#2-选择本次开发门禁)验证。正式替换 MO 前，明确指定时才用 `make check` 运行完整检查。macOS 用 `make check-docker`，定向 Rust 测试也在独立 Linux 容器内运行。另见[容器配置](docs/container-replacement.md)。
 
 </details>
 

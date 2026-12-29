@@ -1,14 +1,9 @@
 //! Debug-only thread-local lock hierarchy verifier to catch ABBA lock-order
 //! inversions during tests without adding release-mode overhead.
 //!
-//! Canonical acquisition order (strictly ascending when nested on one thread):
-//!   AdminSessions(0) -> TemporaryDatabaseVersions(1) -> QueryResultGlobals(2)
-//!   -> QueryResultWriting(3) -> RocksCommit(4) -> WriteGate(5) -> VisibilityGate(6)
-//!   -> VisibilityReaderGate(7) -> SqlWritesState(8) -> ColumnProtection(9)
-//!   -> ColumnAux(10) -> RowLocks(11) -> RocksWriting(12) -> BlockIndexedCache(13)
-//!   -> RowLockCharges(14) -> ReadPoints(15) -> PrivilegeCacheGlobals(16)
-//!   -> ProtectedDatabasesGlobals(17) -> ColumnMaintenanceState(18)
-//!   -> ObjectCacheShard(19)
+//! Nested blocking acquisitions must ascend in LockLevel declaration order.
+//! A non-blocking acquisition is allowed at any level but does not mask
+//! higher guards held by the same thread.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{
@@ -19,26 +14,37 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LockLevel {
-    AdminSessions = 0,
-    TemporaryDatabaseVersions = 1,
-    QueryResultGlobals = 2,
-    QueryResultWriting = 3,
-    RocksCommit = 4,
-    WriteGate = 5,
-    VisibilityGate = 6,
-    VisibilityReaderGate = 7,
-    SqlWritesState = 8,
-    ColumnProtection = 9,
-    ColumnAux = 10,
-    RowLocks = 11,
-    RocksWriting = 12,
-    BlockIndexedCache = 13,
-    RowLockCharges = 14,
-    ReadPoints = 15,
-    PrivilegeCacheGlobals = 16,
-    ProtectedDatabasesGlobals = 17,
-    ColumnMaintenanceState = 18,
-    ObjectCacheShard = 19,
+    AdminSessions,
+    TemporaryDatabaseVersions,
+    QueryResultGlobals,
+    QueryResultWriting,
+    SequenceStore,
+    RocksCommit,
+    WriteGate,
+    VisibilityGate,
+    VisibilityReaderGate,
+    SqlWritesState,
+    ColumnProtection,
+    ColumnAux,
+    RowLocks,
+    RocksWriting,
+    BlockIndexedCache,
+    RowLockCharges,
+    ReadPoints,
+    PrivilegeCacheGlobals,
+    ProtectedDatabasesGlobals,
+    ColumnMaintenanceState,
+    MaintenanceWorker,
+    LoadInput,
+    LoadVariables,
+    DualScanAdmission,
+    ColdScanCursor,
+    ScanBlock,
+    ObjectCacheShard,
+    ScanMetrics,
+    ScanResults,
+    RuntimeFilters,
+    CpuAdmission,
 }
 
 #[cfg(debug_assertions)]
@@ -55,16 +61,10 @@ mod inner {
     }
 
     pub(crate) fn enter(level: LockLevel) -> LockOrderGuard {
-        HELD.with(|held| {
-            let mut stack = held.borrow_mut();
-            if let Some(&top) = stack.last() {
-                assert!(
-                    top < level,
-                    "lock order violation: attempting to acquire {level:?} while holding {top:?} (stack: {stack:?})"
-                );
-            }
-            stack.push(level);
-        });
+        if let Err(msg) = check_can_enter(level) {
+            panic!("{msg}");
+        }
+        HELD.with(|held| held.borrow_mut().push(level));
         LockOrderGuard { level }
     }
 
@@ -84,7 +84,7 @@ mod inner {
     pub(crate) fn check_can_enter(level: LockLevel) -> Result<(), String> {
         HELD.with(|held| {
             let stack = held.borrow();
-            if let Some(&top) = stack.last()
+            if let Some(&top) = stack.iter().max()
                 && top >= level
             {
                 return Err(format!(
@@ -192,6 +192,26 @@ impl<T> OrderedMutex<T> {
         }
     }
 
+    pub(crate) fn into_inner(self) -> LockResult<T> {
+        self.inner.into_inner()
+    }
+
+    // Reacquiring after a condvar wait may block even if try_lock originally
+    // succeeded. Check before sleeping, while there is still no wait cycle.
+    fn prepare_wait(guard: OrderedMutexGuard<'_, T>) -> (LockLevel, MutexGuard<'_, T>) {
+        let OrderedMutexGuard {
+            guard: raw,
+            _order,
+            level,
+        } = guard;
+        drop(_order);
+        if let Err(msg) = check_can_enter(level) {
+            drop(raw);
+            panic!("{msg}");
+        }
+        (level, raw)
+    }
+
     fn reenter_after_wait<'a>(
         level: LockLevel,
         guard: MutexGuard<'a, T>,
@@ -215,12 +235,7 @@ impl<T> OrderedMutex<T> {
         guard: OrderedMutexGuard<'a, T>,
         dur: Duration,
     ) -> LockResult<(OrderedMutexGuard<'a, T>, WaitTimeoutResult)> {
-        let OrderedMutexGuard {
-            guard: raw,
-            _order,
-            level,
-        } = guard;
-        drop(_order);
+        let (level, raw) = Self::prepare_wait(guard);
         let result = condvar.wait_timeout(raw, dur);
         match result {
             Ok((next, timeout)) => Ok((Self::reenter_after_wait(level, next), timeout)),
@@ -234,28 +249,32 @@ impl<T> OrderedMutex<T> {
         }
     }
 
-    pub(crate) fn wait_while<'a, F>(
+    pub(crate) fn wait<'a>(
         condvar: &Condvar,
         guard: OrderedMutexGuard<'a, T>,
-        condition: F,
-    ) -> LockResult<OrderedMutexGuard<'a, T>>
-    where
-        F: FnMut(&mut T) -> bool,
-    {
-        let OrderedMutexGuard {
-            guard: raw,
-            _order,
-            level,
-        } = guard;
-        drop(_order);
-        let result = condvar.wait_while(raw, condition);
-        match result {
+    ) -> LockResult<OrderedMutexGuard<'a, T>> {
+        let (level, raw) = Self::prepare_wait(guard);
+        match condvar.wait(raw) {
             Ok(next) => Ok(Self::reenter_after_wait(level, next)),
             Err(poisoned) => Err(PoisonError::new(Self::reenter_after_wait(
                 level,
                 poisoned.into_inner(),
             ))),
         }
+    }
+
+    pub(crate) fn wait_while<'a, F>(
+        condvar: &Condvar,
+        mut guard: OrderedMutexGuard<'a, T>,
+        mut condition: F,
+    ) -> LockResult<OrderedMutexGuard<'a, T>>
+    where
+        F: FnMut(&mut T) -> bool,
+    {
+        while condition(&mut *guard) {
+            guard = Self::wait(condvar, guard)?;
+        }
+        Ok(guard)
     }
 
     #[cfg(test)]
@@ -268,12 +287,7 @@ impl<T> OrderedMutex<T> {
     where
         F: FnMut(&mut T) -> bool,
     {
-        let OrderedMutexGuard {
-            guard: raw,
-            _order,
-            level,
-        } = guard;
-        drop(_order);
+        let (level, raw) = Self::prepare_wait(guard);
         let result = condvar.wait_timeout_while(raw, dur, condition);
         match result {
             Ok((next, timeout)) => Ok((Self::reenter_after_wait(level, next), timeout)),
@@ -437,5 +451,43 @@ mod tests {
         let low = OrderedMutex::new(LockLevel::WriteGate, 2u32);
         let _r = rw.try_read().unwrap();
         let _l = low.lock().unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn try_lock_cannot_hide_a_higher_held_level_or_reenter_it_during_wait() {
+        let high = OrderedMutex::new(LockLevel::CpuAdmission, ());
+        let middle = OrderedMutex::new(LockLevel::ScanBlock, ());
+        let low = OrderedMutex::new(LockLevel::SequenceStore, ());
+        let _high = high.lock().unwrap();
+        let acquired = low.try_lock().unwrap();
+        let blocked = std::panic::catch_unwind(|| drop(middle.lock().unwrap()));
+        assert!(blocked.is_err());
+        assert!(!middle.inner.is_poisoned());
+        let wait = std::panic::catch_unwind(|| {
+            drop(OrderedMutex::wait_timeout(
+                &Condvar::new(),
+                acquired,
+                Duration::ZERO,
+            ));
+        });
+        assert!(wait.is_err());
+        assert!(!low.inner.is_poisoned());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn wait_condition_observes_lock_level() {
+        let lock = OrderedMutex::new(LockLevel::ScanBlock, ());
+        let guard = lock.lock().unwrap();
+        drop(
+            OrderedMutex::wait_while(&Condvar::new(), guard, |_| {
+                assert!(check_can_enter(LockLevel::ColdScanCursor).is_err());
+                assert!(check_can_enter(LockLevel::CpuAdmission).is_ok());
+                false
+            })
+            .unwrap(),
+        );
+        assert!(check_can_enter(LockLevel::ColdScanCursor).is_ok());
     }
 }

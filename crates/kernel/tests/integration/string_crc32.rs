@@ -35,6 +35,7 @@ fn crc32_hashes_bytes_with_uint32_metadata_and_strict_types() {
         s.execute(q, &[text("123456789")], false).unwrap().rows,
         vec![vec![Cell::Int(3421780262)]]
     );
+    crate::common::check_view(&mut s, "CREATE VIEW v AS SELECT CRC32('a')");
     for q in [
         "SELECT CRC32()",
         "SELECT CRC32('a','b')",
@@ -42,7 +43,6 @@ fn crc32_hashes_bytes_with_uint32_metadata_and_strict_types() {
         "SELECT CRC32(TRUE)",
         "SELECT CRC32(1.5)",
         "SELECT CRC32(CAST('[1,2]' AS VECF32(2)))",
-        "CREATE VIEW v AS SELECT CRC32('a')",
     ] {
         assert!(s.execute(q, &[], false).is_err(), "{q}");
     }

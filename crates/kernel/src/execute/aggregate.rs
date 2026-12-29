@@ -108,8 +108,7 @@ impl DecimalSum {
 
     /// An error terminates the aggregate; the caller must discard it.
     pub(super) fn push_value(&mut self, value: BatchValue<'_>) -> Result<()> {
-        // Fast evaluation can wrap a SQL NULL as Cell::Null instead of BatchValue::Null.
-        if value.is_null() || matches!(value, BatchValue::Cell(Cell::Null)) {
+        if value.is_null() {
             return Ok(());
         }
         if self.scratch_checked
@@ -141,7 +140,6 @@ impl DecimalSum {
                 .map(|n| n.max(64))
                 .ok_or_else(|| Error::unsupported("unbounded DECIMAL SUM input"))?,
             BatchValue::DecimalText(s) => text_len(s)?,
-            BatchValue::Cell(Cell::Decimal(s)) => text_len(s)?,
             _ => return Err(bad("invalid DECIMAL aggregate input")),
         };
         let bytes = input_len
@@ -160,7 +158,6 @@ impl DecimalSum {
             let fixed = match value {
                 BatchValue::Decimal(v) => Some(v),
                 BatchValue::DecimalText(s) => crate::decimal::FixedDecimal::parse(s),
-                BatchValue::Cell(Cell::Decimal(s)) => crate::decimal::FixedDecimal::parse(s),
                 _ => None,
             };
             if let Some(d) = fixed

@@ -1,7 +1,7 @@
 //! Explicit numeric casts. Column assignment has different conversion rules.
 use crate::types::*;
-use sqlparser::ast::{CastKind, DataType, Expr, Query, Visit, Visitor};
-use std::{num::IntErrorKind, ops::ControlFlow};
+use sqlparser::ast::DataType;
+use std::num::IntErrorKind;
 
 // Go permits one underscore after the base prefix or between digits, and
 // saturates the parsed exponent as it grows. Validate before calling fhex,
@@ -284,21 +284,4 @@ fn integer_cell(value: i128, kind: &Kind) -> Cell {
     } else {
         Cell::Int(value as i64)
     }
-}
-
-// Older binaries cannot evaluate these expressions in persisted SQL views.
-pub(crate) fn in_query(query: &Query) -> bool {
-    struct Find;
-    impl Visitor for Find {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Cast {kind: CastKind::Cast, data_type, ..} if target(data_type).is_some() || matches!(data_type, DataType::Decimal(_) | DataType::Numeric(_) | DataType::Dec(_)))
-            {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    query.visit(&mut Find).is_break()
 }

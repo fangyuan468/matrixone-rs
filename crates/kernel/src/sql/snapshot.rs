@@ -242,32 +242,6 @@ pub(crate) fn has_snapshot_sources(query: &Query) -> bool {
     query.visit(&mut Sources).is_break()
 }
 
-// The old executor accepts one historical relation at the root. Keep this
-// gate until the storage binder can route each historical leaf independently.
-pub(crate) fn validate_legacy_snapshot_query(query: &Query) -> Result<()> {
-    let simple_root = matches!(query.body.as_ref(), SetExpr::Select(select)
-        if matches!(select.from.as_slice(), [table] if table.joins.is_empty()
-            && matches!(table.relation, TableFactor::Table { version: Some(_), .. })));
-    struct Queries(usize);
-    impl Visitor for Queries {
-        type Break = ();
-        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
-            self.0 += 1;
-            if self.0 > 1 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    if !simple_root || query.visit(&mut Queries(0)).is_break() {
-        return Err(Error::unsupported(
-            "snapshot JOIN, subquery, derived and CTE sources are not implemented",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn reject_native_table_versions(ast: &impl Visit) -> Result<()> {
     struct Versions;
     impl Visitor for Versions {
@@ -386,8 +360,8 @@ pub(crate) fn is_snapshot_show(sql: &str) -> bool {
             || (snapshot_word(&prefix, 1, "create") && snapshot_word(&prefix, 2, "table")))
 }
 
-pub(super) fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
-    let raw = tokenize(sql, legacy)?;
+pub(super) fn parse_snapshot_statement(sql: &str) -> Result<Option<Command>> {
+    let raw = tokenize(sql)?;
     let mut tokens = raw
         .iter()
         .filter_map(|token| {

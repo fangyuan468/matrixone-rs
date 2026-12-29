@@ -1,10 +1,11 @@
 //! Process-wide CPU worker permit pool shared by execution and column storage.
 use std::collections::VecDeque;
 use std::sync::{
-    Condvar, Mutex, OnceLock,
+    Condvar, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::lock_order::{LockLevel, OrderedMutex};
 use crate::types::{Result, check_cancel, storage};
 
 const DEFAULT_PARALLEL_WORKERS: usize = 2;
@@ -25,11 +26,16 @@ pub(crate) fn configured_worker_limit(available: usize, configured: Option<&str>
     available.min(requested).max(1)
 }
 
+#[derive(Default)]
+struct Admission {
+    active: usize,
+    queue: VecDeque<u64>,
+    next: u64,
+}
+
 pub(crate) struct CpuPool {
     limit: usize,
-    pub(crate) active: Mutex<usize>,
-    pub(crate) waiters: Mutex<VecDeque<u64>>,
-    next_waiter: std::sync::atomic::AtomicU64,
+    admission: OrderedMutex<Admission>,
     available: Condvar,
     #[cfg(test)]
     wait_count: std::sync::atomic::AtomicU64,
@@ -43,9 +49,7 @@ impl CpuPool {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             limit,
-            active: Mutex::new(0),
-            waiters: Mutex::new(VecDeque::new()),
-            next_waiter: std::sync::atomic::AtomicU64::new(0),
+            admission: OrderedMutex::new(LockLevel::CpuAdmission, Admission::default()),
             available: Condvar::new(),
             #[cfg(test)]
             wait_count: std::sync::atomic::AtomicU64::new(0),
@@ -67,7 +71,19 @@ impl CpuPool {
 
     #[cfg(test)]
     pub(crate) fn active_for_test(&self) -> usize {
-        *self.active.lock().unwrap_or_else(|err| err.into_inner())
+        self.admission
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .active
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting_for_test(&self) -> usize {
+        self.admission
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .queue
+            .len()
     }
 
     #[cfg(test)]
@@ -110,80 +126,55 @@ impl CpuPool {
         if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
             return Err(storage("morsel worker stopped"));
         }
-        let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        let ticket = self.next_waiter.fetch_add(1, Ordering::Relaxed);
+        let mut state = self.admission.lock().unwrap_or_else(|err| err.into_inner());
+        let ticket = state.next;
+        state.next = ticket.wrapping_add(1);
+        state.queue.push_back(ticket);
         #[cfg(test)]
         let queued_at = std::time::Instant::now();
         #[cfg(test)]
         let mut waited = false;
-        self.waiters
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .push_back(ticket);
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                self.remove_waiter(ticket);
-                self.available.notify_all();
-                #[cfg(test)]
-                if waited {
-                    self.wait_nanos
-                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                }
-                return Err(check_cancel(cancel).unwrap_err());
+        let result = loop {
+            if let Err(error) = check_cancel(cancel) {
+                break Err(error);
             }
             if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
-                self.remove_waiter(ticket);
-                self.available.notify_all();
-                #[cfg(test)]
-                if waited {
-                    self.wait_nanos
-                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                }
-                return Err(storage("morsel worker stopped"));
+                break Err(storage("morsel worker stopped"));
             }
-            let first = self
-                .waiters
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .front()
-                .copied()
-                == Some(ticket);
-            if *active < self.limit && first {
-                self.waiters
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .pop_front();
-                *active += 1;
-                #[cfg(test)]
-                self.max_active.fetch_max(*active, Ordering::Relaxed);
-                #[cfg(test)]
-                if waited {
-                    self.wait_nanos
-                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if state.active < self.limit && state.queue.front() == Some(&ticket) {
+                state.queue.pop_front();
+                state.active += 1;
+                // When several permits return together, the next ticket may
+                // already have woken and gone back to sleep behind this one.
+                if state.active < self.limit && !state.queue.is_empty() {
+                    self.available.notify_all();
                 }
-                return Ok(CpuPermit { pool: self });
+                #[cfg(test)]
+                self.max_active.fetch_max(state.active, Ordering::Relaxed);
+                break Ok(CpuPermit { pool: self });
             }
             #[cfg(test)]
             {
                 waited = true;
                 self.wait_count.fetch_add(1, Ordering::Relaxed);
             }
-            active = self
-                .available
-                .wait(active)
-                .unwrap_or_else(|err| err.into_inner());
+            state =
+                OrderedMutex::wait(&self.available, state).unwrap_or_else(|err| err.into_inner());
+        };
+        if result.is_err() {
+            state.queue.retain(|queued| *queued != ticket);
+            self.available.notify_all();
         }
-    }
-
-    fn remove_waiter(&self, ticket: u64) {
-        let mut waiters = self.waiters.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(index) = waiters.iter().position(|queued| *queued == ticket) {
-            waiters.remove(index);
+        #[cfg(test)]
+        if waited {
+            self.wait_nanos
+                .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
+        result
     }
 
     pub(crate) fn wake(&self) {
-        let _lock = self.active.lock().unwrap_or_else(|err| err.into_inner());
+        let _lock = self.admission.lock().unwrap_or_else(|err| err.into_inner());
         self.available.notify_all();
     }
 
@@ -198,12 +189,12 @@ pub(crate) struct CpuPermit<'a> {
 
 impl Drop for CpuPermit<'_> {
     fn drop(&mut self) {
-        let mut active = self
+        let mut state = self
             .pool
-            .active
+            .admission
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        *active -= 1;
+        state.active -= 1;
         self.pool.available.notify_all();
     }
 }

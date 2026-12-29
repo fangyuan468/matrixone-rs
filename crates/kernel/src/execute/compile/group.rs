@@ -6,7 +6,7 @@ use super::{
     SharedCompile,
     aggregate::AGG_SLOT_PREFIX,
     expr::{comparison_constant, placeholder_index},
-    select::{ParsedSelect, ParsedSource, parse_select_inputs},
+    source::{ParsedSelect, ParsedSource, parse_select_inputs},
     subquery::{SubqueryScope, compute_ranges_and_info, resolve_in_scope},
 };
 use crate::{

@@ -54,14 +54,7 @@ impl Engine {
         builder.set_cache_size(rocksdb_cache_bytes);
         let db = builder.open(&store).map_err(storage)?;
         let view = db.begin_read().map_err(storage)?;
-        let format = match view.open_table(FORMAT) {
-            Ok(format) => format,
-            Err(error) if missing_format_table(&error) => {
-                return Err(unsupported_storage_format());
-            }
-            Err(error) => return Err(storage(error)),
-        };
-        let version = read_stored_format(&format)?;
+        let version = read_stored_format(&view)?;
         if version != Some(crate::storage::STORAGE_FORMAT_VERSION) {
             return Err(unsupported_storage_format());
         }
@@ -98,21 +91,7 @@ impl Engine {
         let stored_version = if store.try_exists().map_err(storage)? {
             let db = builder.open(&store).map_err(storage)?;
             let view = db.begin_read().map_err(storage)?;
-            match view.open_table(FORMAT) {
-                Ok(format) => {
-                    let stored = read_stored_format(&format)?;
-                    drop(format);
-                    drop(view);
-                    drop(db);
-                    stored
-                }
-                Err(error) if missing_format_table(&error) => {
-                    drop(view);
-                    drop(db);
-                    None
-                }
-                Err(error) => return Err(storage(error)),
-            }
+            read_stored_format(&view)?
         } else {
             None
         };
@@ -136,7 +115,7 @@ impl Engine {
         let tx = db.begin_write().map_err(storage)?;
         if stored_version.is_none() {
             validate_unformatted_service(&tx)?;
-            initialize_current_metadata(&tx, true)?;
+            initialize_current_metadata(&tx)?;
         }
         crate::storage::column_catalog::inspect_sql_catalog(
             &tx,
@@ -171,6 +150,7 @@ impl Engine {
         crate::storage::validate_schema_version(&tx)?;
         crate::sequences::validate_slots(&tx)?;
         crate::object_ids::validate_identities(&tx)?;
+        tx.validate_history_directory().map_err(storage)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx)?)?;
         tx.commit().map_err(storage)?;
         db.reclaim_sql_private_fragments().map_err(storage)?;
@@ -387,14 +367,15 @@ fn unsupported_storage_format() -> Error {
     )
 }
 
-fn missing_format_table(error: &std::io::Error) -> bool {
-    error.to_string() == "missing table format"
-}
-
-fn read_stored_format<T>(format: &T) -> Result<Option<u64>>
-where
-    T: crate::kv::ReadableTable<&'static str, u64>,
-{
+fn read_stored_format(view: &ReadTransaction) -> Result<Option<u64>> {
+    let format = match view.open_table(FORMAT) {
+        Ok(format) => format,
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+            return Err(unsupported_storage_format());
+        }
+        Err(error) if error.to_string() == "missing table format" => return Ok(None),
+        Err(error) => return Err(storage(error)),
+    };
     Ok(format
         .get("version")
         .map_err(storage)?
@@ -402,14 +383,25 @@ where
 }
 
 /// Stamp version 91, then create every metadata table the current format validates.
-pub(super) fn initialize_current_metadata(tx: &WriteTransaction, seed_default: bool) -> Result<()> {
+pub(super) fn initialize_current_metadata(tx: &WriteTransaction) -> Result<()> {
     {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         format
             .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .map_err(storage)?;
     }
-    roles::prepare_view_objects_format(tx)?;
+    account_tables::initialize(tx)?;
+    roles::initialize(tx)?;
+    role_rule_catalog::initialize(tx)?;
+    crate::ownership::initialize(tx)?;
+    user_locks::initialize(tx)?;
+    crate::database_privileges::initialize(tx)?;
+    crate::database_privileges::initialize_view(tx)?;
+    crate::account_privileges::initialize(tx)?;
+    crate::account_privileges::initialize_options(tx)?;
+    crate::table_privileges::initialize(tx)?;
+    crate::table_privileges::initialize_all(tx)?;
+    crate::views::initialize(tx)?;
     login_control::initialize(tx)?;
     password_history::initialize(tx)?;
     crate::table_privileges::initialize_extended(tx)?;
@@ -417,7 +409,6 @@ pub(super) fn initialize_current_metadata(tx: &WriteTransaction, seed_default: b
     crate::indexes::initialize(tx)?;
     crate::ivfflat::initialize(tx)?;
     protected_databases::initialize(tx)?;
-    role_rules::initialize(tx)?;
     publication::initialize(tx)?;
     crate::fulltext::postings::initialize(tx)?;
     crate::snapshots::initialize_branches(tx)?;
@@ -425,9 +416,7 @@ pub(super) fn initialize_current_metadata(tx: &WriteTransaction, seed_default: b
     tx.open_table(DATABASES).map_err(storage)?;
     tx.open_table(crate::storage::DATABASE_CREATE_SQL)
         .map_err(storage)?;
-    if seed_default {
-        crate::object_ids::create_database(tx, "default")?;
-    }
+    crate::object_ids::create_database(tx, "default")?;
     Ok(())
 }
 
@@ -482,6 +471,27 @@ fn validate_tenant_format(tx: &WriteTransaction) -> Result<()> {
 
 // No format metadata is only recoverable if no user or column data exists.
 fn validate_unformatted_service(tx: &WriteTransaction) -> Result<()> {
+    // An initialized directory can outlive its version marker, even without
+    // user tables. Never seed a new bootstrap identity or reset its ID counters.
+    let empty_tables = [CATALOG.name(), DATABASES.name(), FORMAT.name()];
+    if tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|table| !empty_tables.contains(&table.name()))
+        || tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .iter()
+            .map_err(storage)?
+            .next()
+            .transpose()
+            .map_err(storage)?
+            .is_some()
+    {
+        return Err(storage(
+            "missing storage format metadata in nonempty database",
+        ));
+    }
     if tx
         .open_table(CATALOG)
         .map_err(storage)?

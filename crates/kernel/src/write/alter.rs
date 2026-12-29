@@ -411,11 +411,6 @@ pub(super) fn alter(
                         field_index(&schema, &column.value)? + 1
                     }
                 };
-                for (old_index, old) in schema.fields.iter_mut().enumerate().skip(index) {
-                    if old.auto_increment && old.sequence_slot.is_none() {
-                        old.sequence_slot = Some(old_index);
-                    }
-                }
                 for (_, row) in &mut rows {
                     check_cancel(cancel)?;
                     row.insert(
@@ -475,9 +470,7 @@ pub(super) fn alter(
                 }
                 bind_timestamp_default(field, context)?;
                 if old_field.auto_increment && field.auto_increment {
-                    field.sequence_slot = old_field
-                        .sequence_slot
-                        .or_else(|| (column_position.is_some()).then_some(old_index));
+                    field.sequence_slot = old_field.sequence_slot;
                 }
 
                 schema.fields.remove(old_index);
@@ -575,11 +568,6 @@ pub(super) fn alter(
                     ));
                 }
                 crate::foreign_keys::check_modify(&view, &name, &schema, index)?;
-                for (old_index, field) in schema.fields.iter_mut().enumerate().skip(index + 1) {
-                    if field.auto_increment && field.sequence_slot.is_none() {
-                        field.sequence_slot = Some(old_index);
-                    }
-                }
                 schema.fields.remove(index);
                 for (_, row) in &mut rows {
                     check_cancel(cancel)?;

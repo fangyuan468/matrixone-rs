@@ -153,6 +153,67 @@ fn read_point_prepare_committed_visibility_and_physical_index() {
 }
 
 #[test]
+fn read_point_rank_applies_to_historical_candidates_only() {
+    let path = path("rank");
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    query(
+        &mut session,
+        "CREATE TABLE ranked(id INT PRIMARY KEY, v VECF32(1))",
+    );
+    let rows = (1..=240)
+        .map(|id| format!("({id},'[{id}]')"))
+        .collect::<Vec<_>>()
+        .join(",");
+    query(&mut session, &format!("INSERT INTO ranked VALUES {rows}"));
+    query(
+        &mut session,
+        "CREATE INDEX idx USING ivfflat ON ranked(v) LISTS=8",
+    );
+    query(&mut session, "SET probe_limit=8");
+    let point = sample(&mut session);
+    query(&mut session, "UPDATE ranked SET v='[0.01]' WHERE id=210");
+    let ranking = "SELECT id FROM ranked WHERE id>100 AND v IS NOT NULL ORDER BY l2_distance(v,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    let old = ranking.replace("FROM ranked ", &format!("FROM ranked {{MO_TS='{point}'}} "));
+    for (statement, expected, probe) in [
+        (format!("{ranking}'mode=post'"), vec![210], true),
+        (format!("{old}'mode=post'"), vec![], true),
+        (
+            format!("{old}'mode=force'"),
+            vec![101, 102, 103, 104, 105],
+            false,
+        ),
+        (
+            format!("{ranking}'mode=force'"),
+            vec![210, 101, 102, 103, 104],
+            false,
+        ),
+    ] {
+        crate::ivfflat::DECODED_ENTRIES.set(0);
+        assert!(
+            session
+                .execute(&statement, &[], true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert_eq!(crate::ivfflat::DECODED_ENTRIES.get(), 0);
+        assert_eq!(
+            query(&mut session, &statement).rows,
+            expected
+                .into_iter()
+                .map(|id| vec![Cell::Int(id)])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(crate::ivfflat::DECODED_ENTRIES.get() > 0, probe);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn read_points_bound_retention_and_never_rebind_after_reopen() {
     let path = path("lifecycle");
     let old;

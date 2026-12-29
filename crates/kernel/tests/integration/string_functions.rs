@@ -2,7 +2,7 @@ use crate::common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
-fn substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types() {
+fn in_predicates_keep_boolean_type_in_views_after_reopen() {
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
     for (query, heading, expected) in [
@@ -65,7 +65,7 @@ fn substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types(
         assert_eq!(sql(&mut session, query).columns[0].kind, "boolean");
     }
     let stored = sql(&mut session, "SELECT predicate FROM v");
-    assert_eq!(stored.columns[0].kind, "int");
+    assert_eq!(stored.columns[0].kind, "boolean");
     assert_eq!(stored.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(0)]]);
     assert_eq!(
         sql(&mut session, "SELECT value FROM nested_v").rows,
@@ -77,7 +77,15 @@ fn substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types(
     let mut session = fixture.session();
     assert_eq!(
         sql(&mut session, "SELECT predicate FROM v").columns[0].kind,
-        "int"
+        "boolean"
+    );
+    let error = session
+        .execute("SELECT ABS(predicate) FROM v", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    assert_eq!(
+        error.message,
+        "invalid argument function abs, bad value [BOOL]"
     );
     assert_eq!(
         sql(&mut session, "SELECT value FROM nested_v").rows,
@@ -311,12 +319,15 @@ fn format_uses_pinned_mo_locale_rounding_null_and_resource_rules() {
             .rows,
         vec![vec![Cell::Text("12 345,67".into())]]
     );
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW formatted AS SELECT FORMAT(1,2) AS f",
+    );
     for query in [
         "SELECT FORMAT(1,4194304)",
         "SELECT FORMAT(1,'999999999999999999999999')",
         "SELECT FORMAT(DATE '2024-01-01',2)",
         "SELECT FORMAT(1)",
-        "CREATE VIEW formatted AS SELECT FORMAT(1,2) AS f",
     ] {
         assert!(session.execute(query, &[], false).is_err(), "{query}");
     }
@@ -402,11 +413,14 @@ fn binary_scalar_and_expansion_predicates_preserve_bytes_and_checked_conversions
         sql(&mut session, "SELECT LPAD(BINARY(X'ff'),2,'a')").rows,
         vec![vec![Cell::Text("a�".into())]]
     );
-    for text in [
-        "SELECT X'ffffffffffffffff' ^ 1",
+    for ddl in [
         "CREATE VIEW bv AS SELECT BINARY('a') AS a",
         "CREATE VIEW bv AS SELECT 1='1' AS a",
     ] {
+        crate::common::check_view(&mut session, ddl);
+    }
+    {
+        let text = "SELECT X'ffffffffffffffff' ^ 1";
         assert!(
             session.execute(text, &[], false).is_err(),
             "accepted {text}"
@@ -485,11 +499,11 @@ fn date_conversion_dependencies_validate_calendar_and_preserve_unix_precision_an
             Cell::DateTime("3001-01-19 07:59:59.000000".into())
         ]]
     );
-    for text in [
-        "SELECT FROM_UNIXTIME('1')",
+    crate::common::check_view(
+        &mut session,
         "CREATE VIEW dv AS SELECT FROM_UNIXTIME(0) AS d",
-        "SET @v=FROM_UNIXTIME('1')",
-    ] {
+    );
+    for text in ["SELECT FROM_UNIXTIME('1')", "SET @v=FROM_UNIXTIME('1')"] {
         assert!(
             session.execute(text, &[], false).is_err(),
             "accepted {text}"
@@ -833,10 +847,13 @@ fn expansion_dependencies_use_text_aliases_and_nested_scalar_operations() {
     );
     assert_eq!(sql(&mut session,"SELECT REPEAT(TRIM('  é  '),2), TRIM(LEADING 'ab' FROM 'ababxabab'), TRIM(TRAILING 'ab' FROM 'ababxabab'), TRIM(BOTH '' FROM ' x '), TRIM(NULL), TRIM(BOTH NULL FROM 'x'), REPEAT(SPLIT_PART('a::猫::z','::',2),2), SPLIT_PART('猫狗','',2), SPLIT_PART('a:b',':',3), REPEAT(OCT(100),2), OCT(-1)").rows,
         vec![vec![Cell::Text("éé".into()),Cell::Text("xabab".into()),Cell::Text("ababx".into()),Cell::Text(" x ".into()),Cell::Null,Cell::Null,Cell::Text("猫猫".into()),Cell::Text("狗".into()),Cell::Null,Cell::Text("144144".into()),Cell::Decimal("1777777777777777777777".into())]]);
+    crate::common::check_view(
+        &mut session,
+        "CREATE VIEW trimmed AS SELECT TRIM(t) AS x FROM texts",
+    );
     for text in [
         "SELECT SPLIT_PART('a',':',0)",
         "SELECT SPLIT_PART('a',':',-1)",
-        "CREATE VIEW trimmed AS SELECT TRIM(t) AS x FROM texts",
     ] {
         assert!(
             session.execute(text, &[], false).is_err(),
@@ -945,7 +962,7 @@ fn string_lengths_and_concatenation_work_in_scalar_grouped_and_write_paths() {
 }
 
 #[test]
-fn string_functions_bound_results_reject_unimplemented_conversions_and_persisted_views() {
+fn string_functions_bound_results_support_views_and_reject_unimplemented_conversions() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(
@@ -983,13 +1000,14 @@ fn string_functions_bound_results_reject_unimplemented_conversions_and_persisted
             .code,
         1037
     );
-    for invalid in [
-        "SELECT CONCAT('a')",
-        "SELECT 1 LIMIT LENGTH()",
+    for ddl in [
         "CREATE VIEW v1 AS SELECT LENGTH(s) AS n FROM t",
         "CREATE VIEW v2 AS SELECT id FROM t WHERE LENGTH(s)>0",
         "CREATE VIEW v3 AS SELECT id FROM t ORDER BY LENGTH(s)",
     ] {
+        crate::common::check_view(&mut session, ddl);
+    }
+    for invalid in ["SELECT CONCAT('a')", "SELECT 1 LIMIT LENGTH()"] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
     }
     assert_eq!(
@@ -1087,14 +1105,11 @@ fn string_transformations_follow_simple_unicode_and_work_in_queries_and_writes()
             20203
         );
     }
-    for statement in [
+    for ddl in [
         "CREATE VIEW v AS SELECT UPPER(s) FROM t",
         "CREATE VIEW v AS SELECT id FROM t WHERE REVERSE(s)='x'",
     ] {
-        assert!(
-            session.execute(statement, &[], false).is_err(),
-            "{statement}"
-        );
+        crate::common::check_view(&mut session, ddl);
     }
     assert_eq!(
         sql(&mut session, "SELECT REVERSE(0.1+0.2)").rows,
@@ -1201,7 +1216,7 @@ fn string_slices_follow_unicode_positions_and_checked_index_conversions() {
 }
 
 #[test]
-fn string_slices_work_in_queries_writes_prepared_statements_and_reject_persisted_views() {
+fn string_slices_work_in_queries_writes_prepared_statements_and_persisted_views() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(
@@ -1244,15 +1259,12 @@ fn string_slices_work_in_queries_writes_prepared_statements_and_reject_persisted
             .rows,
         vec![vec![Cell::Text("好".into()), Cell::Text("cd".into())]]
     );
-    for statement in [
+    for ddl in [
         "CREATE VIEW v AS SELECT substring(s,1,1) FROM t",
         "CREATE VIEW v AS SELECT id FROM t WHERE mid(s,1)='x'",
         "CREATE VIEW v AS SELECT left(s,1) FROM t",
     ] {
-        assert!(
-            session.execute(statement, &[], false).is_err(),
-            "{statement}"
-        );
+        crate::common::check_view(&mut session, ddl);
     }
 }
 
@@ -1362,11 +1374,7 @@ fn string_expansion_works_in_columns_writes_and_prepared_queries() {
             Cell::Text("  ".into())
         ]]
     );
-    assert!(
-        session
-            .execute("CREATE VIEW v AS SELECT LPAD(s,4,'x') FROM t", &[], false)
-            .is_err()
-    );
+    crate::common::check_view(&mut session, "CREATE VIEW v AS SELECT LPAD(s,4,'x') FROM t");
 }
 
 #[test]
@@ -1550,15 +1558,12 @@ fn expansion_composes_with_string_addition_and_temporal_columns() {
             Cell::Text("2026-11-13 12:34:56.123".into())
         ]]
     );
-    for statement in [
+    for ddl in [
         "CREATE VIEW v AS SELECT 'a'+'b' AS s",
         "CREATE VIEW v AS SELECT id FROM times WHERE 'a'+'b'='ab'",
         "CREATE VIEW v AS SELECT id FROM times ORDER BY 'a'+'b'",
     ] {
-        assert!(
-            session.execute(statement, &[], false).is_err(),
-            "{statement}"
-        );
+        crate::common::check_view(&mut session, ddl);
     }
     sql(
         &mut session,
