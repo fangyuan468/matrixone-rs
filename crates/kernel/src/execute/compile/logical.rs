@@ -319,7 +319,14 @@ impl LogicalPlan {
             Self::Project { output_schema, .. }
             | Self::Sort { output_schema, .. }
             | Self::HashAggregate { output_schema, .. } => Some(output_schema),
-            Self::Scan(op) => Some(&op.schema),
+            // A scan's table schema describes storage, not its reordered output.
+            Self::Scan(op) => (op.output_sources.len() == op.schema.fields.len()
+                && op
+                    .output_sources
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &(_, col))| i == col))
+            .then_some(&op.schema),
             Self::Set(op) => Some(&op.schema),
             Self::Spool(op) => Some(op.schema()),
             Self::Window { op, .. } => Some(&op.output_schema),
@@ -390,6 +397,78 @@ impl LogicalPlan {
             .collect()
     }
 
+    fn plain_scan(scan: &ScanOp) -> bool {
+        !scan.include_row_key
+            && scan.lookup.is_none()
+            && scan.ivfflat_query.is_none()
+            && scan.fulltext_filter.is_none()
+    }
+
+    fn push_null_test(scan: &mut ScanOp, predicate: &BoundPredicate) -> Option<()> {
+        let BoundPredicate::IsNull { expr, negated } = predicate else {
+            return None;
+        };
+        let BoundExpr::Slot { slot, .. } = expr.as_ref() else {
+            return None;
+        };
+        if !Self::plain_scan(scan) || scan.predicate.is_some() {
+            return None;
+        }
+        let &(late, column) = scan.output_sources.get(slot.0 as usize)?;
+        if late {
+            return None;
+        }
+        scan.predicate = Some(crate::query::ParallelPredicate::null_test(
+            scan.schema.fields.len(),
+            column,
+            *negated,
+        )?);
+        Some(())
+    }
+
+    fn project_scan(scan: &mut ScanOp, slots: &[crate::batch::SlotId]) -> Option<()> {
+        use crate::storage::column_engine_read::ColumnMask;
+        if !Self::plain_scan(scan) || slots.is_empty() {
+            return None;
+        }
+        let sources = slots
+            .iter()
+            .map(|s| scan.output_sources.get(s.0 as usize).copied())
+            .collect::<Option<Vec<_>>>()?;
+        // Keep filter inputs even if the consumer drops them. Preserve the
+        // early/late split chosen for runtime join keys.
+        let mut early = vec![false; scan.schema.fields.len()];
+        let mut late = vec![false; early.len()];
+        for &(deferred, col) in &sources {
+            let mask = if deferred { &mut late } else { &mut early };
+            *mask.get_mut(col)? = true;
+        }
+        // Reordering or repeating columns alone can widen every worker's
+        // handoff. Keep that mapping at the consumer unless slots disappear.
+        if scan
+            .output_sources
+            .iter()
+            .all(|&(_, col)| early[col] || late[col])
+        {
+            return None;
+        }
+        if let Some(predicate) = &scan.predicate {
+            for (required, &filter) in early.iter_mut().zip(&predicate.columns) {
+                *required |= filter;
+            }
+        }
+        let early = ColumnMask::new(early).ok()?;
+        let late = if late.iter().any(|&v| v) {
+            Some(ColumnMask::new(late).ok()?)
+        } else {
+            None
+        };
+        scan.early = early;
+        scan.late = late;
+        scan.output_sources = sources;
+        Some(())
+    }
+
     /// Apply semantics-preserving logical rewrites before lowering to `PhysicalOp`:
     /// - merge adjacent `Filter` nodes into a single conjunctive `Filter`
     /// - push `Filter` below pure-slot `Project` and unbounded `Sort`
@@ -438,6 +517,16 @@ impl LogicalPlan {
                     return input.optimize();
                 }
                 match input.optimize() {
+                    Self::Scan(mut scan) => {
+                        if Self::push_null_test(&mut scan, &predicate).is_some() {
+                            Self::Scan(scan)
+                        } else {
+                            Self::Filter {
+                                input: Box::new(Self::Scan(scan)),
+                                predicate,
+                            }
+                        }
+                    }
                     Self::Filter {
                         input: inner,
                         predicate: prev,
@@ -591,7 +680,7 @@ impl LogicalPlan {
                 output_schema,
                 split_count,
             } => {
-                let opt_input = input.optimize();
+                let mut opt_input = input.optimize();
                 if split_count.is_none()
                     && opt_input.known_output_schema().is_some_and(|in_schema| {
                         Self::is_identity_projection(&exprs, &output_schema, in_schema)
@@ -602,6 +691,11 @@ impl LogicalPlan {
                 if split_count.is_none()
                     && let Some(slot_map) = Self::pure_slot_map(&exprs, &output_schema)
                 {
+                    if let Self::Scan(scan) = &mut opt_input
+                        && Self::project_scan(scan, &slot_map).is_some()
+                    {
+                        return opt_input;
+                    }
                     if let Self::Project {
                         input: inner_input,
                         exprs: inner_exprs,

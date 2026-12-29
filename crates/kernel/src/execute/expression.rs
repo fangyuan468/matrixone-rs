@@ -464,6 +464,7 @@ pub(super) enum NativeScalarFunc {
     Sqrt,
     Empty,
     Ascii,
+    Digest(&'static str),
     StartsWith,
     EndsWith,
     Strcmp,
@@ -1459,6 +1460,9 @@ impl BoundExpr {
             return Ok(Cell::Null);
         }
         match (func, val) {
+            (NativeScalarFunc::Digest(name), Cell::Text(s)) => {
+                crate::string_functions::digest(name, s.as_bytes(), 0)
+            }
             (NativeScalarFunc::Lower, Cell::Text(s)) => {
                 Ok(Cell::Text(crate::string_functions::map_case(&s, false)?))
             }
@@ -1688,6 +1692,22 @@ impl BoundExpr {
                     && let Some(col) = chunk.columns().get(slot.0 as usize)
                 {
                     match func {
+                        NativeScalarFunc::Digest(name) => {
+                            for row in start..end {
+                                check_cancel(cancel)?;
+                                let result = match col.value(sel.get(row)? as usize)? {
+                                    BatchValue::Null => Cell::Null,
+                                    BatchValue::Text(s) => {
+                                        crate::string_functions::digest(name, s.as_bytes(), 0)?
+                                    }
+                                    _ => return Err(bad("digest requires text")),
+                                };
+                                batch.push_projected_value(col_idx, &result)?;
+                                #[cfg(test)]
+                                TEST_NATIVE_FUNC_EVALS.set(TEST_NATIVE_FUNC_EVALS.get() + 1);
+                            }
+                            return Ok(());
+                        }
                         NativeScalarFunc::Abs => {
                             if let Some(FixedColumnSlice::Int(vals, validity, base)) =
                                 col.flat_fixed_slice()

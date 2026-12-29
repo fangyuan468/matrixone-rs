@@ -515,6 +515,21 @@ pub(crate) fn column_prune_expr(
 }
 
 impl ParallelPredicate {
+    /// Nullness depends only on validity, including for variable-width columns.
+    pub(crate) fn null_test(width: usize, column: usize, negated: bool) -> Option<Self> {
+        let mut columns = vec![false; width];
+        *columns.get_mut(column)? = true;
+        let mut nodes = [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES];
+        nodes[0] = IntegerPredicateNode::IsNull { column, negated };
+        Some(Self {
+            nodes,
+            len: 1,
+            columns,
+            #[cfg(test)]
+            prune: Vec::new(),
+        })
+    }
+
     pub(crate) fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
         // Bound the input walk separately from the generated fixed-size program.
         struct NodeCount(usize);

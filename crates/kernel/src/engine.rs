@@ -235,8 +235,9 @@ impl Drop for Permit {
                 .engine
                 .cache_epoch
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+            // Only the last shared holder can unblock an exclusive writer.
+            self.engine.write_available.notify_all();
         }
-        self.engine.write_available.notify_all();
     }
 }
 

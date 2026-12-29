@@ -3,7 +3,9 @@ package kernel
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -159,5 +161,59 @@ func TestTypedStreamFrameRejection(t *testing.T) {
 		if decode(bad) == nil {
 			t.Fatal(i)
 		}
+	}
+}
+
+func TestFetchRequestHandle(t *testing.T) {
+	for _, h := range []uint64{0, 1, 1<<53 + 1, math.MaxUint64} {
+		var req struct {
+			Op     string
+			Handle uint64
+		}
+		if err := json.Unmarshal(fetchRequest(h), &req); err != nil || req.Op != "fetch" || req.Handle != h {
+			t.Fatalf("fetch %d decoded as %+v, %v", h, req, err)
+		}
+	}
+}
+
+func BenchmarkFetchFrames(b *testing.B) {
+	for _, mode := range []string{"marshal", "reuse"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var data []byte
+				if mode == "reuse" {
+					data = fetchRequest(math.MaxUint64)
+				}
+				for range 32 {
+					if mode == "marshal" {
+						data, _ = json.Marshal(map[string]any{"op": "fetch", "handle": uint64(math.MaxUint64)})
+					}
+					if len(data) == 0 {
+						b.Fatal("empty fetch")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTypedJSONStringMatchesMarshalAndOwnsBytes(t *testing.T) {
+	check := func(input []byte) {
+		want, err := json.Marshal(string(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := typedJSONString(input)
+		clear(input)
+		if string(got) != string(want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	for i := 0; i <= 255; i++ {
+		check([]byte{'x', byte(i), 'y'})
+	}
+	for _, s := range []string{"", "hello", "中文", "\u2028\u2029", "<>&", "a\n\t"} {
+		check([]byte(s))
 	}
 }

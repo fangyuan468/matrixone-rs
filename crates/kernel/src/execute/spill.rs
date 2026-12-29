@@ -44,12 +44,37 @@ pub(crate) fn spill_used_bytes() -> usize {
     shared_spill_counter().load(Ordering::SeqCst)
 }
 
-fn spill_limit() -> usize {
+fn spill_limit() -> Result<usize> {
     #[cfg(test)]
     if let Some(limit) = TEST_SPILL_CAP.get() {
-        return limit;
+        return Ok(limit);
     }
-    MAX_SPILL_BYTES
+    static LIMIT: OnceLock<Result<usize>> = OnceLock::new();
+    LIMIT
+        .get_or_init(|| match std::env::var_os("MORS_SPILL_MAX_BYTES") {
+            None => Ok(MAX_SPILL_BYTES),
+            Some(raw) => raw
+                .to_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| bad_config("MORS_SPILL_MAX_BYTES")),
+        })
+        .clone()
+}
+
+fn bad_config(name: &str) -> Error {
+    temporary("invalid execution spill setting", name)
+}
+
+fn spill_root() -> Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = TEST_SPILL_ROOT.with(|slot| slot.borrow().clone()) {
+        return Ok(root);
+    }
+    match std::env::var_os("MORS_SPILL_DIR").map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Ok(path),
+        Some(_) => Err(bad_config("MORS_SPILL_DIR")),
+        None => Ok(std::env::temp_dir()),
+    }
 }
 
 pub(super) struct SpillReservation {
@@ -65,7 +90,7 @@ impl SpillReservation {
         if add == 0 {
             return Ok(());
         }
-        let limit = spill_limit();
+        let limit = spill_limit()?;
         let counter = shared_spill_counter();
         counter
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
@@ -126,12 +151,7 @@ pub(super) struct SpillDir {
 impl SpillDir {
     pub(super) fn new(prefix: &str) -> Result<Self> {
         let id = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        #[cfg(test)]
-        let root = TEST_SPILL_ROOT
-            .with(|slot| slot.borrow().clone())
-            .unwrap_or_else(std::env::temp_dir);
-        #[cfg(not(test))]
-        let root = std::env::temp_dir();
+        let root = spill_root()?;
         let dir = root.join(format!("{prefix}-{}-{id}", std::process::id()));
         create_private_dir(&dir)?;
         Ok(Self { dir })
@@ -186,6 +206,7 @@ struct PartitionFile {
     writer: Option<(BufWriter<File>, Reservation)>,
     rows: usize,
     max_record: usize,
+    max_decoded: usize,
     reservation: SpillReservation,
     created: bool,
 }
@@ -197,6 +218,7 @@ impl PartitionFile {
             writer: None,
             rows: 0,
             max_record: 0,
+            max_decoded: 0,
             reservation: SpillReservation::empty(),
             created: false,
         }
@@ -241,6 +263,16 @@ impl PartitionFile {
         Ok(())
     }
 
+    // Small heads share the original 64 KiB with the read buffer. The
+    // serialized and decoded records must both fit, even with no read-ahead.
+    fn head_bytes(&self) -> usize {
+        self.max_decoded + merge_metadata_bytes()
+    }
+
+    fn merge_bytes(&self) -> usize {
+        PARTITION_BUFFER_BYTES.max(self.max_record + self.head_bytes())
+    }
+
     fn reader_bytes(&self) -> usize {
         PARTITION_BUFFER_BYTES.max(self.max_record)
     }
@@ -255,7 +287,11 @@ impl PartitionFile {
         if !self.created || self.rows == 0 {
             return Ok(None);
         }
-        let (capacity, ticket) = budget.reserve(self.reader_bytes(), self.max_record)?;
+        let capacity = match budget {
+            BufferBudget::Merge(_) => self.merge_bytes() - self.head_bytes(),
+            BufferBudget::Query(_) => self.reader_bytes(),
+        };
+        let (capacity, ticket) = budget.reserve(capacity, self.max_record)?;
         let file =
             File::open(&self.path).map_err(|e| temporary("spill partition open failed", e))?;
         let size = file
@@ -725,6 +761,16 @@ impl<'a> Cursor<'a> {
     }
 }
 
+struct RunHead {
+    run_idx: usize,
+    keys: Vec<Cell>,
+    row: Vec<Cell>,
+}
+
+pub(super) fn merge_metadata_bytes() -> usize {
+    size_of::<RunHead>() + size_of::<Option<PartitionReader>>()
+}
+
 pub(super) struct ExternalSortRuns {
     dir: SpillDir,
     runs: Vec<PartitionFile>,
@@ -756,9 +802,24 @@ impl ExternalSortRuns {
     ) -> Result<()> {
         let path = self.dir.file_path(&format!("run{}.bin", self.runs.len()));
         let mut file = PartitionFile::new(path);
-        let mut buf = Vec::with_capacity(256);
+        let mut buf = Vec::new();
+        let mut scratch = budget.reserve(0)?;
         for (keys, row) in rows {
             check_cancel(cancel)?;
+            let n = keys.len() + row.len();
+            let payload = keys
+                .iter()
+                .chain(row)
+                .map(crate::types::row_cell_payload)
+                .sum::<usize>();
+            file.max_decoded = file.max_decoded.max(n * size_of::<Cell>() + payload);
+            // Two lengths, a tag and at most eight fixed bytes per Cell.
+            let bound = 8 + 9 * n + payload;
+            if bound > buf.capacity() {
+                drop(buf);
+                scratch.resize(bound)?;
+                buf = Vec::with_capacity(bound);
+            }
             Self::encode_entry(keys, row, &mut buf)?;
             file.write_record(&buf, PARTITION_BUFFER_BYTES, BufferBudget::Query(budget))?;
             self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
@@ -817,17 +878,20 @@ impl ExternalSortRuns {
                 if self.runs.is_empty() && way == remaining {
                     return Self::merge_batch(current.collect(), buffers, directions, cancel, emit);
                 }
-                let batch = current.by_ref().take(way).collect();
+                let batch: Vec<_> = current.by_ref().take(way).collect();
                 let path = self.dir.file_path(&format!("run{next_run_id}.bin"));
                 next_run_id += 1;
                 let mut merged = PartitionFile::new(path);
-                let mut buf = Vec::with_capacity(256);
-                let mut writer = buffers.split(PARTITION_BUFFER_BYTES)?;
+                merged.max_decoded = batch.iter().map(|r| r.max_decoded).max().unwrap_or(0);
+                let scratch = batch.iter().map(|r| r.max_record).max().unwrap_or(0);
+                let mut writer = buffers.split(PARTITION_BUFFER_BYTES.max(scratch))?;
+                let _scratch = writer.split(scratch)?;
+                let mut buf = Vec::with_capacity(scratch);
                 Self::merge_batch(batch, buffers, directions, cancel, |keys, row| {
                     Self::encode_entry(&keys, &row, &mut buf)?;
                     merged.write_record(
                         &buf,
-                        PARTITION_BUFFER_BYTES,
+                        PARTITION_BUFFER_BYTES.saturating_sub(scratch),
                         BufferBudget::Merge(&mut writer),
                     )?;
                     self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
@@ -848,10 +912,17 @@ impl ExternalSortRuns {
         const MAX_MERGE_WAY: usize = 64;
         let mut way = runs.len().min(MAX_MERGE_WAY);
         loop {
-            let writer = usize::from(!can_finish || way < runs.len()) * PARTITION_BUFFER_BYTES;
+            let writer = if !can_finish || way < runs.len() {
+                runs[..way]
+                    .iter()
+                    .map(|r| r.max_record)
+                    .fold(PARTITION_BUFFER_BYTES, usize::max)
+            } else {
+                0
+            };
             let readers = runs[..way]
                 .iter()
-                .map(PartitionFile::reader_bytes)
+                .map(PartitionFile::merge_bytes)
                 .sum::<usize>();
             match budget.reserve(readers + writer) {
                 Ok(ticket) => return Ok((way, ticket)),
@@ -868,12 +939,6 @@ impl ExternalSortRuns {
         cancel: &AtomicBool,
         mut emit: impl FnMut(Vec<Cell>, Vec<Cell>) -> Result<()>,
     ) -> Result<()> {
-        struct RunHead {
-            run_idx: usize,
-            keys: Vec<Cell>,
-            row: Vec<Cell>,
-        }
-
         // Sorting keys is fallible. Heapify once, then only the head of
         // the winning run changes. Never expose a winner after a failed
         // comparison or treat the failure as a tie.
@@ -901,10 +966,13 @@ impl ExternalSortRuns {
             Ok(())
         };
 
-        let decode_entry = |buf: &[u8]| -> Result<(Vec<Cell>, Vec<Cell>)> {
+        let decode_entry = |buf: &[u8], max_decoded: usize| -> Result<(Vec<Cell>, Vec<Cell>)> {
             let mut cur = Cursor::new(buf);
             let klen = cur.u32()? as usize;
-            if klen != directions.len() || klen > buf.len() - cur.offset {
+            if klen != directions.len()
+                || klen > buf.len() - cur.offset
+                || klen > max_decoded / size_of::<Cell>()
+            {
                 return Err(temporary("sort spill", "invalid key count"));
             }
             let mut keys = Vec::with_capacity(klen);
@@ -912,7 +980,7 @@ impl ExternalSortRuns {
                 keys.push(cur.decode_cell()?);
             }
             let rlen = cur.u32()? as usize;
-            if rlen > buf.len() - cur.offset {
+            if rlen > buf.len() - cur.offset || klen + rlen > max_decoded / size_of::<Cell>() {
                 return Err(temporary("sort spill", "invalid row width"));
             }
             let mut row = Vec::with_capacity(rlen);
@@ -931,7 +999,7 @@ impl ExternalSortRuns {
             if let Some(r) = reader.as_mut()
                 && let Some(buf) = read_record(r)?
             {
-                let (keys, row) = decode_entry(buf)?;
+                let (keys, row) = decode_entry(buf, runs[idx].max_decoded)?;
                 heap.push(RunHead {
                     run_idx: idx,
                     keys,
@@ -953,7 +1021,7 @@ impl ExternalSortRuns {
             if let Some(reader) = readers[idx].as_mut()
                 && let Some(buf) = read_record(reader)?
             {
-                (head.keys, head.row) = decode_entry(buf)?;
+                (head.keys, head.row) = decode_entry(buf, runs[idx].max_decoded)?;
             } else {
                 readers[idx] = None;
                 runs[idx].remove();
@@ -962,5 +1030,66 @@ impl ExternalSortRuns {
             sift_down(&mut heap, 0)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spill_configuration_is_process_local_and_fails_closed() {
+        const CHILD: &str = "MORS_TEST_SPILL_CONFIG";
+        if let Ok(case) = std::env::var(CHILD) {
+            let mut ticket = SpillReservation::empty();
+            match case.as_str() {
+                "invalid-root" => assert!(SpillDir::new("bad").is_err()),
+                "invalid-limit" => assert_eq!(ticket.grow(1).unwrap_err().code, 1105),
+                "disabled" => assert_eq!(ticket.grow(1).unwrap_err().code, 1037),
+                "custom" => {
+                    let root = PathBuf::from(std::env::var_os("MORS_SPILL_DIR").unwrap());
+                    let dir = SpillDir::new("custom").unwrap();
+                    assert_eq!(dir.dir.parent(), Some(root.as_path()));
+                    let path = dir.dir.clone();
+                    ticket.grow(10).unwrap();
+                    assert_eq!(SpillReservation::empty().grow(1).unwrap_err().code, 1037);
+                    drop(ticket);
+                    assert_eq!(spill_used_bytes(), 0);
+                    drop(dir);
+                    assert!(!path.exists());
+                }
+                _ => panic!("unexpected test case"),
+            }
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("mors-spill-test-{}", std::process::id()));
+        create_private_dir(&root).unwrap();
+        for (case, limit) in [
+            ("custom", "10"),
+            ("disabled", "0"),
+            ("invalid-limit", "-1"),
+            ("invalid-root", "1"),
+        ] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, case)
+                .env(
+                    "MORS_SPILL_DIR",
+                    if case == "invalid-root" {
+                        Path::new("relative")
+                    } else {
+                        root.as_path()
+                    },
+                )
+                .env("MORS_SPILL_MAX_BYTES", limit)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{case}: {result:?}"
+            );
+        }
+        std::fs::remove_dir(&root).unwrap();
     }
 }

@@ -169,7 +169,8 @@ impl Scan<'_> {
                     cancel,
                     Some(&io),
                     |source| {
-                        coordinator.borrow_mut().with_worker(
+                        coordinator.borrow_mut().with_worker_limit(
+                            2,
                             |input: PeerInput, peer| {
                                 let reader = source.cold_reader(&peer_budget)?;
                                 let peer = RefCell::new(peer);

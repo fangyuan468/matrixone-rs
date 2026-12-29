@@ -1340,6 +1340,9 @@ pub(super) fn compile_bound_expr_fast(
                     | "reverse"
                     | "empty"
                     | "ascii"
+                    | "md5"
+                    | "sha"
+                    | "sha1"
             ) && args.len() == 1
             {
                 let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = &args[0] else {
@@ -1366,7 +1369,9 @@ pub(super) fn compile_bound_expr_fast(
                     "reverse" => NativeScalarFunc::Reverse,
                     "empty" => NativeScalarFunc::Empty,
                     "ascii" => NativeScalarFunc::Ascii,
-                    _ => unreachable!(),
+                    "md5" => NativeScalarFunc::Digest("md5"),
+                    "sha" | "sha1" => NativeScalarFunc::Digest("sha1"),
+                    _ => return None,
                 };
                 Some(BoundExpr::ScalarFunc {
                     func,

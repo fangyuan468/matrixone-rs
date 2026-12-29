@@ -114,16 +114,14 @@ fn materialize_inner(
         // session is in STRICT_TRANS_TABLES; server files retain session mode.
         let strict = crate::variables::sql_mode_enabled(context.sql_mode, "STRICT_TRANS_TABLES")
             && !matches!(&load.source, crate::load::LoadSource::Text(source) if source.local);
-        let stream_text = !prepare
-            && matches!(load.source, crate::load::LoadSource::Text(_))
+        if !prepare
+            && matches!(&load.source, crate::load::LoadSource::Text(_))
             && (session.transaction.is_none() || column_target)
             && view.temporary(&target)?.is_none()
             && target_schema.foreign_keys.is_empty()
-            && crate::foreign_keys::dependents(view, &target)?.is_empty();
-        if stream_text {
-            let crate::load::LoadSource::Text(source) = load.source else {
-                unreachable!()
-            };
+            && crate::foreign_keys::dependents(view, &target)?.is_empty()
+            && let crate::load::LoadSource::Text(source) = load.source
+        {
             return Ok((
                 Command::Insert(insert, 0),
                 Some(WriteInput::TextLoad(crate::load::TextInput {
@@ -167,10 +165,9 @@ fn materialize_inner(
         )?;
         return Ok((command, Some(WriteInput::Delete(Box::new(input)))));
     }
-    if crate::sql::projected_update(&command) {
-        let Command::Update(statement, limit, order_by, _) = &command else {
-            unreachable!()
-        };
+    if let Command::Update(statement, limit, order_by, _) = &command
+        && crate::sql::projected_update(&command)
+    {
         let update = multi_update::materialize(
             statement,
             limit.as_deref(),
@@ -227,7 +224,7 @@ fn materialize_inner(
     let Some(query) = source(&command).cloned() else {
         return Ok((command, None));
     };
-    if matches!(command, Command::Create(..)) {
+    if let Command::Create(_, _, inferred, _, _) = &mut command {
         let subqueries = subquery::Execution::new(session, view, context);
         let context = EvalContext {
             subqueries: Some(&subqueries),
@@ -237,9 +234,6 @@ fn materialize_inner(
         // OFFSET therefore remain query clauses, including for empty input.
         let (_, schema) = select_source::select(session, &query, view, context, true)?;
         let schema = crate::schema::ctas_schema(schema)?;
-        let Command::Create(_, _, inferred, _, _) = &mut command else {
-            unreachable!();
-        };
         *inferred = Some(schema.clone());
         if prepare {
             return Ok((command, Some(WriteInput::Rows(Vec::new()))));
@@ -261,7 +255,7 @@ fn materialize_inner(
         return Ok((command, Some(WriteInput::Rows(reply.rows))));
     }
     let Command::Insert(insert, _) = &command else {
-        unreachable!();
+        return Err(storage("invalid bound INSERT source"));
     };
     let target = crate::schema::table_name(&insert.table_name, context.database)?;
     crate::write::protect_system_table(view, &target)?;
@@ -284,7 +278,7 @@ fn materialize_inner(
         return Err(crate::write::value_count(1));
     }
     let SetExpr::Select(select) = query.body.as_ref() else {
-        unreachable!();
+        return Err(storage("invalid bound INSERT source"));
     };
     let conversions =
         ProjectionAssignments::bind(select, &columns, &schema, &target_schema, context, prepare)?;
@@ -374,12 +368,22 @@ impl<'a> ProjectionAssignments<'a> {
         // Only direct literals carry MO's binary-number flag. Materializing a
         // binary column or a derived expression must not turn its bytes into an
         // integer. Wildcard projections do not carry literal provenance here.
-        let explicit_projection = select.projection.iter().all(|item| {
-            matches!(
-                item,
-                SelectItem::UnnamedExpr(_) | SelectItem::ExprWithAlias { .. }
-            )
-        });
+        let explicit_projection = select
+            .projection
+            .iter()
+            .map(|item| match item {
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                    Some(expr)
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        if explicit_projection
+            .as_ref()
+            .is_some_and(|items| items.len() != columns.len())
+        {
+            return Err(crate::write::value_count(1));
+        }
         let mut literal_numbers = vec![None; columns.len()];
         let mut literal_text = vec![None; columns.len()];
         // Wildcard expansion does not carry per-expression provenance here. Keep
@@ -387,51 +391,34 @@ impl<'a> ProjectionAssignments<'a> {
         let mut column_errors = vec![false; columns.len()];
         for (index, (&column, source)) in columns.iter().zip(&schema.fields).enumerate() {
             let target = &target_schema.fields[column].kind;
-            if explicit_projection {
-                let expr = match &select.projection[index] {
-                    SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
-                    _ => unreachable!(),
-                };
+            let expr = explicit_projection.as_ref().map(|items| items[index]);
+            if let Some(expr) = expr {
                 // Aggregates/subqueries need their normal source context and do
                 // not bind as row-independent scalar constants here.
                 column_errors[index] = crate::bind::validate_expr(expr, None).is_err();
             }
             if target.is_binary() || target.is_text() {
                 crate::string_cast::validate(&source.kind, target.clone())?;
-                if target.is_text() && explicit_projection {
-                    let expr = match &select.projection[index] {
-                        SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                            expr
-                        }
-                        _ => unreachable!(),
-                    };
-                    if !prepare && let Some(literal) = crate::decimal::literal(expr) {
-                        // Preserve exact direct-literal precision, just as the
-                        // VALUES owner does; no arbitrary source SQL is re-executed
-                        // and column/derived values retain their kind.
-                        let value = Cell::Text(literal);
-                        literal_text[index] = Some(crate::string_cast::convert(
-                            value,
-                            &source.kind,
-                            target,
-                            context.time_zone,
-                            false,
-                        )?);
-                    }
+                if target.is_text()
+                    && !prepare
+                    && let Some(expr) = expr
+                    && let Some(literal) = crate::decimal::literal(expr)
+                {
+                    // Preserve exact direct-literal precision, just as the
+                    // VALUES owner does; no arbitrary source SQL is re-executed
+                    // and column/derived values retain their kind.
+                    let value = Cell::Text(literal);
+                    literal_text[index] = Some(crate::string_cast::convert(
+                        value,
+                        &source.kind,
+                        target,
+                        context.time_zone,
+                        false,
+                    )?);
                 }
             } else if source.kind.is_binary()
                 && (target.is_integer() || matches!(target, Kind::Float | Kind::Float32))
             {
-                let expr = if explicit_projection {
-                    match &select.projection[index] {
-                        SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                            Some(expr)
-                        }
-                        _ => unreachable!(),
-                    }
-                } else {
-                    None
-                };
                 let expr = expr.filter(|expr| matches!(
                     crate::bind::unparenthesized(expr),
                     sqlparser::ast::Expr::Value(sqlparser::ast::Value::HexStringLiteral(_) | sqlparser::ast::Value::SingleQuotedByteStringLiteral(_))
@@ -441,7 +428,8 @@ impl<'a> ProjectionAssignments<'a> {
                 })?;
                 if !prepare {
                     literal_numbers[index] = Some(crate::numeric_cast::cast(
-                        crate::string_functions::binary_number(expr).expect("checked literal")?,
+                        crate::string_functions::binary_number(expr)
+                            .ok_or_else(|| Error::unsupported("invalid binary number literal"))??,
                         target,
                     )?);
                 }
@@ -655,7 +643,7 @@ pub(super) fn stage_direct_copy(
     }
     let bound = crate::relation_bind::query(query)?;
     let SetExpr::Select(bound) = bound.body.as_ref() else {
-        unreachable!();
+        return Ok(None);
     };
     let mut positions = Vec::with_capacity(columns.len());
     for item in &bound.projection {
@@ -1107,7 +1095,7 @@ impl IndependentSource {
             ..context
         };
         let SetExpr::Select(select) = self.query.body.as_ref() else {
-            unreachable!("bound independent source is a SELECT")
+            return Err(storage("invalid bound independent source"));
         };
         self.source.for_each(cancel, &mut |(_, input)| {
             let mut output = Vec::with_capacity(select.projection.len());
@@ -1117,7 +1105,7 @@ impl IndependentSource {
                     SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
                         output.push(crate::expr::eval(expr, Some(&self.input), &input, context)?);
                     }
-                    _ => unreachable!("bound independent source projection"),
+                    _ => return Err(storage("invalid bound independent projection")),
                 }
             }
             sink(output)

@@ -14,6 +14,8 @@
 
 ## 开发库与执行器
 
+[0221 扫描输出、列引用和外排预算](0221-execution-buffers.md)记录执行器的配置、调度和资源边界。
+
 - [0218 模块职责、根查询选项和列绑定](0218-kernel-module-ownership.md)
 - [0219 连续向量与微秒时间列](0219-compact-execution-columns.md)
 - [0220 行头与当前位置](0220-binary-row-metadata.md)

@@ -64,6 +64,10 @@ func nativeBytes(request any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return nativeRequest(in)
+}
+
+func nativeRequest(in []byte) ([]byte, error) {
 	if len(in) == 0 {
 		return nil, errors.New("empty native request")
 	}
@@ -106,12 +110,13 @@ func typedHeaderMinimal(b []byte) (byte, typedWireReader, error) {
 	return b[10], typedWireReader{b: b[49:]}, nil
 }
 func typedSequence(b []byte) uint64 { return binary.LittleEndian.Uint64(b[41:49]) }
-func typedCall(ctx context.Context, request map[string]any) (out Reply, err error) {
+func typedCall(ctx context.Context, handle uint64, request map[string]any) (out Reply, err error) {
+	request["handle"] = handle
 	out.Autocommit = true
 	started := false
 	defer func() {
 		if err != nil && started {
-			_, _ = nativeBytes(map[string]any{"op": "reset_cancel", "handle": request["handle"]})
+			_, _ = nativeBytes(map[string]any{"op": "reset_cancel", "handle": handle})
 		}
 	}()
 	if err = ctx.Err(); err != nil {
@@ -125,7 +130,7 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 	if ne := nativeError(data); ne != nil {
 		return out, ne
 	}
-	return consumeTyped(ctx, request, data, nil)
+	return consumeTyped(ctx, handle, request, data, nil)
 }
 
 type streamCallbacks struct {
@@ -134,7 +139,7 @@ type streamCallbacks struct {
 	batch  func(*TypedBatch) error
 }
 
-func consumeTyped(ctx context.Context, request map[string]any, data []byte, stream *streamCallbacks) (out Reply, err error) {
+func consumeTyped(ctx context.Context, handle uint64, request map[string]any, data []byte, stream *streamCallbacks) (out Reply, err error) {
 	typ, r, e := typedHeaderMinimal(data)
 	if e != nil {
 		return out, e
@@ -154,13 +159,14 @@ func consumeTyped(ctx context.Context, request map[string]any, data []byte, stre
 			return out, e
 		}
 	}
+	fetch := fetchRequest(handle)
 	expectedSequence := uint64(1)
 	statusSeen := false
 	for {
 		if err = ctx.Err(); err != nil {
 			return out, err
 		}
-		data, e = nativeBytes(map[string]any{"op": "fetch", "handle": request["handle"]})
+		data, e = nativeRequest(fetch)
 		if e != nil {
 			return out, e
 		}
@@ -597,8 +603,22 @@ func typedVariableCell(c Column, b []byte) Cell {
 	} else if ct == "datetime" {
 		ct = "date_time"
 	}
-	raw, _ := json.Marshal(string(b))
-	return Cell{Type: ct, Value: raw}
+	return Cell{Type: ct, Value: typedJSONString(b)}
+}
+
+// Retained replies own their JSON bytes. Delegate escaping and non-ASCII
+// handling (including U+2028/U+2029) to encoding/json as before.
+func typedJSONString(b []byte) json.RawMessage {
+	for _, c := range b {
+		if c < ' ' || c >= utf8.RuneSelf || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			raw, _ := json.Marshal(string(b))
+			return raw
+		}
+	}
+	raw := make([]byte, len(b)+2)
+	raw[0], raw[len(raw)-1] = '"', '"'
+	copy(raw[1:], b)
+	return raw
 }
 func typedFixedKind(kind byte, width uint32) (string, error) {
 	switch kind {

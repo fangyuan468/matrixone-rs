@@ -18,6 +18,8 @@ pub(in crate::execute) struct TableFunctionOp {
 
 #[cfg(test)]
 std::thread_local! {
+    pub(crate) static TEST_PROJECT_SLICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_PROJECT_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_FUNCTION_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -352,12 +354,36 @@ impl ProjectOp {
                 sink(projected)
             });
         }
+        let slots: Vec<_> = self
+            .exprs
+            .iter()
+            .map(|expr| match expr {
+                BoundExpr::Slot { slot, .. } => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        let computed = slots.iter().filter(|slot| slot.is_none()).count();
+        let mask: Vec<_> = slots.iter().map(Option::is_none).collect();
         let patterns = crate::like::Patterns::default();
         self.input.execute(exec, &mut |chunk| {
             let count = chunk.selected().len();
             if count == 0 {
                 return Ok(());
             }
+            let base = match chunk.selected() {
+                SelectionVector::Range { start, .. }
+                    if computed < slots.len()
+                        && slots.iter().flatten().all(|s| {
+                            matches!(
+                                chunk.columns().get(s.0 as usize),
+                                Some(crate::batch::ChunkVector::Flat(_))
+                            )
+                        }) =>
+                {
+                    Some(*start as usize)
+                }
+                _ => None,
+            };
             let mut start = 0usize;
             while start < count {
                 check_cancel(exec.cancel)?;
@@ -365,12 +391,20 @@ impl ProjectOp {
                 let rows = end - start;
                 let bytes = DataBatch::scan_allocation_bound(
                     &self.output_schema,
-                    self.output_schema.fields.len(),
+                    if base.is_some() {
+                        computed
+                    } else {
+                        slots.len()
+                    },
                     rows,
                     0,
                 )?;
                 let ticket = exec.budget.reserve(bytes)?;
-                let mut batch = DataBatch::with_capacity(&self.output_schema, None, rows)?;
+                let mut batch = DataBatch::with_capacity(
+                    &self.output_schema,
+                    base.map(|_| mask.as_slice()),
+                    rows,
+                )?;
                 let eval_ctx = BatchEvalCtx {
                     chunk: &chunk,
                     env: &exec.eval_env,
@@ -378,10 +412,24 @@ impl ProjectOp {
                     patterns: &patterns,
                 };
                 for (col_idx, expr) in self.exprs.iter().enumerate() {
+                    if base.is_some() && slots[col_idx].is_some() {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    if slots[col_idx].is_some() {
+                        TEST_PROJECT_COPIES.set(TEST_PROJECT_COPIES.get() + rows);
+                    }
                     expr.eval_range_into_batch_col(&eval_ctx, start..end, col_idx, &mut batch)?;
                 }
                 batch.set_projected_rows(rows);
-                sink(DataChunk::from_batch(batch, ticket)?)?;
+                let mut output = DataChunk::from_batch(batch, ticket)?;
+                if let Some(base) = base {
+                    output.bind_projection_slices(&chunk, base + start, &slots)?;
+                    #[cfg(test)]
+                    TEST_PROJECT_SLICES
+                        .set(TEST_PROJECT_SLICES.get() + rows * (slots.len() - computed));
+                }
+                sink(output)?;
                 start = end;
             }
             Ok(())

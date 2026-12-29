@@ -510,6 +510,10 @@ impl<'a> ScanSource<'a> {
         }
     }
 
+    pub(crate) fn cold_block_count(&self) -> usize {
+        usize::try_from(self.catalog.block_count).unwrap_or(usize::MAX)
+    }
+
     pub(crate) fn cold_blocks(&self) -> super::column_catalog::BlockPages<'_> {
         self.catalog.block_pages()
     }

@@ -13,6 +13,11 @@ use crate::cpu_pool::configured_worker_limit;
 pub(crate) use crate::cpu_pool::{CpuPermit, CpuPool};
 use crate::types::{Error, Result, check_cancel, storage};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl CpuPool {
     /// A raw correlated subquery can invoke another column plan on the
     /// producer thread. It runs synchronously under the producer's permit.
@@ -98,6 +103,7 @@ impl<'a> Coordinator<'a> {
         (!self.nested && self.stop.is_none() && self.pool.has_idle_worker()).then_some(self.pool)
     }
 
+    #[cfg(test)]
     pub(super) fn with_worker<I: Send, O: Send, T>(
         &mut self,
         run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
@@ -106,7 +112,7 @@ impl<'a> Coordinator<'a> {
         self.with_worker_limit(self.pool.limit(), run, produce)
     }
 
-    fn with_worker_limit<I: Send, O: Send, T>(
+    pub(super) fn with_worker_limit<I: Send, O: Send, T>(
         &mut self,
         lanes: usize,
         run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
@@ -177,6 +183,8 @@ impl<'a> Coordinator<'a> {
                     })
                     .map_err(storage)?;
                 lanes.push(WorkerLane { supply, results });
+                #[cfg(test)]
+                SPAWNED.set(SPAWNED.get() + 1);
                 tasks.push(task);
             }
             let result = produce(

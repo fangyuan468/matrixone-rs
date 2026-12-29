@@ -876,7 +876,7 @@ fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
         ]]
     );
 
-    // 3b. Control test: unmigrated function (MD5) still triggers ScalarFallback counter.
+    // Text digests use the bound expression path.
     super::expression::reset_expr_eval_counters();
     let ctrl = session
         .execute("SELECT MD5(s) FROM t WHERE id = 1", &[], false)
@@ -885,6 +885,14 @@ fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
         ctrl.rows,
         vec![vec![Cell::Text("25aa3ee1c93cad3f274567281066dc18".into())]]
     );
+    let (native, fallback) = super::expression::expr_eval_counters();
+    assert_eq!(fallback, 0);
+    assert!(native > 0);
+    super::expression::reset_expr_eval_counters();
+    let other = session
+        .execute("SELECT HEX(s) FROM t WHERE id = 1", &[], false)
+        .unwrap();
+    assert_eq!(other.rows, vec![vec![Cell::Text("416243".into())]]);
     let (_, ctrl_fallback) = super::expression::expr_eval_counters();
     assert!(
         ctrl_fallback > 0,

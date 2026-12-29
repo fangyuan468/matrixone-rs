@@ -56,6 +56,11 @@ impl MorselScanCtx<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_SCAN_OUTPUT: RefCell<(bool,Vec<usize>)> = const { RefCell::new((false,Vec::new())) };
+}
+
 impl ScanOp {
     fn filter_chunk(
         &self,
@@ -309,6 +314,13 @@ impl ScanOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        #[cfg(test)]
+        TEST_SCAN_OUTPUT.with(|trace| {
+            trace.replace((
+                self.predicate.is_some(),
+                self.output_sources.iter().map(|s| s.1).collect(),
+            ))
+        });
         let active_filters = exec.runtime_filters.filters_for(self.scan_id);
         if active_filters.iter().any(|(_, _, rf)| rf.is_empty) {
             return Ok(());
@@ -624,16 +636,23 @@ impl ScanOp {
 
                 #[cfg(all(test, target_os = "linux"))]
                 let _cold = crate::c08_multilane_audit_tests::phases::scan_phase("cold");
-                let scan_res = exec.coordinator.borrow_mut().with_worker(
+                let scan_res = exec.coordinator.borrow_mut().with_worker_limit(
+                    source.cold_block_count(),
                     |input: ColdScanInput, peer| {
                         let reader = source.cold_reader(scan_ctx.budget)?;
                         let peer = RefCell::new(peer);
                         let peer_io = |read: &mut dyn FnMut() -> Result<()>| {
                             peer.borrow_mut().without_cpu(read)
                         };
+                        // LIMIT finishes a successful scan. Only cancellation and
+                        // errors should interrupt CPU permit reacquisition on drain.
+                        let finished = || {
+                            input.stop.load(AtomicOrdering::Acquire)
+                                || limit_stop.is_some_and(|s| s.load(AtomicOrdering::Acquire))
+                        };
                         let mut counted_worker = false;
                         while let Some(block) = next_shared_block(&peer)? {
-                            if input.stop.load(AtomicOrdering::Acquire) {
+                            if finished() {
                                 break;
                             }
                             if !counted_worker {
@@ -648,7 +667,7 @@ impl ScanOp {
                                 scan_ctx.cancel,
                                 Some(&peer_io),
                                 |morsel, io| {
-                                    if input.stop.load(AtomicOrdering::Acquire) {
+                                    if finished() {
                                         return Ok(false);
                                     }
                                     if let Some(chunk) =
@@ -661,7 +680,7 @@ impl ScanOp {
                                     Ok(true)
                                 },
                             )?;
-                            if input.stop.load(AtomicOrdering::Acquire) {
+                            if finished() {
                                 break;
                             }
                         }
@@ -769,7 +788,6 @@ impl ScanOp {
                                     },
                                 )?;
                                 if is_limit_stopped(exec) {
-                                    stop.store(true, AtomicOrdering::Release);
                                     break;
                                 }
                                 let mut worker_done = false;
@@ -778,7 +796,6 @@ impl ScanOp {
                                         Ok(chunk) => {
                                             sink(chunk)?;
                                             if is_limit_stopped(exec) {
-                                                stop.store(true, AtomicOrdering::Release);
                                                 break;
                                             }
                                         }
@@ -796,7 +813,6 @@ impl ScanOp {
                                 if next_b.is_none() {
                                     while let Some(chunk) = primary.borrow_mut().receive(&rx)? {
                                         if is_limit_stopped(exec) {
-                                            stop.store(true, AtomicOrdering::Release);
                                             break;
                                         }
                                         sink(chunk)?;

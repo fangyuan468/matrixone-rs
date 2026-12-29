@@ -14,6 +14,8 @@
 
 ### 最近已验收范围
 
+- [扫描和执行器资源](compatibility.md#execution-buffers)已在基线 `64b1bbe9` 上通过定向独立验收。覆盖直接列空值条件、投影切片、文本摘要、外排预算与游标读取。工作线程仍按任务创建，多窗口仍需容纳完整输入，桥接仍暂存完整结果。主仓同级 `matrixone-rs-evidence/kernel-debt/` 保留复验与性能对照。E-14.13 继续暂停。
+
 - [执行器、存储与视图专项](compatibility.md#executor-stability)修复同键多轮外排顺序、预算漏计、并发许可唤醒和单表视图预处理。清理旧开发库读者，保护当前快照和恢复路径。基于 `397fd2eb` 分批定向验证，原例差异逐项保留，未改变 E-14.13 停止状态及正式替代判定。
 
 - [C-08.3](benchmarks/c083-correlated-exists.md) 已通过独立验收。三入口与 SF1 结果一致，整套 Q18 变慢 2.76%，独立复测未复现，后续同序重复变慢时再查。主仓同级 `matrixone-rs-evidence/c083-review/` 保留冻结版本、复算脚本和独立验收记录。

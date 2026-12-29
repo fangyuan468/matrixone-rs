@@ -9,7 +9,7 @@ use std::sync::{
 pub(crate) struct Budget {
     limit: usize,
     used: Arc<AtomicUsize>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     peak: Arc<AtomicUsize>,
     parent: Option<Arc<Budget>>,
 }
@@ -18,6 +18,7 @@ impl Budget {
         Self {
             limit,
             used: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
             peak: Arc::new(AtomicUsize::new(0)),
             parent: None,
         }
@@ -26,6 +27,7 @@ impl Budget {
         Self {
             limit,
             used: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
             peak: Arc::new(AtomicUsize::new(0)),
             parent: Some(Arc::new(parent.clone())),
         }
@@ -59,13 +61,14 @@ impl Budget {
             .map(|parent| parent.reserve(bytes))
             .transpose()?
             .map(Box::new);
-        let before = self
+        let _before = self
             .used
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 n.checked_add(bytes).filter(|v| *v <= self.limit)
             })
             .map_err(|_| Error::resource("execution memory budget exceeded"))?;
-        self.peak.fetch_max(before + bytes, Ordering::SeqCst);
+        #[cfg(test)]
+        self.peak.fetch_max(_before + bytes, Ordering::SeqCst);
         Ok(Reservation {
             budget: self.clone(),
             bytes,
@@ -112,8 +115,11 @@ impl Reservation {
                     n.checked_add(extra).filter(|v| *v <= self.budget.limit)
                 });
             match previous {
-                Ok(before) => {
-                    self.budget.peak.fetch_max(before + extra, Ordering::SeqCst);
+                Ok(_before) => {
+                    #[cfg(test)]
+                    self.budget
+                        .peak
+                        .fetch_max(_before + extra, Ordering::SeqCst);
                 }
                 Err(_) => {
                     if let Some(parent) = &mut self.parent {
@@ -201,7 +207,6 @@ impl FlatLease {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
-    #[cfg(test)]
     pub(crate) fn slice(&self, start: usize, len: usize) -> Result<Self> {
         if start.checked_add(len).is_none_or(|end| end > self.len) {
             return Err(bad("invalid lease slice"));

@@ -1609,6 +1609,27 @@ impl DataChunk {
         });
         Ok(())
     }
+    /// Fill ignored output columns with references to contiguous input rows.
+    pub(crate) fn bind_projection_slices(
+        &mut self,
+        input: &Self,
+        start: usize,
+        slots: &[Option<SlotId>],
+    ) -> Result<()> {
+        if !self.budget.same_as(&input.budget) || slots.len() != self.columns.len() {
+            return Err(bad("projected chunk domain mismatch"));
+        }
+        for (dest, source) in self.columns.iter_mut().zip(slots) {
+            if let Some(slot) = source {
+                let Some(ChunkVector::Flat(flat)) = input.columns.get(slot.0 as usize) else {
+                    return Err(bad("invalid projection slice"));
+                };
+                *dest = ChunkVector::Flat(flat.slice(start, self.physical_len as usize)?);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn project_selected_from(
         &self,
         other: Option<&Self>,

@@ -215,6 +215,8 @@ pub(super) struct Pending {
 
 #[derive(Clone, Default)]
 struct StatementPreimages {
+    // Only reuse a validated id for byte-identical rules within this statement.
+    last_rule: Option<(Vec<u8>, u64)>,
     rows: Vec<RowPreimageKey>,
     catalog: Vec<Vec<u8>>,
 }
@@ -246,6 +248,22 @@ impl Pending {
         self.catalog_baselines
             .replace(saved.catalog_baselines.borrow().clone());
         self.statement.replace(saved.statement.borrow().clone());
+    }
+
+    fn row_rule_id(&self, bytes: Vec<u8>) -> Result<u64> {
+        let mut statement = self.statement.borrow_mut();
+        if let Some((prev, id)) = statement.as_ref().and_then(|s| s.last_rule.as_ref())
+            && *prev == bytes
+        {
+            return Ok(*id);
+        }
+        let id = decode_rule(&bytes)?.id;
+        if let Some(state) = statement.as_mut()
+            && bytes.capacity() <= 64 * 1024
+        {
+            state.last_rule = Some((bytes, id));
+        }
+        Ok(id)
     }
 
     pub(super) fn begin_statement(&self) -> Result<Statement> {
@@ -1665,7 +1683,7 @@ impl WriteTransaction {
         if key_bytes.contains(&0) {
             return Err(io::Error::other("invalid history row key"));
         }
-        let rule = decode_rule(&bytes)?;
+        let rule_id = self.history.row_rule_id(bytes)?;
         let column_old = if old.is_none() {
             let table = std::str::from_utf8(&key_bytes[..separator])
                 .map_err(|_| io::Error::other("invalid history row key"))?;
@@ -1678,7 +1696,7 @@ impl WriteTransaction {
             None
         };
         let old = old.or(column_old.as_deref());
-        let key = (rule.id, key_bytes.to_vec());
+        let key = (rule_id, key_bytes.to_vec());
         if let std::collections::btree_map::Entry::Vacant(entry) =
             self.history.rows.borrow_mut().entry(key.clone())
         {
@@ -1974,6 +1992,44 @@ mod tests {
         storage::{CATALOG, row_key},
         types::Cell,
     };
+
+    #[test]
+    fn row_rule_cache_observes_changes_and_statement_end() -> Result<()> {
+        let pending = Pending::default();
+        let rule = |id| {
+            serde_json::to_vec(&Rule {
+                id,
+                baseline: 1,
+                baseline_logical: 0,
+                schema: vec![1],
+            })
+            .unwrap()
+        };
+        for rollback in [true, false] {
+            let checkpoint = pending.begin_statement()?;
+            assert_eq!(pending.row_rule_id(rule(4))?, 4);
+            let cached = || {
+                pending
+                    .statement
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .last_rule
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .as_ptr()
+            };
+            let first = cached();
+            assert_eq!(pending.row_rule_id(rule(4))?, 4);
+            assert_eq!(first, cached());
+            assert!(pending.row_rule_id(b"bad".to_vec()).is_err());
+            assert_eq!(pending.row_rule_id(rule(5))?, 5);
+            pending.end_statement(checkpoint, rollback)?;
+            assert!(pending.statement.borrow().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn v7_catalog_statement_undo_preserves_prior_preimages() -> Result<()> {

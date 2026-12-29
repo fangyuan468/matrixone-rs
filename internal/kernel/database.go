@@ -1,22 +1,16 @@
 package kernel
 
-/*
-#include "mors.h"
-*/
-import "C"
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
-	"unsafe"
 )
 
 // MaxNativeRequestBytes includes JSON framing around SQL and parameters.
@@ -61,28 +55,27 @@ type Reply struct {
 }
 
 func call(request any, out any) error {
-	input, err := json.Marshal(request)
+	data, err := nativeBytes(request)
 	if err != nil {
 		return err
 	}
-	if len(input) > MaxNativeRequestBytes {
-		return &Error{1037, "HY001", "native request exceeds 8 MiB"}
-	}
-	buffer := C.mors_call((*C.uint8_t)(unsafe.Pointer(&input[0])), C.uint64_t(len(input)))
-	runtime.KeepAlive(input)
-	if buffer.status != 0 {
-		return errors.New("native response allocation failed")
-	}
-	defer C.mors_buffer_free(buffer.token)
-	if buffer.struct_size != C.sizeof_MorsBuffer || buffer.len > MaxResultBytes || buffer.data == nil {
-		return errors.New("invalid native response layout or size")
-	}
-	data := C.GoBytes(unsafe.Pointer(buffer.data), C.int(buffer.len))
+	return decodeReply(data, out)
+}
+
+// The wire request is immutable across every frame of the same cursor.
+func fetchRequest(handle uint64) []byte {
+	buf := make([]byte, 0, 48)
+	buf = append(buf, `{"op":"fetch","handle":`...)
+	buf = strconv.AppendUint(buf, handle, 10)
+	return append(buf, '}')
+}
+
+func decodeReply(data []byte, out any) error {
 	var envelope struct {
 		Value json.RawMessage `json:"value"`
 		Error *Error          `json:"error"`
 	}
-	if err = json.Unmarshal(data, &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
 	}
 	if envelope.Error != nil {
@@ -443,7 +436,7 @@ func (s *Session) executeTyped(ctx context.Context, sql string, preparedExecutio
 		case <-stop:
 		}
 	}()
-	result, err := typedCall(ctx, map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": false, "prepared_execution": preparedExecution, "result_format": "typed_batch"})
+	result, err := typedCall(ctx, s.handle, map[string]any{"op": "execute", "sql": sql, "params": params, "prepare": false, "prepared_execution": preparedExecution, "result_format": "typed_batch"})
 	close(stop)
 	<-done
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -563,12 +556,20 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 }
 
 func (s *Session) drain(ctx context.Context, reply *Reply) error {
+	if reply.Cursor == 0 {
+		return nil
+	}
+	fetch := fetchRequest(s.handle)
 	for reply.Cursor != 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var next Reply
-		if err := call(map[string]any{"op": "fetch", "handle": s.handle}, &next); err != nil {
+		data, err := nativeRequest(fetch)
+		if err != nil {
+			return err
+		}
+		if err := decodeReply(data, &next); err != nil {
 			return err
 		}
 		reply.Rows = append(reply.Rows, next.Rows...)
@@ -679,11 +680,11 @@ func (s *Session) adaptive(ctx context.Context, req map[string]any, stream *stre
 	if len(data) >= 8 && string(data[:8]) == "MORSBCH1" {
 		stream.used = true
 		s.typedHits.Add(1)
-		return consumeTyped(ctx, req, data, stream)
+		return consumeTyped(ctx, s.handle, req, data, stream)
 	}
 	s.jsonHits.Add(1)
 	var envelope struct{ Value *Reply }
-	if err = json.Unmarshal(data, &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return out, err
 	}
 	if envelope.Value == nil {

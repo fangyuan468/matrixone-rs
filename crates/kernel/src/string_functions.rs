@@ -765,7 +765,7 @@ pub(crate) fn append(result: &mut String, value: &str) -> Result<()> {
 // Fixed MO func_unary.go::Md5/SHA1Func and func_binary.go::SHA2Func use
 // standard digests over the converted bytes and lowercase hex, returning
 // VARCHAR. RustCrypto supplies the algorithms; no authentication state is used.
-fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
+pub(crate) fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
     use sha1::Digest;
     // Bound one non-interruptible hash to the existing expression byte budget.
     if value.len() > MAX_RESULT {
@@ -781,7 +781,7 @@ fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
             512 => format!("{:x}", sha2::Sha512::digest(value)),
             _ => return Ok(Cell::Null),
         },
-        _ => unreachable!("validated digest function"),
+        _ => return Err(bad("invalid digest function")),
     };
     Ok(Cell::Text(result))
 }

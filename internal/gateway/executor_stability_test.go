@@ -533,3 +533,16 @@ func TestVectorKeysAndDecimalsAcrossMySQLEntries(t *testing.T) {
 		checkStabilityEntries(t, c, read, "1", [][]any{{"[0, 1]"}}, 0)
 	}
 }
+
+func TestScanProjectionAcrossMySQLEntries(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	joinExec(t, c, "CREATE TABLE projected(id INT PRIMARY KEY, s VARCHAR(64), tag VARCHAR(12))")
+	joinExec(t, c, "INSERT INTO projected VALUES (1,'abc',NULL),(2,NULL,'B'),(3,'','C')")
+	checkStabilityEntries(t, c, "SELECT s, id, s AS again, MD5(s) AS d, SHA1(s) AS h FROM projected WHERE id>=? ORDER BY id", "1", [][]any{
+		{"abc", "1", "abc", "900150983cd24fb0d6963f7d28e17f72", "a9993e364706816aba3e25717850c26c9cd0d89d"},
+		{nil, "2", nil, nil, nil},
+		{"", "3", "", "d41d8cd98f00b204e9800998ecf8427e", "da39a3ee5e6b4b0d3255bfef95601890afd80709"},
+	}, 0)
+	checkStabilityEntries(t, c, "SELECT tag,id,tag AS again FROM projected WHERE s IS NULL AND id>=? ORDER BY id", "1", [][]any{{"B", "2", "B"}}, 0)
+	checkStabilityEntries(t, c, "/* prepared */ SELECT id,MD5(s) AS d FROM projected WHERE tag IS NULL AND id>=?", "4", nil, 0)
+}

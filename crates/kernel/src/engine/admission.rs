@@ -126,7 +126,6 @@ impl Engine {
         if !shared {
             gate.waiting_exclusive += 1;
         }
-        let mut poll_ms = 2u64;
         let admitted = loop {
             if let Err(error) = check_cancel(cancel).and_then(|()| check_cancel(&self.stopped)) {
                 break Err(error);
@@ -160,8 +159,9 @@ impl Engine {
                     "Lock wait timeout exceeded; try restarting transaction",
                 ));
             }
-            let slice = (timeout - elapsed).min(Duration::from_millis(poll_ms));
-            poll_ms = (poll_ms * 2).min(50);
+            // Releases, stop and Engine::cancel notify under the gate. Keep
+            // the same upper bound for callers that only set the atomic flag.
+            let slice = (timeout - elapsed).min(Duration::from_millis(50));
             match crate::lock_order::OrderedMutex::wait_timeout(&self.write_available, gate, slice)
             {
                 Ok((next, _)) => gate = next,
@@ -173,7 +173,9 @@ impl Engine {
         };
         if !shared {
             gate.waiting_exclusive -= 1;
-            self.write_available.notify_all();
+            if admitted.is_err() && gate.waiting_exclusive == 0 {
+                self.write_available.notify_all();
+            }
         }
         drop(gate);
         admitted?;

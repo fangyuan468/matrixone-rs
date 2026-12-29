@@ -522,7 +522,7 @@ fn external_sort_reserves_actual_record_sizes_for_wide_runs() {
         return;
     }
     use crate::sort::SortDirection;
-    let (guard, parent) = S2aTestGuards::new("wide-merge", 256 * 1024);
+    let (guard, parent) = S2aTestGuards::new("wide-merge", 384 * 1024);
     std::fs::create_dir(&guard.dir).unwrap();
     spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
     let cancel = AtomicBool::new(false);
@@ -541,8 +541,11 @@ fn external_sort_reserves_actual_record_sizes_for_wide_runs() {
             )
             .unwrap();
         }
-        // One row per run, minus each on-disk length prefix.
-        let required = runs.total_bytes() - 4 * runs.run_count();
+        // Serialized bytes plus the decoded text, both cells and heap/reader slots.
+        let required = runs.total_bytes() - 4 * runs.run_count()
+            + 65537
+            + 87234
+            + 2 * (2 * size_of::<Cell>() + spill::merge_metadata_bytes());
         let budget = Budget::with_parent(required - usize::from(short), &parent);
         let mut n = 0;
         let result = runs.merge_into(&[asc], &budget, &cancel, |row| {
@@ -1364,5 +1367,103 @@ fn vector_arithmetic_borrows_typed_columns_including_decimal64() {
     exec(&mut s, "SELECT a+'[1,1]' FROM vec WHERE id=1");
     assert_eq!(TEST_VECTOR_ARITHMETIC_ROWS.get(), 0);
     assert!(expr_eval_counters().1 > 0);
+    assert_eq!(parent.used(), 0);
+}
+
+#[test]
+fn external_sort_charges_encoding_before_writing() {
+    if crate::exec_guard::ran_in_resource_process() {
+        return;
+    }
+    let (guard, parent) = S2aTestGuards::new("encode-budget", 65536);
+    std::fs::create_dir(&guard.dir).unwrap();
+    spill::TEST_SPILL_ROOT.with(|slot| slot.replace(Some(guard.dir.clone())));
+    let mut runs = spill::ExternalSortRuns::new().unwrap();
+    let wide = [Cell::Text("a".repeat(70000))];
+    let error = runs
+        .write_run(
+            [(&[Cell::Null][..], &wide[..])],
+            &parent,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    drop(runs);
+    assert_eq!(parent.used(), 0);
+    assert_eq!(spill::spill_used_bytes(), 0);
+    assert_eq!(std::fs::read_dir(&guard.dir).unwrap().count(), 0);
+}
+
+#[test]
+fn scan_projects_slots_and_borrows_contiguous_mixed_columns() {
+    use super::pipeline::{TEST_PROJECT_COPIES, TEST_PROJECT_SLICES};
+    use crate::execute::scheduler::SPAWNED;
+    let (guard, parent) = S2aTestGuards::new("borrowed-projection", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    exec(
+        &mut session,
+        "CREATE TABLE projected (id INT PRIMARY KEY, s VARCHAR(32), tag VARCHAR(32))",
+    );
+    exec(
+        &mut session,
+        "INSERT INTO projected VALUES (1,'a',NULL),(2,NULL,'b'),(3,'c',NULL)",
+    );
+    SPAWNED.set(0);
+    TEST_PROJECT_COPIES.set(0);
+    TEST_PROJECT_SLICES.set(0);
+    let q = "SELECT s,id,s,MD5(s) FROM projected";
+    let hot = exec(&mut session, q);
+    assert_eq!(hot.rows.len(), 3);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert!(!trace.borrow().0));
+    assert_eq!(TEST_PROJECT_COPIES.get(), 0);
+    assert_eq!(TEST_PROJECT_SLICES.get(), 9);
+    assert_eq!(SPAWNED.get(), 0);
+    let repeated = exec(&mut session, "SELECT s,id,s FROM projected");
+    assert_eq!(
+        repeated.rows[0],
+        vec![Cell::Text("a".into()), Cell::Int(1), Cell::Text("a".into())]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (false, vec![0, 1])));
+    let sparse = exec(
+        &mut session,
+        "SELECT s,id,s,MD5(s) FROM projected WHERE tag IS NULL",
+    );
+    assert_eq!(sparse.rows, vec![hot.rows[0].clone(), hot.rows[2].clone()]);
+    assert_eq!(TEST_PROJECT_COPIES.get(), 6);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert!(trace.borrow().0));
+    assert_eq!(SPAWNED.get(), 0);
+    seal_blocks(&engine, "default.projected", 1);
+    assert_eq!(
+        exec(
+            &mut session,
+            "SELECT s,id,s,MD5(s) FROM projected ORDER BY id"
+        )
+        .rows,
+        hot.rows
+    );
+    if crate::cpu_pool::effective_worker_limit() > 1 {
+        assert!(SPAWNED.get() > 0);
+    }
+    let nulls = exec(
+        &mut session,
+        "SELECT tag,id,tag FROM projected WHERE s IS NULL",
+    );
+    assert_eq!(
+        nulls.rows,
+        vec![vec![
+            Cell::Text("b".into()),
+            Cell::Int(2),
+            Cell::Text("b".into())
+        ]]
+    );
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert_eq!(*trace.borrow(), (true, vec![2, 0, 2])));
+    let negative = exec(
+        &mut session,
+        "SELECT id FROM projected WHERE LOWER(s) IS NULL",
+    );
+    assert_eq!(negative.rows, vec![vec![Cell::Int(2)]]);
+    scan::TEST_SCAN_OUTPUT.with(|trace| assert!(!trace.borrow().0));
     assert_eq!(parent.used(), 0);
 }
