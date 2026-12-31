@@ -308,7 +308,7 @@ fn read_point_cold_object_survives_expiry_while_query_is_cancelled() {
             check_cancel(&self.cancel)?;
             Ok(ChunkAction::Consumed)
         }
-        fn drain_rows(&mut self, _: &mut Vec<Vec<Cell>>) -> Result<()> {
+        fn drain_rows(&mut self, _: &mut Reply) -> Result<()> {
             unreachable!("the cancelled sink must not drain")
         }
     }

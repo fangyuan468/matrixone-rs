@@ -685,21 +685,17 @@ pub(crate) fn comparison_operand(column: &Kind, peer: &Expr, peer_kind: &Kind) -
     if column.is_integer()
         && let Some(value) = crate::string_functions::binary_number(peer)
     {
-        crate::numeric_cast::cast(
-            value?,
-            if *column == Kind::Uint64 {
-                &Kind::Uint64
-            } else {
-                &Kind::Int
-            },
-        )?;
+        crate::numeric_cast::cast(value?, &column.integer_comparison_type())?;
     }
     if column.is_integer() && *column != Kind::Uint64 {
         match peer {
             Expr::Nested(inner) => return comparison_operand(column, inner, peer_kind),
             Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
                 // Constant coercions must also fail for an empty table.
-                crate::numeric_cast::cast(Cell::Text(value.clone()), &Kind::Int)?;
+                crate::numeric_cast::cast(
+                    Cell::Text(value.clone()),
+                    &column.integer_comparison_type(),
+                )?;
             }
             _ => {}
         }

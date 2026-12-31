@@ -346,7 +346,7 @@ impl PhysicalPlan {
                         if resume_row > count {
                             return Err(crate::types::bad("invalid column result resume row"));
                         }
-                        cs.drain_rows(&mut reply.rows)?;
+                        cs.drain_rows(&mut reply)?;
                         column_sink = None;
                         reply.timestamps_displayed = true;
                         start = resume_row;
@@ -355,9 +355,25 @@ impl PhysicalPlan {
             }
             for row in start..count {
                 check_cancel(cancel)?;
+                if sink.is_none() {
+                    reply.reserve_native_row(width)?;
+                }
                 let mut out = Vec::with_capacity(width);
                 for col in 0..width {
-                    let mut cell = chunk.value(SlotId(col as u16), row)?.into_cell();
+                    let value = chunk.value(SlotId(col as u16), row)?;
+                    if sink.is_none() {
+                        use crate::batch::BatchValue;
+                        let size = match value {
+                            BatchValue::Decimal(value) => {
+                                value.formatted_len().unwrap_or(usize::MAX)
+                            }
+                            BatchValue::DateDays(_) => 10,
+                            BatchValue::DateTimeMicros(_) | BatchValue::TimestampMicros(_) => 26,
+                            other => other.payload_bytes(),
+                        };
+                        reply.reserve_native_cell(size)?;
+                    }
+                    let mut cell = value.into_cell();
                     if reply.timestamps_displayed
                         && let Some(z) = zone
                         && let crate::types::Cell::Timestamp(v) = &mut cell

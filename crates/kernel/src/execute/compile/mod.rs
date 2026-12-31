@@ -36,6 +36,14 @@ pub(super) use subquery::{describe_subquery_for_row, projection_nulls};
 pub(super) struct TableMask(Vec<u64>);
 
 impl TableMask {
+    pub(super) fn for_sources(count: usize) -> Self {
+        let mut mask = Self::default();
+        for i in 0..count {
+            mask.insert(i);
+        }
+        mask
+    }
+
     pub(super) fn single(idx: usize) -> Self {
         let mut m = Self::default();
         m.insert(idx);

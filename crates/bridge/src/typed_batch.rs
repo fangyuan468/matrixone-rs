@@ -14,7 +14,7 @@ pub(crate) fn interrupt_after_chunk(flag: std::sync::Arc<std::sync::atomic::Atom
 }
 #[cfg(test)]
 use serde_json::{Value, json};
-pub(crate) use sink::{PendingBytesGuard, TypedBatchSink, read_spilled_frame};
+pub(crate) use sink::{TypedBatchSink, read_spilled_frame};
 #[cfg(test)]
 pub(crate) use sink::{pending_typed_bytes, reserve_pending_typed_bytes_for_test};
 type Result<T> = std::result::Result<T, &'static str>;
@@ -314,13 +314,16 @@ fn check_integer(column: &Column, v: i64) -> std::result::Result<(), Error> {
     }
     Ok(())
 }
-fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Error> {
-    let cols = reply.columns.len();
+pub(crate) fn batch_prefix(
+    columns: &[Column],
+    rows: &[Vec<Cell>],
+    preflight: bool,
+) -> std::result::Result<usize, Error> {
+    let cols = columns.len();
     if !(1..=4096).contains(&cols) {
         return Err(Error::new(1037, "HY001", "invalid typed column count"));
     }
-    let kinds = reply
-        .columns
+    let kinds = columns
         .iter()
         .map(wire_column)
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -331,7 +334,7 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
     if overhead(cols, vars, 0) > FRAME_LIMIT {
         return Err(too_large());
     }
-    for (i, row) in reply.rows.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
         // Admission checks each row in isolation before exposing the schema.
         let count = if preflight { 1 } else { i + 1 };
         if count > CELL_LIMIT / cols {
@@ -350,9 +353,9 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
             }
             let wc = kinds[j];
             if preflight && let Cell::Int(v) = cell {
-                check_integer(&reply.columns[j], *v)?;
+                check_integer(&columns[j], *v)?;
             }
-            let bytes = cell_payload(&reply.columns[j], wc.kind, wc.dim, cell.into())?.len();
+            let bytes = cell_payload(&columns[j], wc.kind, wc.dim, cell.into())?.len();
             sizes[j] = if preflight { bytes } else { sizes[j] + bytes };
             total += bytes;
             if sizes[j] > COLUMN_LIMIT {
@@ -368,7 +371,7 @@ fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Er
             };
         }
     }
-    Ok(reply.rows.len())
+    Ok(rows.len())
 }
 
 fn adaptive_schema(columns: &[Column]) -> bool {
@@ -381,11 +384,12 @@ pub(crate) fn can_stream_reply(reply: &Reply) -> bool {
         && adaptive_schema(&reply.columns)
         && encode_schema(reply).is_ok_and(|s| s.len() <= FRAME_LIMIT)
         && validate_reply(reply).is_ok()
-        && batch_prefix(reply, true).is_ok()
+        && batch_prefix(&reply.columns, &reply.rows, true).is_ok()
 }
 
+#[cfg(test)]
 pub(crate) fn detach_typed_batch(reply: &mut Reply) -> std::result::Result<Option<Reply>, Error> {
-    let count = batch_prefix(reply, false)?;
+    let count = batch_prefix(&reply.columns, &reply.rows, false)?;
     Ok((count < reply.rows.len()).then(|| {
         let mut rest = Reply::default();
         rest.columns = reply.columns.clone();
@@ -394,17 +398,25 @@ pub(crate) fn detach_typed_batch(reply: &mut Reply) -> std::result::Result<Optio
     }))
 }
 
+#[cfg(test)]
 pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u8>, Error> {
-    let rows = reply.rows.len();
-    let cols = reply.columns.len();
+    encode_batch_rows(&reply.columns, &reply.rows, seq)
+}
+
+pub(crate) fn encode_batch_rows(
+    columns: &[Column],
+    values: &[Vec<Cell>],
+    seq: u64,
+) -> std::result::Result<Vec<u8>, Error> {
+    let rows = values.len();
+    let cols = columns.len();
     if !(1..=4096).contains(&cols) || rows > CELL_LIMIT / cols {
         return Err(Error::new(1037, "HY001", "invalid typed batch shape"));
     }
     let mut p = Vec::new();
     p.extend_from_slice(&(rows as u32).to_le_bytes());
     p.extend_from_slice(&(cols as u32).to_le_bytes());
-    for col in 0..cols {
-        let column = &reply.columns[col];
+    for (col, column) in columns.iter().enumerate() {
         let wc = wire_column(column)?;
         let (kind, dim) = (wc.kind, wc.dim);
         p.push(kind);
@@ -416,7 +428,7 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
             offsets.reserve(rows + 1);
             offsets.push(0u32);
         }
-        for (r, row) in reply.rows.iter().enumerate() {
+        for (r, row) in values.iter().enumerate() {
             match row.get(col) {
                 Some(Cell::Null) => bitmap[r / 8] |= 1 << (r % 8),
                 Some(cell) => cell_payload(column, kind, dim, cell.into())?.append_to(&mut data)?,
@@ -851,7 +863,7 @@ mod encoder_tests {
         let mut r = single("text", Cell::Text("x".repeat(60000)));
         r.rows.resize(100, r.rows[0].clone());
         // JSON fits in one response but cannot determine typed payload limits.
-        assert!(r.detach_continuation().unwrap().is_none());
+        assert!(serde_json::to_vec(&r).unwrap().len() + 10 <= FRAME_LIMIT);
         assert_eq!(encode_batch(&r, 1).unwrap_err().code, 1037);
         let rest = detach_typed_batch(&mut r).unwrap().unwrap();
         assert_eq!(r.rows.len(), 69);

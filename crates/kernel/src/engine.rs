@@ -4,7 +4,7 @@ use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, TENANTS, View, tenant_key};
 pub use crate::types::{
     Cell, Column, Error, MAX_NATIVE_REQUEST, MAX_REQUEST, MAX_RESPONSE, MAX_RESULT,
-    MAX_SQL_REQUEST, Reply, Result,
+    MAX_SQL_REQUEST, NATIVE_RESULT_BYTES, Reply, Result, ResultMemory, with_native_result_memory,
 };
 use crate::types::{Kind, check_cancel, storage};
 use serde::Deserialize;

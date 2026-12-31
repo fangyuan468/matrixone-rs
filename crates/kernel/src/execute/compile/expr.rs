@@ -1875,7 +1875,14 @@ pub(super) fn compile_bound_predicate_fast(
                 }
                 (None, None) => return None,
             };
-            if !same_comparison_domain(l.kind(), r.kind())
+            let integer_text = |text: &BoundExpr, peer: &BoundExpr| {
+                text.kind().is_text()
+                    && peer.kind().is_integer()
+                    && (*peer.kind() != Kind::Uint64 || !matches!(text, BoundExpr::Const(_)))
+            };
+            if !(same_comparison_domain(l.kind(), r.kind())
+                || integer_text(&l, &r)
+                || integer_text(&r, &l))
                 || !supported_key_kind(l.kind())
                 || !supported_key_kind(r.kind())
                 || matches!(l.kind(), Kind::Decimal(39.., _))

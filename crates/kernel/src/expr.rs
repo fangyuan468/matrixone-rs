@@ -287,6 +287,18 @@ fn comparison_value_cached(
     context: EvalContext<'_>,
     cached: &mut Option<Cell>,
 ) -> Result<Cell> {
+    let other_kind = crate::bind::validate_expr_in(other, schema, context)?;
+    comparison_value_for_kind(expr, &other_kind, schema, row, context, cached)
+}
+
+pub(crate) fn comparison_value_for_kind(
+    expr: &Expr,
+    other_kind: &Kind,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+    cached: &mut Option<Cell>,
+) -> Result<Cell> {
     let mut value = || -> Result<Cell> {
         if let Some(value) = cached.as_ref() {
             return Ok(value.clone());
@@ -295,64 +307,41 @@ fn comparison_value_cached(
         *cached = Some(result.clone());
         Ok(result)
     };
-    let other_kind = crate::bind::validate_expr_in(other, schema, context)?;
-    if crate::bind::validate_expr_in(expr, schema, context)? == Kind::Json
-        && (other_kind.is_text() || other_kind.is_number() || other_kind == Kind::Json)
+    let expr_kind = crate::bind::validate_expr_in(expr, schema, context)?;
+    if expr_kind == Kind::Json
+        && (other_kind.is_text() || other_kind.is_number() || *other_kind == Kind::Json)
     {
-        return crate::json::comparison(value()?, &other_kind);
+        return crate::json::comparison(value()?, other_kind);
     }
-    if matches!(other_kind, Kind::Bool) {
+    if *other_kind == Kind::Bool {
         return crate::boolean::comparison(value()?);
     }
-    if matches!(other_kind, Kind::Uint64)
-        && let Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) =
-            expr
-    {
-        return value.trim().parse::<u64>().map(Cell::UInt).map_err(|_| {
-            Error::unsupported("unsigned integer text comparison is not implemented")
-        });
-    }
-    if other_kind.is_integer()
-        && let Some(number) = crate::string_functions::binary_number(expr)
-    {
-        return crate::numeric_cast::cast(
-            number?,
-            if other_kind == Kind::Uint64 {
-                &Kind::Uint64
-            } else {
-                &Kind::Int
-            },
-        );
-    }
-    if other_kind.is_integer()
-        && matches!(
-            crate::bind::validate_expr_in(expr, schema, context)?,
-            Kind::Text | Kind::Char(_) | Kind::Varchar(_)
-        )
-    {
-        return crate::numeric_cast::cast(
-            value()?,
-            if other_kind == Kind::Uint64 {
-                &Kind::Uint64
-            } else {
-                &Kind::Int
-            },
-        );
+    if other_kind.is_integer() {
+        if let Some(number) = crate::string_functions::binary_number(expr) {
+            return crate::numeric_cast::cast(number?, &other_kind.integer_comparison_type());
+        }
+        if expr_kind.is_text() {
+            let literal = matches!(
+                expr,
+                Expr::Value(Value::SingleQuotedString(_) | Value::DoubleQuotedString(_))
+            );
+            return comparison_integer_text(value()?, other_kind, literal);
+        }
     }
     if matches!(other_kind, Kind::Date) {
         return crate::date::comparison(value()?);
     }
     if let Kind::DateTime(scale) = other_kind {
-        return crate::datetime::comparison(value()?, scale);
+        return crate::datetime::comparison(value()?, *scale);
     }
     if let Kind::Timestamp(scale) = other_kind {
-        return crate::timestamp::comparison(value()?, scale, context.time_zone);
+        return crate::timestamp::comparison(value()?, *scale, context.time_zone);
     }
     if let Kind::Time(scale) = other_kind {
         if let Some(literal) = crate::decimal::literal(expr) {
-            return crate::time::comparison(Cell::Decimal(literal), scale);
+            return crate::time::comparison(Cell::Decimal(literal), *scale);
         }
-        return crate::time::comparison(value()?, scale);
+        return crate::time::comparison(value()?, *scale);
     }
     if matches!(other_kind, Kind::Decimal(..)) {
         if let Some(value) = crate::decimal::comparison_literal(expr)? {
@@ -365,6 +354,22 @@ fn comparison_value_cached(
         }
     }
     value()
+}
+
+pub(crate) fn comparison_integer_text(
+    value: Cell,
+    peer: &Kind,
+    quoted_literal: bool,
+) -> Result<Cell> {
+    if quoted_literal
+        && *peer == Kind::Uint64
+        && let Cell::Text(text) = &value
+    {
+        return text.trim().parse::<u64>().map(Cell::UInt).map_err(|_| {
+            Error::unsupported("unsigned integer text comparison is not implemented")
+        });
+    }
+    crate::numeric_cast::cast(value, &peer.integer_comparison_type())
 }
 
 fn floating_literal(expr: &Expr) -> bool {
@@ -3487,6 +3492,20 @@ pub(crate) fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &st
     }
 }
 
+// A text key can constrain only a textual comparison. A numeric comparison
+// also matches other spellings of the same number (e.g. '01' and '1').
+fn equality_key_value(expr: &Expr, field: &Field, context: EvalContext<'_>) -> Option<Cell> {
+    if contains_volatile_scalar(expr) {
+        return None;
+    }
+    let source_kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
+    if field.kind.is_text() && !source_kind.is_text() {
+        return None;
+    }
+    let value = comparison_value_for_kind(expr, &field.kind, None, &[], context, &mut None).ok()?;
+    crate::schema::coerce(value, field).ok()
+}
+
 // A conservative access-path choice; the original predicate is always rechecked.
 pub(crate) fn primary_key_prefix(
     selection: Option<&Expr>,
@@ -3525,12 +3544,9 @@ pub(crate) fn primary_key_prefix(
                 let Expr::Identifier(name) = crate::bind::unparenthesized(column) else {
                     continue;
                 };
-                if crate::schema::name_eq(&name.value, &schema.fields[primary].name)
-                    && !contains_volatile_scalar(expression)
-                {
-                    value = eval(expression, None, &[], context).ok().and_then(|value| {
-                        crate::schema::coerce(value, &schema.fields[primary]).ok()
-                    });
+                let field = &schema.fields[primary];
+                if crate::schema::name_eq(&name.value, &field.name) {
+                    value = equality_key_value(expression, field, context);
                     break;
                 }
             }
@@ -3611,8 +3627,7 @@ pub(crate) fn secondary_lookup(
             if !integer_literal(expression) {
                 return None;
             }
-            let value = eval(expression, None, &[], context).ok()?;
-            return crate::schema::coerce(value, field).ok();
+            return equality_key_value(expression, field, context);
         }
         if field.kind.is_text()
             && let Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) =

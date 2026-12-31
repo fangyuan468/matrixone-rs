@@ -4,65 +4,19 @@ use mors_kernel::engine::{
     ChunkAction, ColumnChunkView, ColumnResultSink, Result as KernelResult, TemporaryFile,
     format_date_days, format_fixed_decimal,
 };
+use mors_kernel::engine::{NATIVE_RESULT_BYTES, ResultMemory};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-const MAX_PENDING_TYPED_BYTES: usize = 128 * 1024 * 1024;
-static PENDING_TYPED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 pub(crate) fn pending_typed_bytes() -> usize {
-    PENDING_TYPED_BYTES.load(Ordering::Acquire)
+    ResultMemory::used()
 }
 
 #[cfg(test)]
-pub(crate) fn reserve_pending_typed_bytes_for_test(bytes: usize) -> PendingBytesGuard {
-    let mut guard = PendingBytesGuard::default();
+pub(crate) fn reserve_pending_typed_bytes_for_test(bytes: usize) -> ResultMemory {
+    let mut guard = ResultMemory::default();
     guard.try_reserve(bytes).unwrap();
     guard
-}
-
-#[derive(Default)]
-pub(crate) struct PendingBytesGuard {
-    bytes: usize,
-}
-
-impl PendingBytesGuard {
-    pub(crate) fn try_reserve(&mut self, add: usize) -> KernelResult<()> {
-        if add == 0 {
-            return Ok(());
-        }
-        PENDING_TYPED_BYTES
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(add)
-                    .filter(|next| *next <= MAX_PENDING_TYPED_BYTES)
-            })
-            .map_err(|_| Error::new(1037, "HY001", "typed result buffer limit exceeded"))?;
-        self.bytes = self.bytes.saturating_add(add);
-        Ok(())
-    }
-
-    pub(crate) fn release(&mut self, sub: usize) {
-        let drop_bytes = sub.min(self.bytes);
-        if drop_bytes > 0 {
-            PENDING_TYPED_BYTES.fetch_sub(drop_bytes, Ordering::AcqRel);
-            self.bytes -= drop_bytes;
-        }
-    }
-
-    fn release_all(&mut self) {
-        let drop_bytes = self.bytes;
-        if drop_bytes > 0 {
-            PENDING_TYPED_BYTES.fetch_sub(drop_bytes, Ordering::AcqRel);
-            self.bytes = 0;
-        }
-    }
-}
-
-impl Drop for PendingBytesGuard {
-    fn drop(&mut self) {
-        self.release_all();
-    }
 }
 
 // Formatted values live in reusable column scratch, all other slices borrow the chunk.
@@ -130,7 +84,7 @@ pub(crate) struct TypedBatchSink {
     batch_rows: usize,
     total: usize,
     finished: VecDeque<Vec<u8>>,
-    pending_bytes: PendingBytesGuard,
+    pending_bytes: ResultMemory,
     pending_limit_exceeded: bool,
     spill: Option<TemporaryFile>,
     spilled_batches: usize,
@@ -140,7 +94,7 @@ pub(crate) struct TypedBatchSink {
 type FinishedTypedBatch = (
     Vec<u8>,
     VecDeque<Vec<u8>>,
-    PendingBytesGuard,
+    ResultMemory,
     Option<TemporaryFile>,
     usize,
 );
@@ -166,6 +120,21 @@ impl TypedBatchSink {
         self.sequence += 1;
         let seq = self.sequence;
         let size = self.total + overhead(self.batch.len(), self.vars, self.batch_rows);
+        let spill = self.spill.is_some()
+            || self.pending_bytes.bytes().saturating_add(size) > NATIVE_RESULT_BYTES;
+        if spill && self.adaptive {
+            self.pending_limit_exceeded = true;
+            return Err(Error::new(
+                1037,
+                "HY001",
+                "typed result buffer limit exceeded",
+            ));
+        }
+        if !spill {
+            self.pending_bytes.try_reserve(size).inspect_err(|_| {
+                self.pending_limit_exceeded = true;
+            })?;
+        }
         let mut out = frame_header(2, seq, size - 49);
         out.extend_from_slice(&(self.batch_rows as u32).to_le_bytes());
         out.extend_from_slice(&(self.batch.len() as u32).to_le_bytes());
@@ -173,23 +142,9 @@ impl TypedBatchSink {
             col.seal(&mut out)
         }
         debug_assert_eq!(out.len(), size);
-        if self.spill.is_some() {
-            self.write_spilled_frame(&out)?;
-        } else if self.pending_bytes.bytes.saturating_add(size) > MAX_PENDING_TYPED_BYTES {
-            if self.adaptive {
-                self.pending_limit_exceeded = true;
-                return Err(Error::new(
-                    1037,
-                    "HY001",
-                    "typed result buffer limit exceeded",
-                ));
-            }
+        if spill {
             self.write_spilled_frame(&out)?;
         } else {
-            if let Err(error) = self.pending_bytes.try_reserve(size) {
-                self.pending_limit_exceeded = true;
-                return Err(error);
-            }
             self.finished.push_back(out);
         }
         self.batch_rows = 0;
@@ -376,18 +331,19 @@ impl ColumnResultSink for TypedBatchSink {
         }
         Ok(ChunkAction::Consumed)
     }
-    fn drain_rows(&mut self, rows: &mut Vec<Vec<Cell>>) -> KernelResult<()> {
+    fn drain_rows(&mut self, reply: &mut Reply) -> KernelResult<()> {
         #[cfg(test)]
         DRAIN_PREFIX.set((self.finished.len(), self.batch_rows));
         if self.batch_rows != 0 {
             self.seal_batch()?;
         }
-        for frame in self.finished.drain(..) {
-            self.pending_bytes.release(frame.len());
-            restore(&frame, &self.columns, rows).map_err(|msg| Error::new(1105, "HY000", msg))?;
-        }
-        self.pending_bytes.release_all();
         self.batch.clear();
+        for frame in self.finished.drain(..) {
+            restore(&frame, &self.columns, reply)?;
+            let len = frame.len();
+            drop(frame);
+            self.pending_bytes.release(len);
+        }
         self.active = false;
         Ok(())
     }
@@ -436,33 +392,44 @@ pub(crate) fn read_spilled_frame(file: &mut TemporaryFile) -> KernelResult<Optio
 }
 
 // Only our own sealed frames are read here. Fixed-width NULLs consume no bytes.
-fn restore(frame: &[u8], columns: &[Column], rows: &mut Vec<Vec<Cell>>) -> Result<()> {
+fn restore_error(message: &str) -> Error {
+    Error::new(1105, "HY000", message)
+}
+
+fn restore(frame: &[u8], columns: &[Column], reply: &mut Reply) -> KernelResult<()> {
     let mut input = Reader(frame);
-    input.take(49)?;
-    let count = input.size()?;
-    if input.size()? != columns.len() {
-        return Err("typed restore width");
+    input.take(49).map_err(restore_error)?;
+    let count = input.size().map_err(restore_error)?;
+    if input.size().map_err(restore_error)? != columns.len() {
+        return Err(restore_error("typed restore width"));
     }
-    let start = rows.len();
-    rows.resize_with(start + count, || Vec::with_capacity(columns.len()));
+    reply.reserve_restored_row_bytes(count, columns.len())?;
+    let start = reply.rows.len();
+    reply
+        .rows
+        .resize_with(start + count, || Vec::with_capacity(columns.len()));
     for c in columns {
-        let kind = input.byte()?;
-        let dim = input.size()?;
-        let n = input.size()?;
-        let bitmap = input.take(n)?;
-        let len = input.long()? as usize;
+        let kind = input.byte().map_err(restore_error)?;
+        let dim = input.size().map_err(restore_error)?;
+        let n = input.size().map_err(restore_error)?;
+        let bitmap = input.take(n).map_err(restore_error)?;
+        let len = input.long().map_err(restore_error)? as usize;
         let mut offsets = Reader(if variable(kind) {
-            input.take(4 * (count + 1))?
+            input.take(4 * (count + 1)).map_err(restore_error)?
         } else {
             &[]
         });
-        let mut data = Reader(input.take(len)?);
-        let mut prev = if variable(kind) { offsets.size()? } else { 0 };
-        for (i, row) in rows[start..].iter_mut().enumerate() {
+        let mut data = Reader(input.take(len).map_err(restore_error)?);
+        let mut prev = if variable(kind) {
+            offsets.size().map_err(restore_error)?
+        } else {
+            0
+        };
+        for i in 0..count {
             let null = bitmap[i / 8] & (1 << (i % 8)) != 0;
             let bytes = if variable(kind) {
-                let end = offsets.size()?;
-                let b = data.take(end - prev)?;
+                let end = offsets.size().map_err(restore_error)?;
+                let b = data.take(end - prev).map_err(restore_error)?;
                 prev = end;
                 b
             } else {
@@ -473,38 +440,49 @@ fn restore(frame: &[u8], columns: &[Column], rows: &mut Vec<Vec<Cell>>) -> Resul
                     .map(str::to_owned)
                     .map_err(|_| "typed restore utf8")
             };
-            row.push(if null {
+            if !null {
+                let bytes = match kind {
+                    4..=7 | 9..=11 => bytes.len(),
+                    12 => dim * size_of::<f32>(),
+                    13 => dim * size_of::<f64>(),
+                    _ => 0,
+                };
+                reply.reserve_restored_payload(bytes)?;
+            }
+            reply.rows[start + i].push(if null {
                 Cell::Null
             } else {
                 match kind {
-                    1 => Cell::Int(i64::from_le_bytes(data.bytes()?)),
-                    2 if c.kind == "uint64" => Cell::UInt(data.long()?),
-                    2 => Cell::Int(i64::from_le_bytes(data.bytes()?)),
-                    3 => Cell::Float(f64::from_le_bytes(data.bytes()?)),
-                    4 => Cell::Decimal(text()?),
-                    5 => Cell::Date(text()?),
-                    6 => Cell::DateTime(text()?),
-                    7 => Cell::Timestamp(text()?),
-                    8 => Cell::Time(i64::from_le_bytes(data.bytes()?)),
-                    9 => Cell::Text(text()?),
-                    10 => Cell::Json(text()?),
+                    1 => Cell::Int(i64::from_le_bytes(data.bytes().map_err(restore_error)?)),
+                    2 if c.kind == "uint64" => Cell::UInt(data.long().map_err(restore_error)?),
+                    2 => Cell::Int(i64::from_le_bytes(data.bytes().map_err(restore_error)?)),
+                    3 => Cell::Float(f64::from_le_bytes(data.bytes().map_err(restore_error)?)),
+                    4 => Cell::Decimal(text().map_err(restore_error)?),
+                    5 => Cell::Date(text().map_err(restore_error)?),
+                    6 => Cell::DateTime(text().map_err(restore_error)?),
+                    7 => Cell::Timestamp(text().map_err(restore_error)?),
+                    8 => Cell::Time(i64::from_le_bytes(data.bytes().map_err(restore_error)?)),
+                    9 => Cell::Text(text().map_err(restore_error)?),
+                    10 => Cell::Json(text().map_err(restore_error)?),
                     11 => Cell::Binary(bytes.to_vec()),
                     12 => Cell::Vector(
                         (0..dim)
                             .map(|_| data.bytes().map(f32::from_le_bytes))
-                            .collect::<Result<_>>()?,
+                            .collect::<Result<_>>()
+                            .map_err(restore_error)?,
                     ),
                     13 => Cell::Vector64(
                         (0..dim)
                             .map(|_| data.bytes().map(f64::from_le_bytes))
-                            .collect::<Result<_>>()?,
+                            .collect::<Result<_>>()
+                            .map_err(restore_error)?,
                     ),
-                    _ => return Err("typed restore kind"),
+                    _ => return Err(restore_error("typed restore kind")),
                 }
             });
         }
         if !data.0.is_empty() {
-            return Err("typed restore trailing data");
+            return Err(restore_error("typed restore trailing data"));
         }
     }
     Ok(())

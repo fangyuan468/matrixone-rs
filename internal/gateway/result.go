@@ -259,32 +259,40 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		return nil, err
 	}
 	for _, values := range reply.Rows {
-		if len(values) != len(reply.Columns) {
-			return nil, fmt.Errorf("native row width mismatch")
-		}
-		var row []byte
-		if binaryRows {
-			row = make([]byte, 1+(len(values)+9)/8)
-		}
-		for i, value := range values {
-			if value.Type == "null" {
-				if binaryRows {
-					row[1+(i+2)/8] |= 1 << ((i + 2) % 8)
-				} else {
-					row = append(row, 0xfb)
-				}
-				continue
-			}
-			data, err := encodeCell(value, reply.Columns[i], binaryRows)
-			if err != nil {
-				return nil, err
-			}
-			row = append(row, data...)
+		row, err := encodeResultRow(reply.Columns, values, binaryRows)
+		if err != nil {
+			return nil, err
 		}
 		rs.RowDatas = append(rs.RowDatas, row)
 	}
 	out.Resultset = rs
 	return out, nil
+}
+
+func encodeResultRow(columns []kernel.Column, values []kernel.Cell, binaryRows bool) ([]byte, error) {
+	if len(values) != len(columns) {
+		return nil, fmt.Errorf("native row width mismatch")
+	}
+	var row []byte
+	if binaryRows {
+		row = make([]byte, 1+(len(values)+9)/8)
+	}
+	for i, value := range values {
+		if value.Type == "null" {
+			if binaryRows {
+				row[1+(i+2)/8] |= 1 << ((i + 2) % 8)
+			} else {
+				row = append(row, 0xfb)
+			}
+			continue
+		}
+		data, err := encodeCell(value, columns[i], binaryRows)
+		if err != nil {
+			return nil, err
+		}
+		row = append(row, data...)
+	}
+	return row, nil
 }
 
 func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte, error) {

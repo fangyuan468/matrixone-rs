@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-31 — 结果续批、会话语句阶段与谓词求值
+
+- 原生行结果和 adaptive typed 前缀恢复使用同一待取配额。JSON 首帧前预检帧大小，Fetch 顺序消费。MySQL 多帧 JSON 分帧解码、单次编码并有界暂存，消费、失败或断连后回收。详见 [ADR 0223](docs/adr/0223-result-continuation.md)。
+- Session 将语句绑定、读写准入、派发和收尾划为显式阶段。保存的 SQL 进入共用阶段，Session 持有事务并沿用权限、锁、快照和语句回滚检查。详见 [ADR 0224](docs/adr/0224-session-statement-stages.md)。
+- VARCHAR 等值条件按真实比较类型选择索引候选。JOIN 的易变或可失败 ON 条件在候选配对上求值，同类 WHERE 条件保留在连接输出。保留原有动态 LIKE 扫描限额与 CASE 分支。详见 [ADR 0225](docs/adr/0225-bound-comparison-and-join-predicates.md)。
+- 三入口定向独立验收通过。固定 MO 四份原例 269 条匹配，37 条存量差异，前后报告相同。扫描投影计数和 temporal 视图拒绝断言在精确基线上同样失败。二进制预处理切库后仍会选错库。[验收范围](docs/compatibility.md#arch-foundation-2654e5d2)
+
 ### 2026-12-31 — 技术债定向修复
 
 - 严格 typed batch 改为完整执行后的同步预编码，首帧前不发布部分结果。全局待取内存配额为 128 MiB，单个严格结果达到固定内存水位后只将超额尾帧写入既有私有临时溢写，默认进程级溢写配额为 256 MiB，共享待取配额不足仍返回 1037/HY001。Cancel 在 pending 锁内丢弃已完成续批，没有 pending 时才发出执行取消，ResetCancel 才清除该信号。保留 8 MiB 帧、关闭、按需 Fetch 和 adaptive 回退。请求列批的 DECIMAL SUM 走向量化执行和列批编码，普通与预处理执行均验证了结果。溢写额度错误透传 1037/HY001，文件 I/O 错误返回 1105/HY000。

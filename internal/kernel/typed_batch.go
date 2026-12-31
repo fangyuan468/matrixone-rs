@@ -137,6 +137,7 @@ type streamCallbacks struct {
 	used   bool
 	schema func([]Column) error
 	batch  func(*TypedBatch) error
+	json   func(Reply) error
 }
 
 func consumeTyped(ctx context.Context, handle uint64, request map[string]any, data []byte, stream *streamCallbacks) (out Reply, err error) {

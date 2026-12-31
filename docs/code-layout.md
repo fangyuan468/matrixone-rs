@@ -59,7 +59,7 @@ S-01d 已完成。[engine.rs](../crates/kernel/src/engine.rs) 作为稳定入口
 
 - `lifecycle` 管打开、格式校验、租户初始化和会话创建，`admission` 管写入准入、停止和取消唤醒。
 - `metadata` 管关系授权、虚拟系统行和视图定义者，`session_view` 管 CTE、读取视图和临时表版本。
-- `session_execute` 管语句入口和分派，SQL 预处理由 `session_prepare` 处理，它通过 Session 的 `execute_inner` 再次进入绑定或执行。此处仍有方法层递归。`session_transaction` 管隔离、快照刷新、锁升级和事务结束，`write_commit` 管持久写路由、列存发布及恢复提交。
+- `session_execute` 管命令入口、绑定、读写准入、派发和收尾。`session_prepare` 解析 SQL 预处理命令，由 Session 按同一绑定和派发阶段运行已保存的语句。`session_transaction` 管隔离、快照刷新、锁升级和事务结束，`write_commit` 管持久写路由、列存发布及恢复提交。[ADR 0224](adr/0224-session-statement-stages.md)
 
 ## 当前结构集中点
 

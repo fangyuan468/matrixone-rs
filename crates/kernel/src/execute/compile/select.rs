@@ -17,8 +17,9 @@ use super::{
         slot_index, slot_lookup_map, split_conjuncts,
     },
     join::{
-        LeafNode, assemble_join_pipeline, assemble_outer_join_tree, build_leaf_node,
-        classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
+        LeafNode, assemble_join_pipeline, assemble_join_tree, build_leaf_node,
+        classify_inner_predicates, expand_where_conjunct, join_where_like_guard,
+        movable_join_predicate, plan_join_order, predicate_slot_mask,
     },
     logical::{BoundQuery, BoundSubquery, LogicalPlan},
     slots::{InternalRef, ROW_KEY_NAME, UPDATE_ROW_KEY_NAME},
@@ -1458,6 +1459,18 @@ fn build_select_plan(
         return Ok(Some((plan, schema, columns, 1, clauses.projections)));
     }
 
+    let table_count = parsed.inputs.len();
+    let where_exprs = &clauses.all_exprs[clauses.where_range.clone()];
+    let movable = |expr| movable_join_predicate(expr, &clauses.global_info, cenv);
+    let keep_where = table_count > 1
+        && where_exprs
+            .iter()
+            .any(|expr| !movable(expr) && !join_where_like_guard(expr, &clauses.global_info));
+    let ordered_on = clauses.node_on_ranges.iter().any(|range| {
+        clauses.all_exprs[range.clone()]
+            .iter()
+            .any(|expr| !movable(expr))
+    });
     let (current_op, current_globals, est_max_rows) = if let Some((source, mut left_schema)) =
         parsed.apply.take()
     {
@@ -1525,8 +1538,7 @@ fn build_select_plan(
             };
         }
         (op, globals, est_rows)
-    } else if parsed.has_outer_join {
-        let table_count = parsed.inputs.len();
+    } else if parsed.has_outer_join || ordered_on {
         let tree = parsed.join_tree.take().unwrap();
         let mut nullable_tables = TableMask::default();
         tree.collect_nullable(&mut nullable_tables);
@@ -1541,6 +1553,7 @@ fn build_select_plan(
             table_count: usize,
             leaf_predicates: &mut [Vec<Expr>],
             on_exprs_by_node: &mut [Vec<Expr>],
+            cenv: &CompileEnv<'_>,
         ) -> Result<Option<()>> {
             let JoinTree::Join {
                 node_id,
@@ -1561,6 +1574,7 @@ fn build_select_plan(
                 table_count,
                 leaf_predicates,
                 on_exprs_by_node,
+                cenv,
             )?
             .is_none()
                 || collect_node_on_preds(
@@ -1569,6 +1583,7 @@ fn build_select_plan(
                     table_count,
                     leaf_predicates,
                     on_exprs_by_node,
+                    cenv,
                 )?
                 .is_none()
             {
@@ -1586,11 +1601,19 @@ fn build_select_plan(
             for t in *right_start..*right_end {
                 right_mask.insert(t);
             }
-            let range = clauses.node_on_ranges[*node_id].clone();
-            let mut on_expanded = Vec::new();
-            for e in &clauses.all_exprs[range] {
-                on_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
-            }
+            let on = &clauses.all_exprs[clauses.node_on_ranges[*node_id].clone()];
+            let move_on = on
+                .iter()
+                .all(|expr| movable_join_predicate(expr, &clauses.global_info, cenv));
+            let on_expanded = if move_on {
+                on.iter()
+                    .flat_map(|expr| expand_where_conjunct(expr, table_count, &clauses.global_info))
+                    .collect()
+            } else {
+                // Retain the equi-keys and evaluate the remaining terms on
+                // candidate pairs at this JOIN, before null extension.
+                on.to_vec()
+            };
             for expr in on_expanded {
                 let mut slots = BTreeSet::new();
                 if !collect_slots(&expr, &mut slots) {
@@ -1603,7 +1626,7 @@ fn build_select_plan(
                     };
                     mask.insert(tbl);
                 }
-                if let Some(t) = mask.single_index() {
+                if move_on && let Some(t) = mask.single_index() {
                     let can_push = match join_type {
                         JoinType::Left => {
                             right_mask.intersects(&mask) && !right_nullable.intersects(&mask)
@@ -1632,16 +1655,23 @@ fn build_select_plan(
             table_count,
             &mut leaf_predicates,
             &mut on_exprs_by_node,
+            cenv,
         )?
         .is_none()
         {
             return Ok(None);
         }
 
-        let mut where_expanded = Vec::new();
-        for e in &clauses.all_exprs[clauses.where_range.clone()] {
-            where_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
-        }
+        let where_expanded = if keep_where {
+            combine_conjuncts(where_exprs.to_vec())
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else {
+            where_exprs
+                .iter()
+                .flat_map(|expr| expand_where_conjunct(expr, table_count, &clauses.global_info))
+                .collect()
+        };
         for expr in where_expanded {
             if matches!(
                 crate::bind::unparenthesized(&expr),
@@ -1661,13 +1691,16 @@ fn build_select_plan(
             ) else {
                 return Ok(None);
             };
-            if !has_synthetic
+            if !keep_where
+                && !has_synthetic
                 && let Some(t) = mask.single_index()
                 && !nullable_tables.intersects(&mask)
             {
                 leaf_predicates[t].push(expr);
             } else {
-                if mask.is_empty() && table_count > 0 {
+                if keep_where {
+                    mask = TableMask::for_sources(table_count);
+                } else if mask.is_empty() && table_count > 0 {
                     mask.insert(0);
                 }
                 where_residuals.push((mask, expr, slots));
@@ -1719,7 +1752,7 @@ fn build_select_plan(
         }
 
         let corr_joins = std::mem::take(&mut clauses.corr_joins);
-        let Some((current_op, current_globals)) = assemble_outer_join_tree(
+        let Some((current_op, current_globals)) = assemble_join_tree(
             &tree,
             &mut leaf_nodes,
             &on_exprs_by_node,
@@ -1739,7 +1772,13 @@ fn build_select_plan(
             est_rows.into_iter().max().unwrap_or(1024),
         )
     } else {
-        let mut all_preds: Vec<Expr> = clauses.all_exprs[clauses.where_range.clone()].to_vec();
+        let mut all_preds = if keep_where {
+            combine_conjuncts(where_exprs.to_vec())
+                .into_iter()
+                .collect()
+        } else {
+            where_exprs.to_vec()
+        };
         for range in &clauses.node_on_ranges {
             all_preds.extend(clauses.all_exprs[range.clone()].iter().cloned());
         }
@@ -1748,6 +1787,7 @@ fn build_select_plan(
             parsed.inputs.len(),
             &clauses.global_info,
             &clauses.corr_joins,
+            cenv,
         ) else {
             return Ok(None);
         };

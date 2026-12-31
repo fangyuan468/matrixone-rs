@@ -2,7 +2,7 @@ use crate::types::{Cell, Column, Result};
 use crate::{
     batch::{BatchValue, DataChunk, SlotId},
     time_zone::TimeZone,
-    types::{Row, bad},
+    types::{Reply, bad},
 };
 
 #[derive(Clone, Copy)]
@@ -110,5 +110,5 @@ pub trait ColumnResultSink {
     /// On fallback, commit only the prefix ending just before resume_row.
     fn push_chunk(&mut self, chunk: &ColumnChunkView<'_>) -> Result<ChunkAction>;
     /// Restore the consumed prefix in display time, excluding resume_row.
-    fn drain_rows(&mut self, rows: &mut Vec<Row>) -> Result<()>;
+    fn drain_rows(&mut self, reply: &mut Reply) -> Result<()>;
 }

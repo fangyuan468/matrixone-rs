@@ -1,3 +1,5 @@
+mod result_memory;
+pub use result_memory::{NATIVE_RESULT_BYTES, ResultMemory, with_native_result_memory};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Display,
@@ -9,8 +11,6 @@ pub const MAX_SQL_REQUEST: usize = 4 * 1024 * 1024;
 pub const MAX_NATIVE_REQUEST: usize = 8 * 1024 * 1024;
 pub const MAX_RESULT: usize = 4 * 1024 * 1024;
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
-/// Bytes `{"value":` + reply + `}` adds around one native response.
-pub(crate) const RESPONSE_ENVELOPE: usize = 10;
 pub(crate) const MAX_SCAN: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
@@ -223,6 +223,15 @@ impl Kind {
                 | Self::Int16
                 | Self::Uint16
         )
+    }
+
+    pub(crate) fn integer_comparison_type(&self) -> Kind {
+        debug_assert!(self.is_integer());
+        if *self == Self::Uint64 {
+            Self::Uint64
+        } else {
+            Self::Int
+        }
     }
 
     pub(crate) fn is_number(&self) -> bool {
@@ -653,74 +662,8 @@ pub struct Reply {
     pub cursor: u64,
     #[serde(skip)]
     pub(crate) result_schema: Option<Schema>,
-}
-
-impl Reply {
-    /// Keep the next native frame in `self`. `Some` is the unsent continuation.
-    /// `None` means `self` already fits in one frame.
-    /// One row that cannot fit a frame is still error 1037,
-    /// `serialized result exceeds 8 MiB`.
-    pub fn detach_continuation(&mut self) -> Result<Option<Reply>> {
-        if self.rows.is_empty() {
-            let encoded = serde_json::to_vec(self).map_err(storage)?;
-            if encoded.len().saturating_add(RESPONSE_ENVELOPE) <= MAX_RESPONSE {
-                return Ok(None);
-            }
-            return Err(Error::resource("serialized result exceeds 8 MiB"));
-        }
-        let saved_cursor = self.cursor;
-        let mut rows = std::mem::take(&mut self.rows);
-        self.cursor = 1;
-        let header_len = serde_json::to_vec(self).map_err(storage)?.len();
-        if header_len.saturating_add(RESPONSE_ENVELOPE) > MAX_RESPONSE {
-            self.rows = rows;
-            self.cursor = saved_cursor;
-            return Err(Error::resource("serialized result exceeds 8 MiB"));
-        }
-        let mut count = 0usize;
-        let mut used = header_len.saturating_add(RESPONSE_ENVELOPE);
-        let mut scratch = Vec::new();
-        for row in &rows {
-            scratch.clear();
-            serde_json::to_writer(&mut scratch, row).map_err(storage)?;
-            let cost = scratch.len().saturating_add(usize::from(count > 0));
-            if used.saturating_add(cost) > MAX_RESPONSE {
-                break;
-            }
-            used = used.saturating_add(cost);
-            count += 1;
-        }
-        if count == 0 {
-            self.rows = rows;
-            self.cursor = saved_cursor;
-            return Err(Error::resource("serialized result exceeds 8 MiB"));
-        }
-        if count == rows.len() {
-            self.rows = rows;
-            self.cursor = saved_cursor;
-            if saved_cursor > 1 {
-                let encoded = serde_json::to_vec(self).map_err(storage)?;
-                if encoded.len().saturating_add(RESPONSE_ENVELOPE) > MAX_RESPONSE {
-                    return Err(Error::resource("serialized result exceeds 8 MiB"));
-                }
-            }
-            return Ok(None);
-        }
-        let rest = rows.split_off(count);
-        self.cursor = 1;
-        self.rows = rows;
-        debug_assert!(
-            serde_json::to_vec(self)
-                .unwrap()
-                .len()
-                .saturating_add(RESPONSE_ENVELOPE)
-                <= MAX_RESPONSE
-        );
-        Ok(Some(Reply {
-            rows: rest,
-            ..Default::default()
-        }))
-    }
+    #[serde(skip)]
+    pub(crate) result_memory: ResultMemory,
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -741,68 +684,4 @@ pub(crate) fn fulltext_missing_index() -> Error {
         "HY000",
         "not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
     )
-}
-
-#[cfg(test)]
-mod frame_tests {
-    use super::*;
-
-    #[test]
-    fn native_envelope_is_ten_bytes_and_rows_split_inside_one_frame() {
-        let reply = Reply {
-            cursor: 1,
-            rows: vec![vec![Cell::Int(1)]],
-            ..Default::default()
-        };
-        let inner = serde_json::to_vec(&reply).unwrap();
-        let value = serde_json::to_value(&reply).unwrap();
-        let wrapped = serde_json::to_vec(&serde_json::json!({"value": value})).unwrap();
-        assert_eq!(wrapped.len(), inner.len() + RESPONSE_ENVELOPE);
-
-        let mut huge = Reply {
-            rows: vec![vec![Cell::Text("x".repeat(9_000_000))]],
-            ..Default::default()
-        };
-        let error = huge.detach_continuation().unwrap_err();
-        assert_eq!(error.code, 1037);
-        assert_eq!(error.message, "serialized result exceeds 8 MiB");
-        assert_eq!(huge.rows.len(), 1);
-
-        let mut wide = Reply {
-            rows: (0..12)
-                .map(|id| vec![Cell::Int(id), Cell::Text("y".repeat(800_000))])
-                .collect(),
-            ..Default::default()
-        };
-        let rest = wide.detach_continuation().unwrap().expect("continuation");
-        assert_eq!(wide.cursor, 1);
-        assert!(!wide.rows.is_empty() && !rest.rows.is_empty());
-        assert_eq!(wide.rows.len() + rest.rows.len(), 12);
-        let framed =
-            serde_json::to_vec(&serde_json::json!({"value": serde_json::to_value(&wide).unwrap()}))
-                .unwrap();
-        assert!(framed.len() <= MAX_RESPONSE);
-
-        let mut remaining = Some(rest);
-        let mut seen = wide.rows.len();
-        while let Some(mut next) = remaining {
-            remaining = next.detach_continuation().unwrap();
-            let next_framed = serde_json::to_vec(
-                &serde_json::json!({"value": serde_json::to_value(&next).unwrap()}),
-            )
-            .unwrap();
-            assert!(next_framed.len() <= MAX_RESPONSE);
-            assert_eq!(next.cursor, u64::from(remaining.is_some()));
-            seen += next.rows.len();
-        }
-        assert_eq!(seen, 12);
-
-        let mut small = Reply {
-            rows: vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
-            ..Default::default()
-        };
-        assert!(small.detach_continuation().unwrap().is_none());
-        assert_eq!(small.cursor, 0);
-        assert_eq!(small.rows.len(), 2);
-    }
 }

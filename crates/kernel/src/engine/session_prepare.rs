@@ -1,4 +1,4 @@
-use super::{Cell, EvalContext, MAX_REQUEST, MAX_SQL_REQUEST, Reply, Result, Session, View};
+use super::{Cell, EvalContext, MAX_REQUEST, MAX_SQL_REQUEST, Result, Session, View};
 use crate::types::{Error, Kind, bad};
 use crate::user_variable::{UserVariable, UserVariables};
 use crate::variables::user_variable;
@@ -10,14 +10,25 @@ use sqlparser::{
 const MAX_STATEMENTS: usize = 32;
 const MAX_VARIABLES: usize = 128;
 
+pub(super) enum Action {
+    Complete,
+    Prepare {
+        name: String,
+        source: String,
+    },
+    Execute {
+        source: String,
+        values: Vec<Cell>,
+        database: String,
+    },
+}
+
 // Only route the supported session commands here. The regular compiler remains
 // authoritative for all other SQL, including malformed or unsupported forms.
-pub(super) fn execute(
+pub(super) fn resolve(
     session: &mut Session,
     preparsed: &mut crate::sql::PreparsedSql<'_>,
-    save_decision: &super::query_result::SaveDecision<'_>,
-    column_sink: &mut Option<&mut dyn super::ColumnResultSink>,
-) -> Result<Option<Reply>> {
+) -> Result<Option<Action>> {
     let sql = preparsed.sql();
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
@@ -85,41 +96,7 @@ pub(super) fn execute(
                 "invalid input: cannot prepare TCL and DCL statement",
             ));
         }
-        let mut preparsed = crate::sql::PreparsedSql::inspect(&source);
-        let info =
-            if let Some(info) = super::account_sql::execute(session, &mut preparsed, &[], true)? {
-                info
-            } else {
-                let command = crate::sql::compile(&source, &[], true)?;
-                if matches!(
-                    command,
-                    crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
-                ) {
-                    return Err(Error::unsupported(
-                        "preparing USE or DROP DATABASE is not implemented",
-                    ));
-                }
-                // The existing binary prepare path validates/binds without executing.
-                session.execute_inner(&source, &[], true, save_decision, "", None)?
-            };
-        let count =
-            session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
-        let bytes = session
-            .sql_prepared
-            .iter()
-            .filter(|(key, _)| *key != &name)
-            .map(|(key, (text, _, database))| key.len() + text.len() + database.len())
-            .sum::<usize>()
-            + name.len()
-            + source.len()
-            + session.database.len();
-        if count > MAX_STATEMENTS || bytes > MAX_REQUEST {
-            return Err(Error::resource("SQL prepared statement budget exceeded"));
-        }
-        session
-            .sql_prepared
-            .insert(name, (source, info.parameters, session.database.clone()));
-        return Ok(Some(Reply::default()));
+        return Ok(Some(Action::Prepare { name, source }));
     }
     if !first.eq_ignore_ascii_case("execute")
         && !first.eq_ignore_ascii_case("deallocate")
@@ -161,19 +138,11 @@ pub(super) fn execute(
                     _ => Err(Error::unsupported("EXECUTE USING requires user variables")),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            // MO binds unqualified objects to the database selected during
-            // PREPARE, even when the current database changes before EXECUTE.
-            let selected = std::mem::replace(&mut session.database, database);
-            let result = session.execute_inner(
-                &source,
-                &values,
-                false,
-                save_decision,
-                "",
-                column_sink.take(),
-            );
-            session.database = selected;
-            Ok(Some(result?))
+            Ok(Some(Action::Execute {
+                source,
+                values,
+                database,
+            }))
         }
         Statement::Deallocate {
             name,
@@ -184,7 +153,7 @@ pub(super) fn execute(
                 .sql_prepared
                 .remove(&name)
                 .ok_or_else(|| missing(&name))?;
-            Ok(Some(Reply::default()))
+            Ok(Some(Action::Complete))
         }
         Statement::SetVariable {
             local: false,
@@ -235,7 +204,7 @@ pub(super) fn execute(
                 Ok(staged)
             })?;
             session.user_variables = staged;
-            Ok(Some(Reply::default()))
+            Ok(Some(Action::Complete))
         }
         _ => Ok(None),
     }
@@ -348,4 +317,30 @@ fn variable_bytes(values: &UserVariables) -> usize {
                 }
         })
         .sum()
+}
+
+// Registration follows successful validation of the saved SQL.
+pub(super) fn register(
+    session: &mut Session,
+    name: String,
+    source: String,
+    parameters: usize,
+) -> Result<()> {
+    let count = session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
+    let bytes = session
+        .sql_prepared
+        .iter()
+        .filter(|(key, _)| *key != &name)
+        .map(|(key, (text, _, database))| key.len() + text.len() + database.len())
+        .sum::<usize>()
+        + name.len()
+        + source.len()
+        + session.database.len();
+    if count > MAX_STATEMENTS || bytes > MAX_REQUEST {
+        return Err(Error::resource("SQL prepared statement budget exceeded"));
+    }
+    session
+        .sql_prepared
+        .insert(name, (source, parameters, session.database.clone()));
+    Ok(())
 }

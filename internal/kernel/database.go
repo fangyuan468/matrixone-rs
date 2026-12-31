@@ -495,16 +495,21 @@ func (s *Session) StreamHits() (uint64, uint64) { return s.typedHits.Load(), s.j
 
 // ExecuteStream runs once. Callbacks must not reenter the session or retain frame slices.
 func (s *Session) ExecuteStream(ctx context.Context, sql string, prepared bool, args []any, onSchema func([]Column) error, onBatch func(*TypedBatch) error) (Reply, bool, error) {
+	return s.ExecuteStreamWithJSON(ctx, sql, prepared, args, onSchema, onBatch, nil)
+}
+
+// ExecuteStreamWithJSON delivers multi-frame JSON one frame at a time when
+// onJSON is set. A single JSON reply is returned directly as in ExecuteStream.
+func (s *Session) ExecuteStreamWithJSON(ctx context.Context, sql string, prepared bool, args []any, onSchema func([]Column) error, onBatch func(*TypedBatch) error, onJSON func(Reply) error) (Reply, bool, error) {
 	if onSchema == nil || onBatch == nil {
 		return Reply{}, false, errors.New("missing typed callback")
 	}
-	stream := &streamCallbacks{schema: onSchema, batch: onBatch}
+	stream := &streamCallbacks{schema: onSchema, batch: onBatch, json: onJSON}
 	reply, err := s.executeResult(ctx, sql, args, false, prepared, stream)
 	return reply, stream.used, err
 }
 
-func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, stream *streamCallbacks) (Reply, error) {
-	var result Reply
+func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, stream *streamCallbacks) (result Reply, err error) {
 	if !utf8.ValidString(sql) {
 		return result, errors.New("SQL must be UTF-8")
 	}
@@ -526,7 +531,7 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 		s.stateMu.Unlock()
 		return result, errors.New("session is closed")
 	}
-	err := call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
+	err = call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
 	s.stateMu.Unlock()
 	if err != nil {
 		return result, err
@@ -541,12 +546,22 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 		case <-stop:
 		}
 	}()
-	defer func() { close(stop); <-done }()
+	defer func() {
+		close(stop)
+		<-done
+		if err != nil {
+			_ = call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
+		}
+	}()
 	req := map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare, "prepared_execution": preparedExecution}
 	if stream != nil {
 		return s.adaptive(ctx, req, stream)
 	}
-	err = call(req, &result)
+	data, err := nativeBytes(req)
+	if err != nil {
+		return result, err
+	}
+	result, err = decodeResultFrame(data)
 	if err == nil {
 		err = s.drain(ctx, &result)
 	}
@@ -556,6 +571,13 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 }
 
 func (s *Session) drain(ctx context.Context, reply *Reply) error {
+	return s.fetchJSON(ctx, reply, func(next Reply) error {
+		reply.Rows = append(reply.Rows, next.Rows...)
+		return nil
+	})
+}
+
+func (s *Session) fetchJSON(ctx context.Context, reply *Reply, consume func(Reply) error) error {
 	if reply.Cursor == 0 {
 		return nil
 	}
@@ -564,18 +586,37 @@ func (s *Session) drain(ctx context.Context, reply *Reply) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var next Reply
 		data, err := nativeRequest(fetch)
 		if err != nil {
 			return err
 		}
-		if err := decodeReply(data, &next); err != nil {
+		next, err := decodeResultFrame(data)
+		if err != nil {
 			return err
 		}
-		reply.Rows = append(reply.Rows, next.Rows...)
+		if err := consume(next); err != nil {
+			return err
+		}
 		reply.Cursor = next.Cursor
 	}
 	return nil
+}
+
+func decodeResultFrame(data []byte) (Reply, error) {
+	var envelope struct {
+		Value *Reply
+		Error *Error
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return Reply{}, err
+	}
+	if envelope.Error != nil {
+		return Reply{}, envelope.Error
+	}
+	if envelope.Value == nil {
+		return Reply{}, errors.New("missing native result")
+	}
+	return *envelope.Value, nil
 }
 
 // Binary is an explicit byte-string parameter. Ordinary []byte parameters
@@ -664,17 +705,8 @@ func parameter(value any) (Cell, error) {
 
 func (s *Session) adaptive(ctx context.Context, req map[string]any, stream *streamCallbacks) (out Reply, err error) {
 	req["result_format"] = "typed_batch_or_json"
-	defer func() {
-		if err != nil {
-			_ = call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
-		}
-	}()
 	data, err := nativeBytes(req)
 	if err != nil {
-		return out, err
-	}
-	if err = nativeError(data); err != nil {
-		s.jsonHits.Add(1)
 		return out, err
 	}
 	if len(data) >= 8 && string(data[:8]) == "MORSBCH1" {
@@ -683,14 +715,21 @@ func (s *Session) adaptive(ctx context.Context, req map[string]any, stream *stre
 		return consumeTyped(ctx, s.handle, req, data, stream)
 	}
 	s.jsonHits.Add(1)
-	var envelope struct{ Value *Reply }
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	out, err = decodeResultFrame(data)
+	if err != nil {
 		return out, err
 	}
-	if envelope.Value == nil {
-		return out, errors.New("missing native result")
+	if out.Cursor != 0 && stream.json != nil {
+		if err = ctx.Err(); err != nil {
+			return out, err
+		}
+		if err = stream.json(out); err != nil {
+			return out, err
+		}
+		out.Rows = nil
+		err = s.fetchJSON(ctx, &out, stream.json)
+	} else {
+		err = s.drain(ctx, &out)
 	}
-	out = *envelope.Value
-	err = s.drain(ctx, &out)
 	return out, err
 }

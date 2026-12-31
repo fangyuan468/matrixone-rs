@@ -1,7 +1,7 @@
 use crate::typed_batch;
 use mors_kernel::engine::{
-    AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Reply, Session,
-    TemporaryFile, TransactionIsolation, UserSessionIdentity,
+    AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Reply, ResultMemory,
+    Session, TemporaryFile, TransactionIsolation, UserSessionIdentity, with_native_result_memory,
 };
 use mors_kernel::lock_order::{LockLevel, OrderedMutex, OrderedRwLock};
 use serde::Deserialize;
@@ -32,49 +32,22 @@ struct Connection {
 // One slot per session, already sized for Reply. Avoid boxing on every continuation.
 #[allow(clippy::large_enum_variant)]
 enum PendingPayload {
-    Reply {
-        reply: Reply,
-        _bytes: typed_batch::PendingBytesGuard,
+    JsonRows {
+        rows: ResultRows,
+        frame_rows: VecDeque<usize>,
     },
+    TypedRows {
+        columns: Vec<mors_kernel::engine::Column>,
+        rows: ResultRows,
+    },
+    TypedStatus,
+    TypedEnd,
     PreEncodedBatches {
         batches: VecDeque<Vec<u8>>,
-        bytes: typed_batch::PendingBytesGuard,
+        bytes: ResultMemory,
         spill: Option<TemporaryFile>,
         spilled_batches: usize,
     },
-}
-
-fn estimate_reply_bytes(reply: &Reply) -> usize {
-    let mut total = 0usize;
-    for row in &reply.rows {
-        total = total.saturating_add(std::mem::size_of::<Vec<Cell>>());
-        for cell in row {
-            total = total.saturating_add(std::mem::size_of::<Cell>());
-            let extra = match cell {
-                Cell::Text(s)
-                | Cell::Json(s)
-                | Cell::Decimal(s)
-                | Cell::Date(s)
-                | Cell::DateTime(s)
-                | Cell::Timestamp(s) => s.len(),
-                Cell::Binary(b) => b.len(),
-                Cell::Vector(v) => v.len().saturating_mul(std::mem::size_of::<f32>()),
-                Cell::Vector64(v) => v.len().saturating_mul(std::mem::size_of::<f64>()),
-                _ => 0,
-            };
-            total = total.saturating_add(extra);
-        }
-    }
-    total
-}
-
-fn pending_reply_payload(reply: Reply) -> Result<PendingPayload> {
-    let mut bytes = typed_batch::PendingBytesGuard::default();
-    bytes.try_reserve(estimate_reply_bytes(&reply))?;
-    Ok(PendingPayload::Reply {
-        reply,
-        _bytes: bytes,
-    })
 }
 
 fn install_pending(connection: &Connection, pending: Pending) -> Result<()> {
@@ -104,7 +77,6 @@ fn cancel_connection(connection: &Connection) -> Result<()> {
 }
 struct Pending {
     payload: PendingPayload,
-    stage: u8,
     sequence: u64,
     status: TypedStatus,
 }
@@ -467,9 +439,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 frame_reply(
                     &connection,
                     session.execute_local(&sql, Box::new(reader))?,
-                    0,
-                    0,
-                    TypedStatus::default(),
+                    false,
                 )
             }));
             match result {
@@ -531,14 +501,16 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 let receiver = sink
                     .as_mut()
                     .map(|s| s as &mut dyn mors_kernel::engine::ColumnResultSink);
-                let reply = if prepared_execution {
-                    if prepare {
-                        return Err(invalid());
+                let reply = with_native_result_memory(|| {
+                    if prepared_execution {
+                        if prepare {
+                            return Err(invalid());
+                        }
+                        session.execute_prepared_with_sink(&sql, &params, receiver)
+                    } else {
+                        session.execute_with_sink(&sql, &params, prepare, receiver)
                     }
-                    session.execute_prepared_with_sink(&sql, &params, receiver)?
-                } else {
-                    session.execute_with_sink(&sql, &params, prepare, receiver)?
-                };
+                })?;
                 if let Some(sink) = sink {
                     if sink.is_active() {
                         debug_assert!(reply.rows.is_empty());
@@ -552,7 +524,6 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                                     spill,
                                     spilled_batches,
                                 },
-                                stage: 2,
                                 sequence: 1,
                                 status: TypedStatus::from_reply(&reply),
                             },
@@ -574,8 +545,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     typed_batch::validate_reply(&reply)?;
                 }
                 let typed = typed || (adaptive && typed_batch::can_stream_reply(&reply));
-                let status = TypedStatus::from_reply(&reply);
-                frame_reply(&connection, reply, if typed { 1 } else { 0 }, 0, status)
+                frame_reply(&connection, reply, typed)
             }));
             match result {
                 Ok(value) => value,
@@ -590,85 +560,17 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             if connection.closed.load(Ordering::Acquire) {
                 return Err(invalid());
             }
-            let stored = {
-                let mut pending = connection
-                    .pending
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))?;
-                pending
-                    .take()
-                    .ok_or_else(|| internal("no result continuation"))?
-            };
-            let session = connection
+            let stored = connection
+                .pending
+                .lock()
+                .map_err(|_| internal("session poisoned"))?
+                .take()
+                .ok_or_else(|| internal("no result continuation"))?;
+            let _session = connection
                 .state
                 .lock()
                 .map_err(|_| internal("session poisoned"))?;
-            let value = match stored.payload {
-                PendingPayload::Reply { reply, _bytes } => {
-                    drop(_bytes);
-                    frame_reply(
-                        &connection,
-                        reply,
-                        stored.stage,
-                        stored.sequence,
-                        stored.status,
-                    )
-                }
-                PendingPayload::PreEncodedBatches {
-                    mut batches,
-                    mut bytes,
-                    mut spill,
-                    mut spilled_batches,
-                } => {
-                    let (frame, from_memory) = if let Some(frame) = batches.pop_front() {
-                        (frame, true)
-                    } else if spilled_batches > 0 {
-                        let file = spill
-                            .as_mut()
-                            .ok_or_else(|| internal("missing typed result spill file"))?;
-                        let frame = typed_batch::read_spilled_frame(file)?
-                            .ok_or_else(|| internal("missing pre-encoded typed batch"))?;
-                        spilled_batches -= 1;
-                        (frame, false)
-                    } else {
-                        return Err(internal("missing pre-encoded typed batch"));
-                    };
-                    if from_memory {
-                        bytes.release(frame.len());
-                    }
-                    let (payload, stage) = if batches.is_empty() && spilled_batches == 0 {
-                        (
-                            PendingPayload::Reply {
-                                reply: Reply::default(),
-                                _bytes: typed_batch::PendingBytesGuard::default(),
-                            },
-                            3,
-                        )
-                    } else {
-                        (
-                            PendingPayload::PreEncodedBatches {
-                                batches,
-                                bytes,
-                                spill,
-                                spilled_batches,
-                            },
-                            2,
-                        )
-                    };
-                    install_pending(
-                        &connection,
-                        Pending {
-                            payload,
-                            stage,
-                            sequence: stored.sequence + 1,
-                            status: stored.status,
-                        },
-                    )?;
-                    Ok(frame)
-                }
-            };
-            drop(session);
-            value
+            fetch_frame(&connection, stored)
         }
         other => serde_json::to_vec(&json!({"value": invoke_value(other)?}))
             .map_err(|_| internal("JSON serialization failure")),
@@ -914,91 +816,223 @@ fn invoke_value(request: Request) -> Result<Value> {
     }
 }
 
-fn frame_reply(
-    connection: &Connection,
-    mut reply: Reply,
-    stage: u8,
-    sequence: u64,
-    status: TypedStatus,
-) -> Result<Vec<u8>> {
-    if stage == 1 {
-        let frame = typed_batch::encode_schema(&reply)?;
-        let payload = pending_reply_payload(reply)?;
+struct ResultRows {
+    rows: std::vec::IntoIter<Vec<Cell>>,
+    bytes: ResultMemory,
+}
+
+impl ResultRows {
+    fn new(reply: &mut Reply) -> Result<Self> {
+        let bytes = reply.take_result_memory()?;
+        let rows = std::mem::take(&mut reply.rows).into_iter();
+        Ok(Self { rows, bytes })
+    }
+}
+
+fn frame_reply(connection: &Connection, mut reply: Reply, typed: bool) -> Result<Vec<u8>> {
+    let status = TypedStatus::from_reply(&reply);
+    let rows = ResultRows::new(&mut reply)?;
+    if typed {
+        let schema = typed_batch::encode_schema(&reply)?;
+        if schema.len() > MAX_RESPONSE {
+            return Err(Error::new(1037, "HY001", "typed schema exceeds 8 MiB"));
+        }
+        // Strict SELECT can use the materialized path for e.g. locking reads.
+        // Check every row before publishing the schema, just like the sink.
+        typed_batch::batch_prefix(&reply.columns, rows.rows.as_slice(), true)?;
         install_pending(
             connection,
             Pending {
-                payload,
-                stage: 2,
+                payload: PendingPayload::TypedRows {
+                    columns: reply.columns,
+                    rows,
+                },
                 sequence: 1,
                 status,
             },
         )?;
-        return Ok(frame);
+        return Ok(schema);
     }
-    if stage == 2 {
-        let next = match typed_batch::detach_typed_batch(&mut reply)? {
-            Some(rest) => Some(Pending {
-                payload: pending_reply_payload(rest)?,
-                stage: 2,
-                sequence: sequence + 1,
-                status,
-            }),
-            None => None,
-        };
-        let frame = typed_batch::encode_batch(&reply, sequence)?;
-        install_pending(
-            connection,
-            next.unwrap_or_else(|| Pending {
-                payload: PendingPayload::Reply {
-                    reply: Reply::default(),
-                    _bytes: typed_batch::PendingBytesGuard::default(),
-                },
-                stage: 3,
-                sequence: sequence + 1,
-                status,
-            }),
-        )?;
-        return Ok(frame);
+    let mut frame_rows = plan_json_frames(&mut reply, rows.rows.as_slice(), &connection.cancel)?;
+    send_json_frame(connection, reply, rows, &mut frame_rows)
+}
+
+fn fetch_frame(connection: &Connection, stored: Pending) -> Result<Vec<u8>> {
+    let Pending {
+        payload,
+        sequence,
+        status,
+    } = stored;
+    let (frame, next) = match payload {
+        PendingPayload::JsonRows {
+            rows,
+            mut frame_rows,
+        } => {
+            return send_json_frame(connection, Reply::default(), rows, &mut frame_rows);
+        }
+        PendingPayload::TypedRows { columns, mut rows } => {
+            let count = typed_batch::batch_prefix(&columns, rows.rows.as_slice(), false)?;
+            let prefix = &rows.rows.as_slice()[..count];
+            let frame = typed_batch::encode_batch_rows(&columns, prefix, sequence)?;
+            for _ in 0..count {
+                let row = rows.rows.next().expect("prefix fits");
+                let bytes = ResultMemory::row_payload_bytes(&row);
+                drop(row);
+                rows.bytes.release(bytes);
+            }
+            let next = if rows.rows.as_slice().is_empty() {
+                PendingPayload::TypedStatus
+            } else {
+                PendingPayload::TypedRows { columns, rows }
+            };
+            (frame, next)
+        }
+        PendingPayload::PreEncodedBatches {
+            mut batches,
+            mut bytes,
+            mut spill,
+            mut spilled_batches,
+        } => {
+            let frame = if let Some(frame) = batches.pop_front() {
+                bytes.release(frame.len());
+                frame
+            } else if let Some(file) = spill.as_mut() {
+                let frame = typed_batch::read_spilled_frame(file)?
+                    .ok_or_else(|| internal("missing pre-encoded typed batch"))?;
+                spilled_batches -= 1;
+                frame
+            } else {
+                return Err(internal("missing pre-encoded typed batch"));
+            };
+            let next = if batches.is_empty() && spilled_batches == 0 {
+                PendingPayload::TypedStatus
+            } else {
+                PendingPayload::PreEncodedBatches {
+                    batches,
+                    bytes,
+                    spill,
+                    spilled_batches,
+                }
+            };
+            (frame, next)
+        }
+        PendingPayload::TypedStatus => (
+            typed_batch::encode_status(status, sequence),
+            PendingPayload::TypedEnd,
+        ),
+        PendingPayload::TypedEnd => return Ok(typed_batch::encode_end(sequence)),
+    };
+    install_pending(
+        connection,
+        Pending {
+            payload: next,
+            sequence: sequence + 1,
+            status,
+        },
+    )?;
+    Ok(frame)
+}
+
+const JSON_PREFIX: &[u8] = b"{\"value\":";
+
+#[derive(Default)]
+struct JsonLength(usize);
+
+impl io::Write for JsonLength {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
     }
-    if stage == 3 {
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_length(value: &impl serde::Serialize) -> Result<usize> {
+    let mut len = JsonLength::default();
+    serde_json::to_writer(&mut len, value).map_err(|_| internal("result serialization failed"))?;
+    Ok(len.0)
+}
+
+fn plan_json_frames(
+    reply: &mut Reply,
+    rows: &[Vec<Cell>],
+    cancel: &AtomicBool,
+) -> Result<VecDeque<usize>> {
+    let oversized = || Error::new(1037, "HY001", "serialized result exceeds 8 MiB");
+    let envelope = JSON_PREFIX.len() + 1;
+    reply.cursor = u64::from(!rows.is_empty());
+    let mut used = json_length(reply)? + envelope;
+    let mut frames = VecDeque::new();
+    let mut count = 0;
+    let continuation = json_length(&{
+        let mut next = Reply::default();
+        next.cursor = 1;
+        next
+    })? + envelope;
+    for row in rows {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::new(1317, "70100", "query interrupted"));
+        }
+        let size = json_length(row)?;
+        if used.saturating_add(size + usize::from(count != 0)) > MAX_RESPONSE {
+            if count == 0 {
+                return Err(oversized());
+            }
+            frames.push_back(count);
+            used = continuation;
+            count = 0;
+        }
+        used = used.saturating_add(size + usize::from(count != 0));
+        if used > MAX_RESPONSE {
+            return Err(oversized());
+        }
+        count += 1;
+    }
+    if used > MAX_RESPONSE {
+        return Err(oversized());
+    }
+    frames.push_back(count);
+    Ok(frames)
+}
+
+fn send_json_frame(
+    connection: &Connection,
+    mut reply: Reply,
+    mut rows: ResultRows,
+    frame_rows: &mut VecDeque<usize>,
+) -> Result<Vec<u8>> {
+    let count = frame_rows
+        .pop_front()
+        .ok_or_else(|| internal("missing JSON result frame"))?;
+    reply.rows.extend(rows.rows.by_ref().take(count));
+    reply.cursor = u64::from(!frame_rows.is_empty());
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(JSON_PREFIX);
+    serde_json::to_writer(&mut out, &reply).map_err(|_| internal("result serialization failed"))?;
+    out.push(b'}');
+    let bytes = reply
+        .rows
+        .iter()
+        .map(|row| ResultMemory::row_payload_bytes(row))
+        .sum();
+    drop(reply);
+    rows.bytes.release(bytes);
+    if !frame_rows.is_empty() {
         install_pending(
             connection,
             Pending {
-                payload: PendingPayload::Reply {
-                    reply: Reply::default(),
-                    _bytes: typed_batch::PendingBytesGuard::default(),
+                payload: PendingPayload::JsonRows {
+                    rows,
+                    frame_rows: std::mem::take(frame_rows),
                 },
-                stage: 4,
-                sequence: sequence + 1,
-                status,
-            },
-        )?;
-        return Ok(typed_batch::encode_status(status, sequence));
-    }
-    if stage == 4 {
-        return Ok(typed_batch::encode_end(sequence));
-    }
-    if let Some(rest) = reply.detach_continuation()? {
-        reply.cursor = 1;
-        let payload = pending_reply_payload(rest)?;
-        install_pending(
-            connection,
-            Pending {
-                payload,
-                stage: 0,
                 sequence: 0,
-                status,
+                status: TypedStatus::default(),
             },
         )?;
-    } else {
-        reply.cursor = 0;
     }
-    let mut bytes = Vec::with_capacity(256);
-    bytes.extend_from_slice(b"{\"value\":");
-    serde_json::to_writer(&mut bytes, &reply)
-        .map_err(|_| internal("result serialization failed"))?;
-    bytes.push(b'}');
-    Ok(bytes)
+    Ok(out)
 }
 
 #[repr(C)]

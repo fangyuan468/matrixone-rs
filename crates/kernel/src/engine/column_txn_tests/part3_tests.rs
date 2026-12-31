@@ -2466,3 +2466,158 @@ fn column_round14_composite_prefix_prunes_blocks_and_keeps_hot_rows() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn bound_comparison_preserves_text_key_candidates() {
+    let path = std::env::temp_dir().join(format!("mors-text-key-domain-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE pk (k VARCHAR(12) PRIMARY KEY)",
+        "CREATE TABLE scan (k VARCHAR(12))",
+        "CREATE TABLE lookup (id INT PRIMARY KEY,k VARCHAR(12),INDEX ix(k))",
+        "INSERT INTO pk VALUES ('1'),('01'),('2')",
+        "INSERT INTO scan VALUES ('1'),('01'),('2')",
+        "INSERT INTO lookup VALUES (1,'1'),(2,'01'),(3,'2')",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    for (source, primary, secondary) in [
+        ("pk", true, false),
+        ("scan", false, false),
+        ("lookup", false, true),
+        ("(SELECT k FROM pk) AS derived", false, false),
+    ] {
+        let query = format!("SELECT k FROM {source} WHERE k=? ORDER BY k");
+        session.execute(&query, &[], true).unwrap();
+        sql(&mut session, &format!("PREPARE compare_key FROM '{query}'"));
+        for (literal, param, expected, textual) in [
+            ("1", Cell::Int(1), vec!["01", "1"], false),
+            ("'1'", Cell::Text("1".into()), vec!["1"], true),
+        ] {
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|s| vec![Cell::Text(s.into())])
+                .collect();
+            sql(&mut session, &format!("SET @key_arg={literal}"));
+            for entry in ["plain", "binary", "sql"] {
+                crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
+                crate::exec_guard::reset_stats();
+                let reply = match entry {
+                    "plain" => sql(&mut session, &query.replace('?', literal)),
+                    "binary" => session
+                        .execute_prepared(&query, std::slice::from_ref(&param))
+                        .unwrap(),
+                    _ => sql(&mut session, "EXECUTE compare_key USING @key_arg"),
+                };
+                assert_eq!(reply.rows, expected, "{query} {entry} {literal}");
+                if source.starts_with('(') {
+                    continue;
+                }
+                assert_eq!(
+                    crate::query::PRIMARY_PREFIX_LOOKUPS.get(),
+                    usize::from(textual && primary),
+                    "{query} {entry} {literal}"
+                );
+                assert_eq!(
+                    crate::exec_guard::snapshot_stats().secondary_index_lookups,
+                    usize::from(textual && secondary),
+                    "{query} {entry} {literal}"
+                );
+            }
+        }
+        sql(&mut session, "DEALLOCATE PREPARE compare_key");
+    }
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn bound_join_predicates_keep_candidate_and_output_evaluation_domains() {
+    let path = std::env::temp_dir().join(format!("mors-join-domain-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE a (id INT PRIMARY KEY,payload INT,num VARCHAR(12))",
+        "CREATE TABLE b (id INT PRIMARY KEY,k INT,num VARCHAR(12))",
+        "INSERT INTO a VALUES (1,3,'1'),(2,4,'bad'),(3,5,'1')",
+        "INSERT INTO b VALUES (1,1,'1'),(2,1,'1'),(3,4,'bad')",
+    ] {
+        sql(&mut session, statement);
+    }
+    let matched = vec![
+        vec![Cell::Int(1), Cell::Int(1)],
+        vec![Cell::Int(1), Cell::Int(2)],
+    ];
+    let mut extended = matched.clone();
+    extended.extend([
+        vec![Cell::Int(2), Cell::Null],
+        vec![Cell::Int(3), Cell::Null],
+    ]);
+    for (tail, expected, sleep_calls) in [
+        ("JOIN b ON a.id=b.k AND a.payload+SLEEP(0)>0", &matched, 2),
+        ("JOIN b ON a.id=b.k WHERE a.payload+SLEEP(0)>0", &matched, 2),
+        ("LEFT JOIN b ON a.id=b.k AND b.k+SLEEP(0)>0", &extended, 2),
+        (
+            "LEFT JOIN b ON a.id=b.k WHERE a.payload+SLEEP(0)>0",
+            &extended,
+            4,
+        ),
+        (
+            "JOIN b ON a.id=b.k AND CAST(a.num AS SIGNED)=1",
+            &matched,
+            0,
+        ),
+        (
+            "LEFT JOIN b ON a.id=b.k AND CAST(b.num AS SIGNED)=1",
+            &extended,
+            0,
+        ),
+        (
+            "JOIN b ON a.id=b.k WHERE CAST(a.num AS SIGNED)=1",
+            &matched,
+            0,
+        ),
+        (
+            "JOIN b ON a.id=b.k AND CASE WHEN b.id>0 THEN true ELSE CAST(a.num AS SIGNED)=1 END",
+            &matched,
+            0,
+        ),
+        ("JOIN b ON a.id=b.k AND b.id>0", &matched, 0),
+    ] {
+        let query = format!("SELECT a.id,b.id FROM a {tail} ORDER BY a.id,b.id");
+        session.execute(&query, &[], true).unwrap();
+        sql(&mut session, &format!("PREPARE join_check FROM '{query}'"));
+        for entry in ["plain", "binary", "sql"] {
+            crate::expr::TEST_SLEEP_CALLS.set(0);
+            let reply = match entry {
+                "plain" => sql(&mut session, &query),
+                "binary" => session.execute_prepared(&query, &[]).unwrap(),
+                _ => sql(&mut session, "EXECUTE join_check"),
+            };
+            assert_eq!(&reply.rows, expected, "{entry} {tail}");
+            assert_eq!(
+                crate::expr::TEST_SLEEP_CALLS.get(),
+                sleep_calls,
+                "{entry} {tail}"
+            );
+        }
+        sql(&mut session, "DEALLOCATE PREPARE join_check");
+    }
+
+    sql(&mut session, "INSERT INTO b VALUES (4,1,'bad')");
+    let query = "SELECT a.id FROM a LEFT JOIN b ON a.id=b.k AND CAST(b.num AS SIGNED)=1";
+    session.execute(query, &[], true).unwrap();
+    sql(&mut session, &format!("PREPARE bad_join FROM '{query}'"));
+    for result in [
+        session.execute(query, &[], false),
+        session.execute_prepared(query, &[]),
+        session.execute("EXECUTE bad_join", &[], false),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!((error.code, error.state), (20203, "HY000"));
+    }
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}

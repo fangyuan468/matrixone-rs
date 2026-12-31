@@ -468,3 +468,173 @@ func TestTypedResultStreamingEmitMatchesBufferedAndAvoidsRowDatas(t *testing.T) 
 		}
 	}
 }
+
+const jsonContinuationSQL = "SELECT result AS id,repeat('x',60000) AS body,f FROM generate_series(1,300) g CROSS JOIN json_fixture ORDER BY id"
+const jsonFixtureCreate = "CREATE TEMPORARY TABLE json_fixture(f FLOAT(6,2))"
+const jsonFixtureInsert = "INSERT INTO json_fixture VALUES(1.25)"
+
+func TestJSONContinuationClient(t *testing.T) {
+	address := longDataServer(t)
+	c, err := client.Connect(address, "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	query := func(q string) *mysql.Result {
+		t.Helper()
+		r, err := c.Execute(q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		return r
+	}
+	const sql = jsonContinuationSQL
+	query(jsonFixtureCreate)
+	query(jsonFixtureInsert)
+	query("PREPARE j FROM '" + strings.ReplaceAll(sql, "'", "''") + "'")
+	p, err := c.Prepare(sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	binary, err := p.Execute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range []*mysql.Result{query(sql), query("EXECUTE j"), binary} {
+		if r.RowNumber() != 300 || r.ColumnNumber() != 3 {
+			t.Fatalf("entry %d: %d rows, %d columns", i, r.RowNumber(), r.ColumnNumber())
+		}
+		for j := range 300 {
+			id, err := r.GetInt(j, 0)
+			if err != nil || id != int64(j+1) {
+				t.Fatalf("entry %d row %d: %d %v", i, j, id, err)
+			}
+			payload, err := r.GetString(j, 1)
+			if err != nil || payload != strings.Repeat("x", 60000) {
+				t.Fatalf("entry %d row %d: %d payload bytes, %v", i, j, len(payload), err)
+			}
+			value, err := r.GetFloat(j, 2)
+			if err != nil || value != 1.25 {
+				t.Fatalf("entry %d row %d: %v %v", i, j, value, err)
+			}
+		}
+		t.Logf("entry %d: %d ordered rows, all payloads verified", i, r.RowNumber())
+	}
+	const held = jsonResultSpillLimit - 1
+	jsonResultSpillBytes.Add(held)
+	defer jsonResultSpillBytes.Add(-held)
+	_, err = c.Execute(sql)
+	var limit *mysql.MyError
+	if !errors.As(err, &limit) || limit.Code != 1037 || limit.State != "HY001" || limit.Message != "JSON result spill budget exceeded" {
+		t.Fatalf("expected pre-frame JSON staging limit: %v", err)
+	}
+	query("SELECT 9")
+}
+
+func TestJSONContinuationCallbackAndReuse(t *testing.T) {
+	s := streamSession(t, jsonFixtureCreate, jsonFixtureInsert)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rejectTyped := func() error { return errors.New("expected a JSON continuation") }
+	run := func(ctx context.Context, consume func(kernel.Reply) error) (kernel.Reply, bool, error) {
+		return s.ExecuteStreamWithJSON(ctx, jsonContinuationSQL, false, nil,
+			func([]kernel.Column) error { return rejectTyped() },
+			func(*kernel.TypedBatch) error { return rejectTyped() }, consume)
+	}
+
+	frames, rows := 0, 0
+	reply, typed, err := run(context.Background(), func(frame kernel.Reply) error {
+		frames++
+		for _, row := range frame.Rows {
+			rows++
+			if string(row[0].Value) != strconv.Itoa(rows) {
+				return fmt.Errorf("row %d has id %s", rows, row[0].Value)
+			}
+		}
+		return nil
+	})
+	if err != nil || typed || frames < 2 || rows != 300 || len(reply.Rows) != 0 || reply.Cursor != 0 {
+		t.Fatalf("typed=%t frames=%d rows=%d retained=%d cursor=%d err=%v", typed, frames, rows, len(reply.Rows), reply.Cursor, err)
+	}
+	t.Logf("JSON callbacks=%d ordered rows=%d retained rows=%d", frames, rows, len(reply.Rows))
+
+	failed := errors.New("synthetic consumer failure")
+	calls := 0
+	_, _, err = run(context.Background(), func(kernel.Reply) error {
+		calls++
+		if calls == 2 {
+			return failed
+		}
+		return nil
+	})
+	if !errors.Is(err, failed) || calls != 2 {
+		t.Fatalf("callback failure after %d frames: %v", calls, err)
+	}
+	calls = 0
+	_, _, err = run(ctx, func(kernel.Reply) error {
+		calls++
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("cancel after %d frames: %v", calls, err)
+	}
+	if _, err := s.Execute(context.Background(), "SELECT 9"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJSONContinuationSlowClientDisconnect(t *testing.T) {
+	address := longDataServer(t)
+	connect := func() *client.Conn {
+		t.Helper()
+		c, err := client.Connect(address, "fixture", "fixture-only", "default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	slow, other := connect(), connect()
+	defer slow.Conn.Conn.Close()
+	defer other.Close()
+	for _, setup := range []string{jsonFixtureCreate, jsonFixtureInsert} {
+		if _, err := slow.Execute(setup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	defer close(resume)
+	go func() {
+		defer slow.Close()
+		done <- slow.ExecuteSelectStreaming(jsonContinuationSQL, &mysql.Result{}, func([]mysql.FieldValue) error {
+			close(entered)
+			<-resume
+			return errors.New("stop reading")
+		}, nil)
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("stream ended before first row: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no first row")
+	}
+	if used := jsonResultSpillBytes.Load(); used <= kernel.MaxResultBytes {
+		t.Fatalf("slow client holds %d bytes of JSON staging", used)
+	}
+	r, err := other.Execute("SELECT 9")
+	if err != nil || r.RowNumber() != 1 {
+		t.Fatalf("concurrent session: %v", err)
+	}
+	// Close the underlying socket while the reader is held in its callback.
+	slow.Conn.Conn.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for jsonResultSpillBytes.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if used := jsonResultSpillBytes.Load(); used != 0 {
+		t.Fatalf("disconnect retained %d bytes", used)
+	}
+	t.Log("other session completed while the client held the staged result; disconnect released it")
+}

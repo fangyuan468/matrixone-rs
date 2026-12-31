@@ -14,6 +14,11 @@ fn reset() {
 pub(super) fn hits() -> [u64; 3] {
     COUNTERS.map(|c| c.load(Ordering::Relaxed))
 }
+fn open(request: Value) -> u64 {
+    invoke(serde_json::from_value(request).unwrap()).unwrap()["handle"]
+        .as_u64()
+        .unwrap()
+}
 fn request(
     handle: u64,
     sql: &str,
@@ -114,7 +119,7 @@ fn strict_invalid_value(handle: u64) {
         fn push_chunk(&mut self, chunk: &ColumnChunkView<'_>) -> Result<ChunkAction> {
             self.0.push_chunk(chunk)
         }
-        fn drain_rows(&mut self, _: &mut Vec<Vec<Cell>>) -> Result<()> {
+        fn drain_rows(&mut self, _: &mut Reply) -> Result<()> {
             panic!("strict mode cannot fall back")
         }
     }
@@ -201,11 +206,6 @@ fn column_result_paths() {
             .unwrap()
             .as_nanos()
     ));
-    let open = |v| {
-        invoke(serde_json::from_value(v).unwrap()).unwrap()["handle"]
-            .as_u64()
-            .unwrap()
-    };
     let engine = open(json!({"op":"engine_open","path":path}));
     let handle = open(json!({"op":"session_open","engine":engine}));
     let sql = |q: &str| reference(handle, q);
@@ -480,6 +480,26 @@ fn column_result_paths() {
     );
     sql("INSERT INTO times_t VALUES(73,'2026-12-23 11:00:00','tail')");
     fallback(handle, &pair.replace("id=2", "id=72"), 73, 72);
+    // The sealed prefix fits alone. The shared grant cannot accommodate
+    // another copy while its source frame is still live.
+    let held = 128 * 1024 * 1024 - 6 * 1024 * 1024;
+    let quota = typed_batch::reserve_pending_typed_bytes_for_test(held);
+    reset();
+    typed_batch::DRAIN_PREFIX.set((0, 0));
+    let error = request(
+        handle,
+        &pair.replace("id=2", "id=72"),
+        big(),
+        false,
+        "typed_batch_or_json",
+    )
+    .unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(typed_batch::DRAIN_PREFIX.get(), (1, 1));
+    assert_eq!(typed_batch::pending_typed_bytes(), held);
+    no_pending(handle);
+    drop(quota);
+    fallback(handle, &pair.replace("id=2", "id=72"), 73, 72);
     // Interrupt after a completed chunk, before the result can be published.
     typed_batch::interrupt_after_chunk(connection(handle).unwrap().cancel.clone());
     let result = request(
@@ -682,6 +702,90 @@ fn cancel_during_fetch_does_not_reinstall_pending() {
         assert!(invoke_envelope(Request::Fetch { handle }).is_err());
         invoke(Request::SessionClose { handle }).unwrap();
     }
+    invoke(Request::EngineClose { handle: engine }).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn native_json_rows_hold_shared_quota_before_first_frame() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!("mors-json-quota-{}", std::process::id()));
+    let engine = open(json!({"op":"engine_open","path":path}));
+    let handle = open(json!({"op":"session_open","engine":engine}));
+    let other = open(json!({"op":"session_open","engine":engine}));
+    let quota = typed_batch::reserve_pending_typed_bytes_for_test(128 * 1024 * 1024 - 60000);
+    let single_row = request(handle, "SELECT repeat('a',60000)", vec![], false, "json");
+    assert_eq!(
+        single_row.as_ref().err().map(|e| (e.code, e.state)),
+        Some((1037, "HY001")),
+        "native JSON must reserve even when the result fits one frame"
+    );
+    no_pending(handle);
+    drop(quota);
+    let wide = "SELECT result, repeat('a',60000) FROM generate_series(1,300) g";
+    let first = request(handle, wide, vec![], false, "json").unwrap();
+    let first_bytes = typed_batch::pending_typed_bytes();
+    let mut previous_bytes = first_bytes;
+    assert!(first_bytes > 8 * 1024 * 1024);
+    request(other, "SELECT 9", vec![], false, "json").unwrap();
+    assert_eq!(typed_batch::pending_typed_bytes(), first_bytes);
+    let mut next = Some(first);
+    let mut seen = 0;
+    while let Some(frame) = next.take() {
+        assert!(frame.len() <= MAX_RESPONSE);
+        let frame: Value = serde_json::from_slice(&frame).unwrap();
+        for row in frame["value"]["rows"].as_array().unwrap() {
+            seen += 1;
+            assert_eq!(row[0]["value"], seen);
+            assert_eq!(row[1]["value"].as_str().unwrap().len(), 60000);
+        }
+        if frame["value"]["cursor"] == 1 {
+            next = Some(fetch(handle));
+            let remaining = typed_batch::pending_typed_bytes();
+            assert!(remaining < previous_bytes);
+            previous_bytes = remaining;
+        }
+    }
+    assert_eq!(seen, 300);
+    assert_eq!(typed_batch::pending_typed_bytes(), 0);
+    for disconnect in [false, true] {
+        request(handle, wide, vec![], false, "json").unwrap();
+        assert!(typed_batch::pending_typed_bytes() != 0);
+        invoke(if disconnect {
+            Request::SessionClose { handle }
+        } else {
+            Request::Cancel { handle }
+        })
+        .unwrap();
+        assert_eq!(typed_batch::pending_typed_bytes(), 0);
+        if !disconnect {
+            assert!(invoke_envelope(Request::Fetch { handle }).is_err());
+            request(handle, "SELECT 9", vec![], false, "json").unwrap();
+        }
+    }
+    invoke(Request::SessionClose { handle: other }).unwrap();
+    invoke(Request::EngineClose { handle: engine }).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn native_json_late_oversize_fails_before_first_frame() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!("mors-json-wide-{}", std::process::id()));
+    let engine = open(json!({"op":"engine_open","path":path}));
+    let handle = open(json!({"op":"session_open","engine":engine}));
+    let columns = vec!["CASE WHEN result=2 THEN repeat('a',60000) ELSE 'ok' END"; 140];
+    let sql = format!("SELECT {} FROM generate_series(1,2) g", columns.join(","));
+    for format in ["json", "typed_batch_or_json"] {
+        let result = request(handle, &sql, vec![], false, format);
+        let error = result.unwrap_err();
+        assert_eq!((error.code, error.state), (1037, "HY001"), "{error:?}");
+        assert_eq!(error.message, "serialized result exceeds 8 MiB", "{format}");
+        no_pending(handle);
+        assert_eq!(typed_batch::pending_typed_bytes(), 0);
+    }
+    request(handle, "SELECT 1", vec![], false, "json").unwrap();
+    invoke(Request::SessionClose { handle }).unwrap();
     invoke(Request::EngineClose { handle: engine }).unwrap();
     std::fs::remove_dir_all(path).unwrap();
 }

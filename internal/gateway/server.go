@@ -454,7 +454,28 @@ func (h *handler) queryWithPrepared(query string, args []any, binaryRows bool, p
 		}
 		return builder.batch(b)
 	}
-	reply, typed, err := h.session.ExecuteStream(ctx, query, binaryRows, args, onSchema, onBatch)
+	var staged jsonResultRows
+	defer staged.close()
+	var onJSON func(kernel.Reply) error
+	if h.wire != nil {
+		onJSON = func(frame kernel.Reply) error {
+			if staged.file == nil {
+				rs, err := buildResultsetFields(frame.Columns, binaryRows)
+				if err != nil {
+					return err
+				}
+				if err := checkPreparedColumns(prepared, rs.Fields); err != nil {
+					schemaErr = err
+					return err
+				}
+				if err := staged.open(frame.Columns, rs.Fields); err != nil {
+					return err
+				}
+			}
+			return staged.append(ctx, frame.Rows, binaryRows)
+		}
+	}
+	reply, typed, err := h.session.ExecuteStreamWithJSON(ctx, query, binaryRows, args, onSchema, onBatch, onJSON)
 	if err != nil {
 		if stream != nil {
 			stream.Abort()
@@ -465,6 +486,12 @@ func (h *handler) queryWithPrepared(query string, args []any, binaryRows bool, p
 		return nil, protocolError(err)
 	}
 	h.updateStatus(reply)
+	if staged.file != nil {
+		if err := staged.send(ctx, h.wire); err != nil {
+			return nil, protocolError(err)
+		}
+		return server.StreamedResult, nil
+	}
 	if typed {
 		if stream != nil {
 			if err := stream.Finish(); err != nil {

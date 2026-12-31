@@ -3050,6 +3050,7 @@ pub(super) fn compile_correlated_subquery(
         inner_parsed.inputs.len(),
         &inner_global_info,
         &[],
+        &inner_cenv,
     ) else {
         return Ok(None);
     };

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -59,7 +60,10 @@ func (c *Conn) HandleCommandWithDeadlines(writeTimeout time.Duration) error {
 		}
 	}
 	v := c.dispatch(data)
-	if v != StreamedResult && c.Conn != nil && !c.Closed() && writeTimeout > 0 {
+	if c.Conn == nil || c.Closed() {
+		return net.ErrClosed
+	}
+	if v != StreamedResult && writeTimeout > 0 {
 		if err := c.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 			return err
 		}

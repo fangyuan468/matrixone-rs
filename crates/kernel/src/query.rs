@@ -400,30 +400,18 @@ pub(crate) fn column_prune_expr(
         if !simple(expr) {
             return None;
         }
-        let value = if matches!(kind, Kind::Decimal(..)) {
-            match crate::decimal::comparison_literal(expr).ok()? {
-                Some(value) => Cell::Decimal(value),
-                None => match expr {
-                    Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => {
-                        Cell::Decimal(v.clone())
-                    }
-                    _ => return None,
-                },
-            }
-        } else {
-            let value = crate::expr::eval(expr, None, &[], context).ok()?;
-            match kind {
-                Kind::Date => crate::date::comparison(value).ok()?,
-                Kind::DateTime(scale) => crate::datetime::comparison(value, *scale).ok()?,
-                Kind::Timestamp(scale) => {
-                    crate::timestamp::comparison(value, *scale, context.time_zone).ok()?
-                }
-                Kind::Time(scale) if matches!(value, Cell::Text(_)) => {
-                    crate::time::comparison(value, *scale).ok()?
-                }
-                _ => value,
-            }
-        };
+        let source = validate_expr_in(expr, None, context).ok()?;
+        if (kind.is_integer() && !source.is_integer())
+            || (kind.is_text() && !source.is_text())
+            || (matches!(kind, Kind::Time(_))
+                && !source.is_text()
+                && !matches!(source, Kind::Time(_)))
+        {
+            return None;
+        }
+        let value =
+            crate::expr::comparison_value_for_kind(expr, kind, None, &[], context, &mut None)
+                .ok()?;
         PrunePredicate::supports(kind, &value).then_some(value)
     }
     fn visit(

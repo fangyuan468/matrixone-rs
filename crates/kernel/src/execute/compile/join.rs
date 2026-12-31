@@ -165,22 +165,71 @@ pub(super) fn predicate_slot_mask(
     Some((mask, has_synthetic))
 }
 
+pub(super) fn movable_join_predicate(
+    expr: &Expr,
+    global_info: &[(usize, usize, Kind)],
+    cenv: &CompileEnv<'_>,
+) -> bool {
+    if crate::expr::contains_volatile_scalar(expr) {
+        return false;
+    }
+    let slot_lookup = |index: usize| {
+        let (_, _, kind) = global_info.get(index)?;
+        Some((SlotId(u16::try_from(index).ok()?), kind.clone()))
+    };
+    compile_bound_predicate(expr, &slot_lookup, cenv)
+        .is_ok_and(|predicate| predicate.is_some_and(|bound| bound.is_infallible_for_pushdown()))
+}
+
+// Keep the existing scan work-limit semantics for a single-source dynamic
+// text pattern in WHERE, including its interaction with candidate pruning.
+pub(super) fn join_where_like_guard(expr: &Expr, global_info: &[(usize, usize, Kind)]) -> bool {
+    let Expr::Like {
+        expr: value,
+        pattern,
+        any: false,
+        escape_char: None,
+        ..
+    } = crate::bind::unparenthesized(expr)
+    else {
+        return false;
+    };
+    let text_source = |expr: &Expr| {
+        let (source, _, kind) = global_info.get(slot_index(expr)?)?;
+        kind.is_text().then_some(*source)
+    };
+    text_source(value).is_some_and(|source| text_source(pattern) == Some(source))
+}
+
 pub(super) fn classify_inner_predicates(
     predicates: &[Expr],
     table_count: usize,
     global_info: &[(usize, usize, Kind)],
     corr_joins: &[CorrelatedJoinSpec],
+    cenv: &CompileEnv<'_>,
 ) -> Option<PredicatePlan> {
     let mut expanded = Vec::with_capacity(predicates.len());
-    for p in predicates {
-        expanded.extend(expand_where_conjunct(p, table_count, global_info));
+    for pred in predicates {
+        let movable = movable_join_predicate(pred, global_info, cenv);
+        if movable {
+            expanded.extend(
+                expand_where_conjunct(pred, table_count, global_info)
+                    .into_iter()
+                    .map(|expr| (expr, true)),
+            );
+        } else if join_where_like_guard(pred, global_info) {
+            expanded.push((pred.clone(), true));
+        } else {
+            expanded.push((pred.clone(), false));
+        }
     }
 
     let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
     let mut join_edges: Vec<JoinEdge> = Vec::new();
     let mut residuals: Vec<(TableMask, Expr, BTreeSet<usize>)> = Vec::new();
+    let all = TableMask::for_sources(table_count);
 
-    for expr in expanded {
+    for (expr, movable) in expanded {
         if matches!(
             crate::bind::unparenthesized(&expr),
             Expr::Value(Value::Boolean(true))
@@ -193,46 +242,43 @@ pub(super) fn classify_inner_predicates(
         }
         let has_raw_subquery = super::expr::expr_has_raw_subquery(&expr);
         let (mut mask, has_synthetic) = if has_raw_subquery {
-            let mut all = TableMask::default();
-            for i in 0..table_count {
-                all.insert(i);
-            }
-            (all, true)
+            (all.clone(), true)
         } else {
             predicate_slot_mask(&slots, table_count, global_info, corr_joins)?
         };
-        if has_synthetic || mask.is_empty() {
-            if mask.is_empty() && table_count > 0 {
-                mask.insert(0);
-            }
-            residuals.push((mask, expr, slots));
-        } else if let Some(single) = mask.single_index() {
-            leaf_predicates[single].push(expr);
-        } else {
-            if let Expr::BinaryOp {
+        if !has_synthetic
+            && let Expr::BinaryOp {
                 left,
                 op: BinaryOperator::Eq,
                 right,
             } = crate::bind::unparenthesized(&expr)
-                && let (Some(lg), Some(rg)) = (slot_index(left), slot_index(right))
+            && let (Some(lg), Some(rg)) = (slot_index(left), slot_index(right))
+        {
+            let (lt, lcol, lkind) = &global_info[lg];
+            let (rt, rcol, rkind) = &global_info[rg];
+            if *lt < table_count && *rt < table_count && lt != rt && supports_key_pair(lkind, rkind)
             {
-                let (lt, lcol, lkind) = &global_info[lg];
-                let (rt, rcol, rkind) = &global_info[rg];
-                if *lt < table_count
-                    && *rt < table_count
-                    && lt != rt
-                    && supports_key_pair(lkind, rkind)
-                {
-                    join_edges.push(JoinEdge {
-                        left_table: *lt,
-                        left_col: *lcol,
-                        left_global: lg,
-                        right_table: *rt,
-                        right_col: *rcol,
-                        right_global: rg,
-                    });
-                    continue;
-                }
+                join_edges.push(JoinEdge {
+                    left_table: *lt,
+                    left_col: *lcol,
+                    left_global: lg,
+                    right_table: *rt,
+                    right_col: *rcol,
+                    right_global: rg,
+                });
+                continue;
+            }
+        }
+        if !has_synthetic
+            && (movable || table_count == 1)
+            && let Some(single) = mask.single_index()
+        {
+            leaf_predicates[single].push(expr);
+        } else {
+            if !movable {
+                mask = all.clone();
+            } else if mask.is_empty() && table_count > 0 {
+                mask.insert(0);
             }
             residuals.push((mask, expr, slots));
         }
@@ -1099,7 +1145,7 @@ pub(super) fn assemble_join_pipeline(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn assemble_outer_join_tree(
+pub(super) fn assemble_join_tree(
     tree: &JoinTree,
     leaf_nodes: &mut [Option<LeafNode>],
     on_exprs_by_node: &[Vec<Expr>],

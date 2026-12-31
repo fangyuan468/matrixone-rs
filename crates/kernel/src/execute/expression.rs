@@ -2324,6 +2324,12 @@ fn predicate_order(
         left_expr.kind(),
         matches!(right_expr, BoundExpr::Const(_)),
     )?;
+    if left_expr.kind().is_text() && right_expr.kind().is_integer() {
+        left = crate::expr::comparison_integer_text(left, right_expr.kind(), false)?;
+    }
+    if right_expr.kind().is_text() && left_expr.kind().is_integer() {
+        right = crate::expr::comparison_integer_text(right, left_expr.kind(), false)?;
+    }
     calendar_order(left, right, left_expr.kind(), right_expr.kind(), env)
 }
 
@@ -2604,16 +2610,45 @@ impl BoundPredicate {
     }
 
     pub(super) fn is_infallible_for_pushdown(&self) -> bool {
+        let safe_pair = |left: &BoundExpr, right: &BoundExpr| {
+            let (a, b) = (left.kind(), right.kind());
+            let comparable = (a.is_text() && b.is_text())
+                || (a.is_integer() && b.is_integer())
+                || (matches!(a, Kind::Float | Kind::Float32) && a == b)
+                || matches!(
+                    (a, b),
+                    (Kind::Date, Kind::Date)
+                        | (Kind::DateTime(_), Kind::DateTime(_))
+                        | (Kind::Timestamp(_), Kind::Timestamp(_))
+                        | (Kind::Time(_), Kind::Time(_))
+                );
+            comparable && left.is_infallible_for_pushdown() && right.is_infallible_for_pushdown()
+        };
         match self {
             Self::IsNull { expr, .. } => expr.is_infallible_for_pushdown(),
-            Self::Compare { left, right, .. } => {
-                left.is_infallible_for_pushdown() && right.is_infallible_for_pushdown()
+            Self::Compare { left, right, .. } => safe_pair(left, right),
+            Self::Between {
+                expr, low, high, ..
+            } => safe_pair(expr, low) && safe_pair(expr, high),
+            Self::InList {
+                expr,
+                list,
+                const_atoms,
+                ..
+            } => {
+                expr.is_infallible_for_pushdown()
+                    && (const_atoms.is_some() || list.iter().all(|item| safe_pair(expr, item)))
+            }
+            Self::Like { expr, matcher, .. } => {
+                !matches!(matcher, LikeMatcher::Program { .. }) && expr.is_infallible_for_pushdown()
             }
             Self::Not(inner) => inner.is_infallible_for_pushdown(),
             Self::And(left, right) | Self::Or(left, right) => {
                 left.is_infallible_for_pushdown() && right.is_infallible_for_pushdown()
             }
-            _ => false,
+            Self::Expr(expr) => {
+                matches!(expr.kind(), Kind::Bool) && expr.is_infallible_for_pushdown()
+            }
         }
     }
 
