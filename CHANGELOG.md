@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-30 — 加固 bridge 流式线程池锁序与清理高危生产 unwrap
+
+- 将 bridge typed batch 流式执行从每次查询 `std::thread::spawn` 改为最多 16 个常驻线程的懒初始化复用线程池（`TypedWorkerPool`），并将线程池与 `StreamQueue` 纳入 `OrderedMutex` 锁序检查（新增 `BridgeTypedWorkers`、`BridgeStreamQueue`）。
+- 修复 `Execute` 流式路径等待首帧 Schema 时持有 `connection.pending` 锁的问题，改为先释放 `session` 与 `pending` 锁后再等待；同时修复 `!sink.is_active()` 时遗漏 `typed_batch::validate_reply` 导致 `TestTypedPreparedSelectLifecycle` 报错文案不匹配的缺陷。
+- 清理 `rocks/history.rs`、`string_codecs.rs`、`string_functions.rs` 与 `execute/compile/subquery.rs` 中的高危生产 `unwrap()`，改为显式返回可恢复 `Result` 错误，降低异常数据/边界 SQL 触发 panic 停库的风险。
+- 验证范围为 Linux 容器内 `cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`mors-bridge` 全部单测（含新增线程池复用回归）、`mors-kernel` 受影响模块单测以及 Go `-race`（`internal/kernel` 与 `internal/gateway` 流式/取消/编解码测试），均退出码 0；未运行全量门禁。`adaptive`（`typed_batch_or_json`）的 midstream JSON fallback 契约、ADR 0202 现行同步读门及 `third_party/rocksdb` 保持不变。
+
 ### 2026-12-30 — 修复 typed batch 流式回压死锁
 
 - 将 bridge typed batch 的有界结果通道改为可关闭、可取消的 Condvar 队列。丢弃 pending receiver 会唤醒执行 worker，`SessionClose` 和新 `Execute` 先清理 pending，再获取 session 状态锁，避免慢客户端断连或重执行时的锁与回压反向等待。

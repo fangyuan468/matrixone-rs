@@ -4,9 +4,10 @@ use mors_kernel::engine::{
     ChunkAction, ColumnChunkView, ColumnResultSink, Result as KernelResult, format_date_days,
     format_fixed_decimal,
 };
+use mors_kernel::lock_order::{LockLevel, OrderedMutex};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar};
 
 const MAX_PENDING_TYPED_BYTES: usize = 128 * 1024 * 1024;
 static PENDING_TYPED_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -57,7 +58,7 @@ struct StreamQueueState {
 }
 
 struct StreamQueue {
-    state: Mutex<StreamQueueState>,
+    state: OrderedMutex<StreamQueueState>,
     available: Condvar,
     space: Condvar,
     capacity: usize,
@@ -74,10 +75,13 @@ pub(crate) fn stream_channel(
     cancel: Arc<AtomicBool>,
 ) -> (StreamSender, StreamReceiver) {
     let queue = Arc::new(StreamQueue {
-        state: Mutex::new(StreamQueueState {
-            messages: VecDeque::new(),
-            closed: false,
-        }),
+        state: OrderedMutex::new(
+            LockLevel::BridgeStreamQueue,
+            StreamQueueState {
+                messages: VecDeque::new(),
+                closed: false,
+            },
+        ),
         available: Condvar::new(),
         space: Condvar::new(),
         capacity,
@@ -97,12 +101,13 @@ impl StreamSender {
             && !state.closed
             && !self.0.cancel.load(Ordering::Acquire)
         {
-            state = self
-                .0
-                .space
-                .wait_timeout(state, std::time::Duration::from_millis(50))
-                .map_err(|_| Error::new(1105, "HY000", "typed result stream queue is poisoned"))?
-                .0;
+            state = OrderedMutex::wait_timeout(
+                &self.0.space,
+                state,
+                std::time::Duration::from_millis(50),
+            )
+            .map_err(|_| Error::new(1105, "HY000", "typed result stream queue is poisoned"))?
+            .0;
         }
         if state.closed || self.0.cancel.load(Ordering::Acquire) {
             return Err(Error::new(1105, "HY000", "typed result consumer closed"));
@@ -117,12 +122,13 @@ impl StreamReceiver {
     pub(crate) fn recv(&self) -> Option<StreamMessage> {
         let mut state = self.0.state.lock().ok()?;
         while state.messages.is_empty() && !state.closed && !self.0.cancel.load(Ordering::Acquire) {
-            state = self
-                .0
-                .available
-                .wait_timeout(state, std::time::Duration::from_millis(50))
-                .ok()?
-                .0;
+            state = OrderedMutex::wait_timeout(
+                &self.0.available,
+                state,
+                std::time::Duration::from_millis(50),
+            )
+            .ok()?
+            .0;
         }
         let message = state.messages.pop_front();
         self.0.space.notify_one();

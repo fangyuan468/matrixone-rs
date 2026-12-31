@@ -20,6 +20,8 @@ pub enum LockLevel {
     BridgeLoads,
     BridgeSessionState,
     BridgePending,
+    BridgeTypedWorkers,
+    BridgeStreamQueue,
     AdminSessions,
     TemporaryDatabaseVersions,
     QueryResultGlobals,
@@ -236,7 +238,7 @@ impl<T> OrderedMutex<T> {
 
     /// Temporarily pop the lock-order frame while sleeping in `Condvar::wait_timeout`
     /// and re-enter it before returning the reacquired guard.
-    pub(crate) fn wait_timeout<'a>(
+    pub fn wait_timeout<'a>(
         condvar: &Condvar,
         guard: OrderedMutexGuard<'a, T>,
         dur: Duration,

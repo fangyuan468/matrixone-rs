@@ -124,7 +124,7 @@ fn encode(out: &mut Vec<u8>, value: Cell, kind: &Kind, context: EvalContext<'_>)
         tag(kind).ok_or_else(|| Error::unsupported("SERIAL input type is not implemented"))?;
     if code == 0x46 {
         let data = if matches!(value, Cell::Vector(_) | Cell::Vector64(_)) {
-            crate::vector::to_bytes(value).unwrap()
+            crate::vector::to_bytes(value).ok_or_else(|| internal("invalid serial vector value"))?
         } else {
             crate::string_functions::expansion_bytes(value, kind, context.time_zone)?
                 .ok_or_else(|| internal("invalid serial value"))?
@@ -241,7 +241,10 @@ fn extract(data: &[u8], index: i64, target: &Kind, context: EvalContext<'_>) -> 
                 match code {
                     0x20 => {
                         float_bytes(&mut b, false);
-                        let v = f32::from_be_bytes(b.try_into().unwrap());
+                        let bytes: [u8; 4] = b
+                            .try_into()
+                            .map_err(|_| internal("invalid serial float32 length"))?;
+                        let v = f32::from_be_bytes(bytes);
                         if !v.is_finite() {
                             return Err(internal("non-finite serial float"));
                         }
@@ -249,18 +252,30 @@ fn extract(data: &[u8], index: i64, target: &Kind, context: EvalContext<'_>) -> 
                     }
                     0x21 => {
                         float_bytes(&mut b, false);
-                        let v = f64::from_be_bytes(b.try_into().unwrap());
+                        let bytes: [u8; 8] = b
+                            .try_into()
+                            .map_err(|_| internal("invalid serial float64 length"))?;
+                        let v = f64::from_be_bytes(bytes);
                         if !v.is_finite() {
                             return Err(internal("non-finite serial float"));
                         }
                         Ok(Cell::Float(v))
                     }
                     _ => {
+                        if b.is_empty() {
+                            return Err(internal("invalid serial decimal length"));
+                        }
                         b[0] ^= 0x80;
                         let coefficient = if code == 0x44 {
-                            i128::from(i64::from_be_bytes(b.try_into().unwrap()))
+                            let bytes: [u8; 8] = b
+                                .try_into()
+                                .map_err(|_| internal("invalid serial decimal64 length"))?;
+                            i128::from(i64::from_be_bytes(bytes))
                         } else {
-                            i128::from_be_bytes(b.try_into().unwrap())
+                            let bytes: [u8; 16] = b
+                                .try_into()
+                                .map_err(|_| internal("invalid serial decimal128 length"))?;
+                            i128::from_be_bytes(bytes)
                         };
                         let Kind::Decimal(_, scale) = target else {
                             unreachable!()
@@ -281,12 +296,18 @@ fn extract(data: &[u8], index: i64, target: &Kind, context: EvalContext<'_>) -> 
                         .chunks_exact(width)
                         .map(|part| {
                             if wide {
-                                f64::from_le_bytes(part.try_into().unwrap())
+                                let bytes: [u8; 8] = part
+                                    .try_into()
+                                    .map_err(|_| internal("invalid serial vector64 lane"))?;
+                                Ok(f64::from_le_bytes(bytes))
                             } else {
-                                f64::from(f32::from_le_bytes(part.try_into().unwrap()))
+                                let bytes: [u8; 4] = part
+                                    .try_into()
+                                    .map_err(|_| internal("invalid serial vector32 lane"))?;
+                                Ok(f64::from(f32::from_le_bytes(bytes)))
                             }
                         })
-                        .collect::<Vec<_>>();
+                        .collect::<Result<Vec<_>>>()?;
                     if !values.iter().all(|v| v.is_finite()) {
                         return Err(internal("non-finite serial vector"));
                     }
@@ -349,9 +370,10 @@ where
             return Ok(Cell::Null);
         }
         let data = if matches!(value, Cell::Vector(_) | Cell::Vector64(_)) {
-            crate::vector::to_bytes(value).unwrap()
+            crate::vector::to_bytes(value).ok_or_else(|| internal("invalid base64 vector value"))?
         } else {
-            crate::string_functions::expansion_bytes(value, &kinds[0], context.time_zone)?.unwrap()
+            crate::string_functions::expansion_bytes(value, &kinds[0], context.time_zone)?
+                .ok_or_else(|| internal("invalid base64 input"))?
         };
         base64(name, data, context)?
     };

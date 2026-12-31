@@ -3147,7 +3147,9 @@ pub(super) fn compile_correlated_subquery(
             }
         }
         CorrelatedSubqueryMode::ScalarAgg | CorrelatedSubqueryMode::IntegerExtrema => {
-            let bound_proj = bound_proj_expr.unwrap();
+            let Some(bound_proj) = bound_proj_expr else {
+                return Ok(None);
+            };
             let inner_base_slots = slot_lookup_map(&inner_globals, &inner_global_info);
             let mut group_globals = Vec::new();
             for edge in &corr_edges {
@@ -3237,10 +3239,10 @@ pub(super) fn compile_correlated_subquery(
                 .collect();
             inner_global_info.push((0, group_globals.len(), agg_kind));
             for edge in &mut corr_edges {
-                edge.inner_global = group_globals
-                    .iter()
-                    .position(|&g| g == edge.inner_global)
-                    .unwrap();
+                let Some(pos) = group_globals.iter().position(|&g| g == edge.inner_global) else {
+                    return Ok(None);
+                };
+                edge.inner_global = pos;
             }
             JoinType::Left
         }

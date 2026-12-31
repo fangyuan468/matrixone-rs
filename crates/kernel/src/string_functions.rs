@@ -1043,8 +1043,13 @@ pub(crate) fn expansion_text(
                 } else {
                     format!("{value:E}")
                 };
-                let (number, exponent) = raw.split_once('E').unwrap();
-                format!("{number}E{:+03}", exponent.parse::<i32>().unwrap())
+                let (number, exponent) = raw
+                    .split_once('E')
+                    .ok_or_else(|| bad("invalid scientific float formatting"))?;
+                let exp = exponent
+                    .parse::<i32>()
+                    .map_err(|_| bad("invalid scientific float exponent"))?;
+                format!("{number}E{exp:+03}")
             } else if *kind == Kind::Float32 {
                 (value as f32).to_string()
             } else {

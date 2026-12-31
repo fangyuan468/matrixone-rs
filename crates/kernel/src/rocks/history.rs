@@ -317,6 +317,20 @@ pub(crate) struct HistoryTime {
     pub(crate) logical: u32,
 }
 
+fn decode_be_u64(bytes: &[u8], context: &str) -> Result<u64> {
+    bytes
+        .try_into()
+        .map(u64::from_be_bytes)
+        .map_err(|_| io::Error::other(context))
+}
+
+fn decode_be_u32(bytes: &[u8], context: &str) -> Result<u32> {
+    bytes
+        .try_into()
+        .map(u32::from_be_bytes)
+        .map_err(|_| io::Error::other(context))
+}
+
 // Commit timestamp and sequence are one atomic record. The sequence
 // disambiguates physical keys even if the wall clock does not advance.
 fn decode_clock(bytes: &[u8]) -> Result<(HistoryTime, u64)> {
@@ -324,10 +338,10 @@ fn decode_clock(bytes: &[u8]) -> Result<(HistoryTime, u64)> {
         return Err(io::Error::other("invalid history clock"));
     }
     let time = HistoryTime {
-        physical: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
-        logical: u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
+        physical: decode_be_u64(&bytes[..8], "invalid history clock")?,
+        logical: decode_be_u32(&bytes[8..12], "invalid history clock")?,
     };
-    let sequence = u64::from_be_bytes(bytes[12..].try_into().unwrap());
+    let sequence = decode_be_u64(&bytes[12..], "invalid history clock")?;
     if sequence == 0 {
         return Err(io::Error::other("invalid history sequence"));
     }
@@ -399,7 +413,13 @@ fn namespace(key: &str) -> Result<(u64, &str)> {
 
 fn policy_entries(source: table::Source<'_>) -> Result<Vec<(Vec<u8>, Policy)>> {
     let mut end = POLICY.to_vec();
-    *end.last_mut().unwrap() += 1;
+    if let Some(last) = end.last_mut() {
+        *last = last
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("invalid PITR policy prefix"))?;
+    } else {
+        return Err(io::Error::other("empty PITR policy prefix"));
+    }
     let mut output = Vec::new();
     let mut total_bytes = 0usize;
     for item in source.raw_iter_page(POLICY.to_vec(), end, IteratorMode::Start, 64) {
@@ -527,7 +547,7 @@ impl WriteTransaction {
                 ));
             }
             let lifecycle: Lifecycle = serde_json::from_slice(&value).map_err(io::Error::other)?;
-            let id = u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+            let id = decode_be_u64(&key[prefix.len()..], "invalid PITR lifecycle key")?;
             if lifecycle.table != table || lifecycle.rule.id != id || lifecycle.end_physical == 0 {
                 return Err(io::Error::other("invalid PITR lifecycle identity"));
             }
@@ -600,7 +620,7 @@ impl WriteTransaction {
                 return Err(io::Error::other("invalid PITR lifecycle key"));
             }
             let lifecycle: Lifecycle = serde_json::from_slice(&value).map_err(io::Error::other)?;
-            let id = u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+            let id = decode_be_u64(&key[prefix.len()..], "invalid PITR lifecycle key")?;
             let schema: Schema =
                 serde_json::from_slice(&lifecycle.rule.schema).map_err(io::Error::other)?;
             if lifecycle.table != table
@@ -1356,8 +1376,8 @@ impl WriteTransaction {
             return Err(io::Error::other("invalid PITR catalog baseline"));
         }
         let baseline = HistoryTime {
-            physical: u64::from_be_bytes(baseline[..8].try_into().unwrap()),
-            logical: u32::from_be_bytes(baseline[8..].try_into().unwrap()),
+            physical: decode_be_u64(&baseline[..8], "invalid PITR catalog baseline")?,
+            logical: decode_be_u32(&baseline[8..], "invalid PITR catalog baseline")?,
         };
         let point = HistoryTime {
             physical: at,
@@ -1421,8 +1441,14 @@ impl WriteTransaction {
                 return Err(io::Error::other("invalid PITR catalog history key"));
             }
             let time = HistoryTime {
-                physical: u64::from_be_bytes(suffix[split + 1..split + 9].try_into().unwrap()),
-                logical: u32::from_be_bytes(suffix[split + 9..split + 13].try_into().unwrap()),
+                physical: decode_be_u64(
+                    &suffix[split + 1..split + 9],
+                    "invalid PITR catalog history key",
+                )?,
+                logical: decode_be_u32(
+                    &suffix[split + 9..split + 13],
+                    "invalid PITR catalog history key",
+                )?,
             };
             let old = match value.first() {
                 Some(0) if value.len() == 1 => None,
@@ -1540,8 +1566,10 @@ impl WriteTransaction {
             if !row.starts_with(&row_prefix) {
                 return Err(io::Error::other("history row table mismatch"));
             }
-            let stamp =
-                u64::from_be_bytes(suffix[separator + 1..separator + 9].try_into().unwrap());
+            let stamp = decode_be_u64(
+                &suffix[separator + 1..separator + 9],
+                "invalid history version key",
+            )?;
             if stamp >= at {
                 keys.insert(row.to_owned());
                 if keys.len() > crate::types::MAX_SCAN / 64 {
@@ -1958,16 +1986,20 @@ impl ReadTransaction {
             if key.len() != prefix.len() + 16 {
                 return Err(io::Error::other("invalid history version key"));
             }
-            let time = u64::from_be_bytes(key[prefix.len()..prefix.len() + 8].try_into().unwrap());
+            let time = decode_be_u64(
+                &key[prefix.len()..prefix.len() + 8],
+                "invalid history version key",
+            )?;
             if time < at.physical {
                 continue;
             }
             let (logical, old) = match value.first() {
-                Some(2) if value.len() == 5 => {
-                    (u32::from_be_bytes(value[1..5].try_into().unwrap()), None)
-                }
+                Some(2) if value.len() == 5 => (
+                    decode_be_u32(&value[1..5], "invalid history version value")?,
+                    None,
+                ),
                 Some(3) if value.len() > 5 => (
-                    u32::from_be_bytes(value[1..5].try_into().unwrap()),
+                    decode_be_u32(&value[1..5], "invalid history version value")?,
                     Some(&value[5..]),
                 ),
                 _ => return Err(io::Error::other("invalid history version value")),

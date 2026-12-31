@@ -12,7 +12,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
-        Arc, Condvar, LazyLock, Mutex,
+        Arc, Condvar, LazyLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -22,34 +22,104 @@ static DIRECT_COLUMN_STREAM_HITS: AtomicU64 = AtomicU64::new(0);
 static ROW_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
 static MIDSTREAM_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
 const MAX_TYPED_WORKERS: usize = 16;
-static TYPED_WORKERS: LazyLock<(Mutex<usize>, Condvar)> =
-    LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
-struct TypedWorkerPermit;
-impl TypedWorkerPermit {
-    fn acquire(cancel: &AtomicBool, closed: &AtomicBool) -> Result<Self> {
-        let (active, wake) = &*TYPED_WORKERS;
-        let mut active = active
+type TypedJob = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Default)]
+struct TypedWorkerPoolState {
+    spawned: usize,
+    active: usize,
+    queue: VecDeque<TypedJob>,
+}
+
+struct TypedWorkerPool {
+    state: OrderedMutex<TypedWorkerPoolState>,
+    job_ready: Condvar,
+    slot_ready: Condvar,
+}
+
+static TYPED_WORKER_POOL: LazyLock<TypedWorkerPool> = LazyLock::new(|| TypedWorkerPool {
+    state: OrderedMutex::new(
+        LockLevel::BridgeTypedWorkers,
+        TypedWorkerPoolState::default(),
+    ),
+    job_ready: Condvar::new(),
+    slot_ready: Condvar::new(),
+});
+
+#[cfg(test)]
+static TYPED_WORKERS_SPAWNED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+impl TypedWorkerPool {
+    fn dispatch(
+        &'static self,
+        cancel: &AtomicBool,
+        closed: &AtomicBool,
+        job: TypedJob,
+    ) -> Result<()> {
+        let mut state = self
+            .state
             .lock()
-            .map_err(|_| internal("typed worker permits poisoned"))?;
-        while *active >= MAX_TYPED_WORKERS {
+            .map_err(|_| internal("typed worker pool is poisoned"))?;
+        while state.active >= MAX_TYPED_WORKERS {
             if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
                 return Err(Error::new(1317, "70100", "query interrupted"));
             }
-            active = wake
-                .wait_timeout(active, std::time::Duration::from_millis(50))
-                .map_err(|_| internal("typed worker permits poisoned"))?
-                .0;
+            state = OrderedMutex::wait_timeout(
+                &self.slot_ready,
+                state,
+                std::time::Duration::from_millis(50),
+            )
+            .map_err(|_| internal("typed worker pool is poisoned"))?
+            .0;
         }
-        *active += 1;
-        Ok(Self)
+        if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+            return Err(Error::new(1317, "70100", "query interrupted"));
+        }
+        let idle = state.spawned.saturating_sub(state.active);
+        if idle == 0 && state.spawned < MAX_TYPED_WORKERS {
+            let worker_id = state.spawned;
+            std::thread::Builder::new()
+                .name(format!("mors-typed-result-{worker_id}"))
+                .spawn(move || self.worker_loop())
+                .map_err(|_| internal("unable to start typed result worker"))?;
+            state.spawned += 1;
+            #[cfg(test)]
+            TYPED_WORKERS_SPAWNED_TOTAL.fetch_add(1, Ordering::Relaxed);
+        }
+        state.active += 1;
+        state.queue.push_back(job);
+        self.job_ready.notify_one();
+        Ok(())
     }
-}
-impl Drop for TypedWorkerPermit {
-    fn drop(&mut self) {
-        if let Ok(mut active) = TYPED_WORKERS.0.lock() {
-            *active -= 1;
-            TYPED_WORKERS.1.notify_one();
+
+    fn worker_loop(&'static self) {
+        loop {
+            let job = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                while state.queue.is_empty() {
+                    state = OrderedMutex::wait_timeout(
+                        &self.job_ready,
+                        state,
+                        std::time::Duration::from_secs(60),
+                    )
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+                }
+                state.queue.pop_front()
+            };
+            if let Some(job) = job {
+                let _ = catch_unwind(AssertUnwindSafe(job));
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.active = state.active.saturating_sub(1);
+                self.slot_ready.notify_one();
+            }
         }
     }
 }
@@ -530,27 +600,18 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     session.validate_typed_select(&sql, &params)?;
                 }
                 if typed && !prepare {
-                    let worker_permit =
-                        TypedWorkerPermit::acquire(&connection.cancel, &connection.closed)?;
                     let (sender, receiver) =
                         typed_batch::stream_channel(2, Arc::clone(&connection.cancel));
-                    *connection
-                        .pending
-                        .lock()
-                        .map_err(|_| internal("session poisoned"))? = Some(Pending {
-                        payload: PendingPayload::Streaming { receiver },
-                        stage: 2,
-                        sequence: 1,
-                        status: TypedStatus::default(),
-                    });
+                    // Release session state before waiting on the worker pool or streaming frames.
+                    drop(session);
                     let worker_connection = Arc::clone(&connection);
                     let worker_sql = sql;
                     let worker_params = params;
                     let error_sender = sender.clone();
-                    let spawn = std::thread::Builder::new()
-                        .name("mors-typed-result".to_owned())
-                        .spawn(move || {
-                            let _worker_permit = worker_permit;
+                    TYPED_WORKER_POOL.dispatch(
+                        &connection.cancel,
+                        &connection.closed,
+                        Box::new(move || {
                             let result = catch_unwind(AssertUnwindSafe(|| {
                                 let mut session = worker_connection
                                     .state
@@ -575,6 +636,12 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                                     )?
                                 };
                                 if !sink.is_active() {
+                                    if reply.columns.is_empty() {
+                                        return Err(Error::unsupported(
+                                            "typed_batch requires a SELECT result",
+                                        ));
+                                    }
+                                    typed_batch::validate_reply(&reply)?;
                                     return Err(Error::unsupported(
                                         "typed_batch result cannot use streaming path",
                                     ));
@@ -601,45 +668,30 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                                     ));
                                 }
                             }
-                        });
-                    if spawn.is_err() {
-                        *connection
-                            .pending
-                            .lock()
-                            .map_err(|_| internal("session poisoned"))? = None;
-                        return Err(internal("unable to start typed result worker"));
-                    }
-                    drop(session);
-                    let first = {
-                        let mut pending = connection
-                            .pending
-                            .lock()
-                            .map_err(|_| internal("session poisoned"))?;
-                        let Some(Pending {
-                            payload: PendingPayload::Streaming { receiver },
-                            stage,
-                            sequence,
-                            status,
-                        }) = pending.take()
-                        else {
-                            return Err(internal("typed result stream disappeared"));
-                        };
-                        let message = receiver
-                            .recv()
-                            .ok_or_else(|| internal("typed result worker stopped"))?;
-                        match message {
-                            typed_batch::StreamMessage::Schema(schema) => {
-                                *pending = Some(Pending {
-                                    payload: PendingPayload::Streaming { receiver },
-                                    stage,
-                                    sequence,
-                                    status,
-                                });
-                                schema
+                        }),
+                    )?;
+                    // Wait for the initial SCHEMA frame without holding `connection.pending`.
+                    let message = receiver
+                        .recv()
+                        .ok_or_else(|| internal("typed result worker stopped"))?;
+                    let first = match message {
+                        typed_batch::StreamMessage::Schema(schema) => {
+                            if connection.closed.load(Ordering::Acquire) {
+                                return Err(invalid());
                             }
-                            typed_batch::StreamMessage::Error(error) => return Err(error),
-                            _ => return Err(internal("typed result stream protocol error")),
+                            *connection
+                                .pending
+                                .lock()
+                                .map_err(|_| internal("session poisoned"))? = Some(Pending {
+                                payload: PendingPayload::Streaming { receiver },
+                                stage: 2,
+                                sequence: 1,
+                                status: TypedStatus::default(),
+                            });
+                            schema
                         }
+                        typed_batch::StreamMessage::Error(error) => return Err(error),
+                        _ => return Err(internal("typed result stream protocol error")),
                     };
                     DIRECT_COLUMN_STREAM_HITS.fetch_add(1, Ordering::Relaxed);
                     return Ok(first);

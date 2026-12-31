@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) static LOCK: Mutex<()> = Mutex::new(());
+pub(super) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const COUNTERS: [&AtomicU64; 3] = [
     &DIRECT_COLUMN_STREAM_HITS,
     &ROW_FALLBACK_HITS,
@@ -431,6 +431,49 @@ fn column_result_paths() {
     }
     drop(_reset);
     invoke(Request::SessionClose { handle: cap_handle }).unwrap();
+    invoke(Request::EngineClose { handle: engine }).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn typed_streaming_reuses_worker_pool_threads() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!("mors-pool-reuse-{}", next_handle_id().unwrap()));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = invoke(Request::EngineOpen {
+        path: path.to_string_lossy().into(),
+        transaction_isolation: None,
+    })
+    .unwrap()["handle"]
+        .as_u64()
+        .unwrap();
+    let handle = invoke(Request::SessionOpen {
+        engine,
+        no_database: false,
+        interactive: false,
+    })
+    .unwrap()["handle"]
+        .as_u64()
+        .unwrap();
+
+    // Run more sequential typed_batch queries than MAX_TYPED_WORKERS and verify
+    // worker threads are reused rather than spawned per query.
+    let before = TYPED_WORKERS_SPAWNED_TOTAL.load(Ordering::Relaxed);
+    for i in 0..(MAX_TYPED_WORKERS + 8) {
+        let sql = format!("SELECT {i} AS n");
+        let schema = request(handle, &sql, vec![], false, "typed_batch").unwrap();
+        assert!(schema.starts_with(b"MORSBCH1"));
+        while fetch(handle)[10] != 5 {}
+        no_pending(handle);
+    }
+    let after = TYPED_WORKERS_SPAWNED_TOTAL.load(Ordering::Relaxed);
+    assert!(
+        after.saturating_sub(before) <= MAX_TYPED_WORKERS as u64,
+        "expected bounded worker pool reuse, spawned {} threads",
+        after.saturating_sub(before)
+    );
+
+    invoke(Request::SessionClose { handle }).unwrap();
     invoke(Request::EngineClose { handle: engine }).unwrap();
     std::fs::remove_dir_all(path).unwrap();
 }
