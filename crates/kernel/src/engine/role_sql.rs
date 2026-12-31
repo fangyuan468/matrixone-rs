@@ -603,16 +603,18 @@ pub(super) fn execute(
         }
         let names = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_ownership_grants(
-            session.tenant,
             object,
             &scope,
             local,
             &names,
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if mixed_account {
         mixed_account_privileges(session, &tokens, grant, if_exists, with_option, actor)?;
@@ -656,15 +658,17 @@ pub(super) fn execute(
         }
         let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_scoped_privileges(
-            session.tenant,
             &scope,
             &roles,
             std::slice::from_ref(&privilege),
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if (grant || revoke)
         && keyword(tokens.get(1), "manage")
@@ -691,14 +695,16 @@ pub(super) fn execute(
         }
         let roles = role_names(tokens.get(7..).unwrap_or_default())?;
         session.engine.set_account_management(
-            session.tenant,
             &roles,
             Some(crate::account_privileges::Privilege::ManageGrants),
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if (grant || revoke)
         && ["create", "drop", "alter"]
@@ -763,14 +769,16 @@ pub(super) fn execute(
             _ => unreachable!(),
         };
         session.engine.set_account_management(
-            session.tenant,
             &roles,
             privilege,
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if (grant || revoke)
         && [
@@ -858,17 +866,19 @@ pub(super) fn execute(
         }
         let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_table_privileges(
-            session.tenant,
             &scope,
             view_object,
             local,
             &roles,
             bits,
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if (grant || revoke)
         && tokens.len() >= 8
@@ -955,15 +965,17 @@ pub(super) fn execute(
         }
         let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_scoped_privileges(
-            session.tenant,
             &scope,
             &roles,
             &privileges,
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if (grant || revoke)
         && (keyword(tokens.get(1), "connect")
@@ -1004,15 +1016,17 @@ pub(super) fn execute(
             return Err(Error::unsupported("grant option is not implemented"));
         }
         session.engine.set_scoped_privileges(
-            session.tenant,
             "*",
             &roles,
             std::slice::from_ref(&privilege),
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else if (grant || revoke) && tokens.len() >= 4 {
         let separator = tokens
@@ -1023,14 +1037,16 @@ pub(super) fn execute(
             .map_err(|_| Error::unsupported("role or privilege statement is not implemented"))?;
         let users = user_names(&tokens[separator + 1..])?;
         session.engine.set_user_roles(
-            session.tenant,
             &users,
             &roles,
-            grant,
-            if_exists,
-            with_option,
-            actor,
-            &session.cancel,
+            roles::GrantMutation {
+                tenant: session.tenant,
+                grant,
+                if_exists,
+                with_option,
+                actor,
+                cancel: &session.cancel,
+            },
         )?;
     } else {
         return Err(Error::unsupported(
@@ -1147,14 +1163,16 @@ fn mixed_account_privileges(
         return Err(roles::denied());
     }
     session.engine.set_mixed_account_privileges(
-        session.tenant,
         &names,
         &privileges,
-        grant,
-        if_exists,
-        with_option,
-        actor,
-        &session.cancel,
+        roles::GrantMutation {
+            tenant: session.tenant,
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            cancel: &session.cancel,
+        },
     )
 }
 

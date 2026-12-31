@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-31 — 扩展扫描谓词下推至文本/日期/定点小数，并清理引擎目录与权限参数爆炸
+
+- 扩展 `query::ScanTest`、`ParallelPredicate` 与 `execute/compile/logical.rs` 的 `push_scan_test`：除整数与空值外，现支持纯文本（`Text`/`Varchar`/`Char`）、规范 `DATE` 与定宽 `DECIMAL(1..=38)` 常量比较下推至扫描层；非规范全零日期继续保留在 `Filter` 节点，保持语义不变。
+- 在 `engine/roles.rs` 提炼 `GrantMutation`（同步更新 `role_sql.rs`），在 `engine/privilege_catalog.rs` 提炼 `PrivilegeEntry`/`PrivilegeScanCtx`/`TableMarkers`，在 `engine/relation_catalog.rs` 提炼 `RelationScanCtx`/`CatalogTableSpec`/`InfoColumnSpec`，清零这三个文件全部 16 处 `#[allow(clippy::too_many_arguments)]`。
+- 验证范围为 Linux 容器内 `cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`query` 与 `execute::compile` 单测、以及 `privilege_catalog`/`relation_catalog`/`date_columns`/`varchar` 集成测试和 `scripts/code_inventory.py`，均退出码 0；未运行全量门禁。
+
 ### 2026-12-31 — 列存 `layout.rs` 与 `read.rs` 提炼上下文结构体消除参数爆炸
 
 - 在 `storage/column_engine/layout.rs` 提炼 `TableRef`、`TableRead`、`RowVersion`、`ScanBudget`、`HotScanAt`、`RestoredColdRange` 零开销 `Copy` 上下文结构体，清零 `layout.rs` 全部 15 处 `#[allow(clippy::too_many_arguments)]`。

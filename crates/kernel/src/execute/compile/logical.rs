@@ -365,19 +365,39 @@ impl LogicalPlan {
                 }
                 _ => return None,
             };
-            if !kind.is_integer() || !value.kind().is_integer() {
-                return None;
+            let slot = usize::from(slot.0);
+            if kind.is_integer() && value.kind().is_integer() {
+                let literal = match value.value() {
+                    Cell::Int(n) => *n,
+                    Cell::UInt(n) => i64::try_from(*n).ok()?,
+                    _ => return None,
+                };
+                return Some(ScanTest::Integer { slot, op, literal });
             }
-            let literal = match value.value() {
-                Cell::Int(n) => *n,
-                Cell::UInt(n) => i64::try_from(*n).ok()?,
-                _ => return None,
-            };
-            Some(ScanTest::Integer {
-                slot: usize::from(slot.0),
-                op,
-                literal,
-            })
+            if *kind == Kind::Date && *value.kind() == Kind::Date {
+                let Cell::Date(text) = value.value() else {
+                    return None;
+                };
+                let literal = crate::batch::canonical_date_days(text)?;
+                return Some(ScanTest::Date { slot, op, literal });
+            }
+            if matches!(kind, Kind::Decimal(1..=38, _))
+                && (value.kind().is_integer() || matches!(value.kind(), Kind::Decimal(..)))
+            {
+                let literal = crate::decimal::FixedDecimal::from_cell(value.value())?;
+                return Some(ScanTest::Decimal { slot, op, literal });
+            }
+            if kind.is_text() && value.kind().is_text() {
+                let Cell::Text(text) = value.value() else {
+                    return None;
+                };
+                return Some(ScanTest::Text {
+                    slot,
+                    op,
+                    literal: text.clone(),
+                });
+            }
+            None
         }
         fn emit(predicate: &BoundPredicate, out: &mut Vec<ScanTest>) -> Option<()> {
             let test = match predicate {
@@ -1303,5 +1323,94 @@ mod tests {
         };
         assert!(safe_pred.is_infallible_for_pushdown());
         assert!(safe_pred.references_any_slot());
+    }
+
+    #[test]
+    fn logical_filter_pushes_text_date_and_decimal_into_scan() {
+        let schema = crate::execute::schema(vec![Kind::Text, Kind::Date, Kind::Decimal(10, 2)]);
+        let make_scan = || {
+            LogicalPlan::Scan(Box::new(BoundScan {
+                scan_id: 0,
+                table: "t".into(),
+                schema: schema.clone(),
+                predicate: None,
+                prune: Vec::new(),
+                columns: vec![0, 1, 2],
+                join_keys: Vec::new(),
+                lookup: None,
+                ivfflat_query: None,
+                fulltext_filter: None,
+                include_row_key: false,
+            }))
+        };
+        let predicate = BoundPredicate::And(
+            Box::new(BoundPredicate::Compare {
+                left: Box::new(BoundExpr::Slot {
+                    slot: SlotId(0),
+                    kind: Kind::Text,
+                }),
+                op: ComparisonOp::Eq,
+                right: Box::new(BoundExpr::Const(
+                    crate::batch::TypedScalar::new(Kind::Text, Cell::Text("ok".into())).unwrap(),
+                )),
+            }),
+            Box::new(BoundPredicate::And(
+                Box::new(BoundPredicate::Compare {
+                    left: Box::new(BoundExpr::Slot {
+                        slot: SlotId(1),
+                        kind: Kind::Date,
+                    }),
+                    op: ComparisonOp::GtEq,
+                    right: Box::new(BoundExpr::Const(
+                        crate::batch::TypedScalar::new(Kind::Date, Cell::Date("2026-01-01".into()))
+                            .unwrap(),
+                    )),
+                }),
+                Box::new(BoundPredicate::Compare {
+                    left: Box::new(BoundExpr::Slot {
+                        slot: SlotId(2),
+                        kind: Kind::Decimal(10, 2),
+                    }),
+                    op: ComparisonOp::Lt,
+                    right: Box::new(BoundExpr::Const(
+                        crate::batch::TypedScalar::new(
+                            Kind::Decimal(10, 2),
+                            Cell::Decimal("99.50".into()),
+                        )
+                        .unwrap(),
+                    )),
+                }),
+            )),
+        );
+        let optimized = LogicalPlan::Filter {
+            input: Box::new(make_scan()),
+            predicate,
+        }
+        .optimize();
+        match optimized {
+            LogicalPlan::Scan(scan) => {
+                let pred = scan.predicate.expect("predicate should fuse into scan");
+                assert_eq!(pred.columns, vec![true, true, true]);
+            }
+            _ => panic!("expected Filter over Scan to fuse into BoundScan"),
+        }
+
+        // Non-canonical zero dates must stay in Filter rather than fusing into ScanTest::Date.
+        let zero_date_plan = LogicalPlan::Filter {
+            input: Box::new(make_scan()),
+            predicate: BoundPredicate::Compare {
+                left: Box::new(BoundExpr::Slot {
+                    slot: SlotId(1),
+                    kind: Kind::Date,
+                }),
+                op: ComparisonOp::Eq,
+                right: Box::new(BoundExpr::Const(
+                    crate::batch::TypedScalar::new(Kind::Date, Cell::Date("0000-00-00".into()))
+                        .unwrap(),
+                )),
+            },
+        }
+        .optimize();
+        assert!(matches!(zero_date_plan, LogicalPlan::Filter { .. }));
     }
 }

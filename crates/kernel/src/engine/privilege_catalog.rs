@@ -375,17 +375,42 @@ fn privilege_name(id: u32) -> Result<&'static str> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PrivilegeEntry<'a> {
+    object_type: &'a str,
+    object_id: u64,
+    privilege: u32,
+    level: &'a str,
+    option: bool,
+}
+
+struct PrivilegeScanCtx<'a> {
+    tenant: u64,
+    roles: &'a BTreeMap<u64, RoleProjection>,
+    rows: &'a mut Vec<(String, Row)>,
+    budget: &'a mut Budget,
+    cancel: &'a AtomicBool,
+}
+
+struct TableMarkers {
+    data: Vec<Marker>,
+    all: Vec<Marker>,
+    extended: Vec<Marker>,
+    options: Vec<Marker>,
+}
+
 fn push_privilege(
     rows: &mut Vec<(String, Row)>,
     budget: &mut Budget,
     role: &RoleProjection,
-    object_type: &str,
-    object_id: u64,
-    privilege: u32,
-    level: &str,
-    option: bool,
+    entry: PrivilegeEntry<'_>,
 ) -> Result<()> {
+    let PrivilegeEntry {
+        object_type,
+        object_id,
+        privilege,
+        level,
+        option,
+    } = entry;
     budget.push(
         rows,
         vec![
@@ -440,11 +465,13 @@ fn builtin_privileges(
             rows,
             budget,
             &role,
-            object_type,
-            0,
-            id,
-            level,
-            !matches!(id, 0 | 1 | 2 | 42),
+            PrivilegeEntry {
+                object_type,
+                object_id: 0,
+                privilege: id,
+                level,
+                option: !matches!(id, 0 | 1 | 2 | 42),
+            },
         )?;
     }
     let public = RoleProjection {
@@ -452,7 +479,18 @@ fn builtin_privileges(
         name: "public".to_owned(),
         create_database: false,
     };
-    push_privilege(rows, budget, &public, "account", 0, 12, "*", true)
+    push_privilege(
+        rows,
+        budget,
+        &public,
+        PrivilegeEntry {
+            object_type: "account",
+            object_id: 0,
+            privilege: 12,
+            level: "*",
+            option: true,
+        },
+    )
 }
 
 fn valid_database_scope(scope: &str, account: bool) -> bool {
@@ -620,24 +658,40 @@ fn account_privilege_rows(
             } else {
                 options.get(&role).is_some_and(|value| value & bit != 0)
             };
-            push_privilege(rows, budget, projection, "account", 0, id, "*", option)?;
+            push_privilege(
+                rows,
+                budget,
+                projection,
+                PrivilegeEntry {
+                    object_type: "account",
+                    object_id: 0,
+                    privilege: id,
+                    level: "*",
+                    option,
+                },
+            )?;
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn database_privilege_rows(
     records: Vec<Marker>,
     extended: bool,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
-    tenant: u64,
-    roles: &BTreeMap<u64, RoleProjection>,
-    rows: &mut Vec<(String, Row)>,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut PrivilegeScanCtx<'_>,
 ) -> Result<()> {
+    let PrivilegeScanCtx {
+        tenant,
+        roles,
+        rows,
+        budget,
+        cancel,
+    } = ctx;
+    let tenant = *tenant;
+    let roles = *roles;
+    let cancel = *cancel;
     for record in records {
         check_cancel(cancel)?;
         let scope = record.object.as_str();
@@ -694,11 +748,13 @@ fn database_privilege_rows(
                     rows,
                     budget,
                     role,
-                    object_type,
-                    object_id,
-                    id,
-                    level,
-                    option,
+                    PrivilegeEntry {
+                        object_type,
+                        object_id,
+                        privilege: id,
+                        level,
+                        option,
+                    },
                 )?;
             }
         }
@@ -706,21 +762,29 @@ fn database_privilege_rows(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn table_privilege_rows(
-    data: Vec<Marker>,
-    all: Vec<Marker>,
-    extended: Vec<Marker>,
-    options: Vec<Marker>,
+    markers: TableMarkers,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
-    tenant: u64,
-    roles: &BTreeMap<u64, RoleProjection>,
-    rows: &mut Vec<(String, Row)>,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut PrivilegeScanCtx<'_>,
 ) -> Result<()> {
+    let TableMarkers {
+        data,
+        all,
+        extended,
+        options,
+    } = markers;
+    let PrivilegeScanCtx {
+        tenant,
+        roles,
+        rows,
+        budget,
+        cancel,
+    } = ctx;
+    let tenant = *tenant;
+    let roles = *roles;
+    let cancel = *cancel;
     let data = marker_map(data);
     let all = marker_map(all);
     let extended = marker_map(extended);
@@ -789,11 +853,13 @@ fn table_privilege_rows(
                         rows,
                         budget,
                         role,
-                        "table",
-                        object_id,
-                        id,
-                        table_level(&scope, local),
-                        option,
+                        PrivilegeEntry {
+                            object_type: "table",
+                            object_id,
+                            privilege: id,
+                            level: table_level(&scope, local),
+                            option,
+                        },
                     )?;
                 }
             }
@@ -815,11 +881,13 @@ fn table_privilege_rows(
                     rows,
                     budget,
                     role,
-                    "table",
-                    object_id,
-                    id,
-                    table_level(&scope, local),
-                    option,
+                    PrivilegeEntry {
+                        object_type: "table",
+                        object_id,
+                        privilege: id,
+                        level: table_level(&scope, local),
+                        option,
+                    },
                 )?;
             }
         }
@@ -828,29 +896,36 @@ fn table_privilege_rows(
                 rows,
                 budget,
                 role,
-                "table",
-                object_id,
-                37,
-                table_level(&scope, value & 2 != 0),
-                value & 4 != 0,
+                PrivilegeEntry {
+                    object_type: "table",
+                    object_id,
+                    privilege: 37,
+                    level: table_level(&scope, value & 2 != 0),
+                    option: value & 4 != 0,
+                },
             )?;
         }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn view_privilege_rows(
     records: Vec<Marker>,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
-    tenant: u64,
-    roles: &BTreeMap<u64, RoleProjection>,
-    rows: &mut Vec<(String, Row)>,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut PrivilegeScanCtx<'_>,
 ) -> Result<()> {
+    let PrivilegeScanCtx {
+        tenant,
+        roles,
+        rows,
+        budget,
+        cancel,
+    } = ctx;
+    let tenant = *tenant;
+    let roles = *roles;
+    let cancel = *cancel;
     for record in records {
         check_cancel(cancel)?;
         if !valid_table_scope(&record.object)
@@ -873,28 +948,35 @@ fn view_privilege_rows(
             rows,
             budget,
             role,
-            "view",
-            object_id,
-            30,
-            table_level(&record.object, record.value & 2 != 0),
-            record.value & 4 != 0,
+            PrivilegeEntry {
+                object_type: "view",
+                object_id,
+                privilege: 30,
+                level: table_level(&record.object, record.value & 2 != 0),
+                option: record.value & 4 != 0,
+            },
         )?;
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn ownership_privilege_rows(
     records: Vec<Marker>,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
-    tenant: u64,
-    roles: &BTreeMap<u64, RoleProjection>,
-    rows: &mut Vec<(String, Row)>,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut PrivilegeScanCtx<'_>,
 ) -> Result<()> {
+    let PrivilegeScanCtx {
+        tenant,
+        roles,
+        rows,
+        budget,
+        cancel,
+    } = ctx;
+    let tenant = *tenant;
+    let roles = *roles;
+    let cancel = *cancel;
     let mut creators = BTreeSet::new();
     for record in records {
         check_cancel(cancel)?;
@@ -918,11 +1000,13 @@ fn ownership_privilege_rows(
                 rows,
                 budget,
                 role,
-                "database",
-                0,
-                29,
-                if local { "*" } else { "*.*" },
-                option,
+                PrivilegeEntry {
+                    object_type: "database",
+                    object_id: 0,
+                    privilege: 29,
+                    level: if local { "*" } else { "*.*" },
+                    option,
+                },
             )?;
             continue;
         }
@@ -935,7 +1019,18 @@ fn ownership_privilege_rows(
             } else {
                 "table"
             };
-            push_privilege(rows, budget, role, object_type, 0, 38, "*.*", option)?;
+            push_privilege(
+                rows,
+                budget,
+                role,
+                PrivilegeEntry {
+                    object_type,
+                    object_id: 0,
+                    privilege: 38,
+                    level: "*.*",
+                    option,
+                },
+            )?;
             continue;
         }
         if let Some(scope) = record
@@ -959,11 +1054,13 @@ fn ownership_privilege_rows(
                 rows,
                 budget,
                 role,
-                if view_alias { "view" } else { "table" },
-                object_id,
-                38,
-                table_level(scope, local),
-                option,
+                PrivilegeEntry {
+                    object_type: if view_alias { "view" } else { "table" },
+                    object_id,
+                    privilege: 38,
+                    level: table_level(scope, local),
+                    option,
+                },
             )?;
             continue;
         }
@@ -978,7 +1075,18 @@ fn ownership_privilege_rows(
             else {
                 continue;
             };
-            push_privilege(rows, budget, role, "database", object_id, 29, "d", option)?;
+            push_privilege(
+                rows,
+                budget,
+                role,
+                PrivilegeEntry {
+                    object_type: "database",
+                    object_id,
+                    privilege: 29,
+                    level: "d",
+                    option,
+                },
+            )?;
             continue;
         }
         if !valid_table_scope(&record.object) || record.object.ends_with(".*") {
@@ -992,11 +1100,13 @@ fn ownership_privilege_rows(
             rows,
             budget,
             role,
-            if view { "view" } else { "table" },
-            object_id,
-            38,
-            table_level(&record.object, local),
-            option,
+            PrivilegeEntry {
+                object_type: if view { "view" } else { "table" },
+                object_id,
+                privilege: 38,
+                level: table_level(&record.object, local),
+                option,
+            },
         )?;
     }
     Ok(())
@@ -1022,7 +1132,18 @@ macro_rules! role_privilege_snapshot {
         for (&id, role) in &roles {
             check_cancel($cancel)?;
             if id != roles::PUBLIC_ROLE_ID && role.create_database {
-                push_privilege(&mut rows, &mut budget, role, "account", 0, 9, "*", false)?;
+                push_privilege(
+                    &mut rows,
+                    &mut budget,
+                    role,
+                    PrivilegeEntry {
+                        object_type: "account",
+                        object_id: 0,
+                        privilege: 9,
+                        level: "*",
+                        option: false,
+                    },
+                )?;
             }
         }
         let grants = account_markers(
@@ -1047,111 +1168,76 @@ macro_rules! role_privilege_snapshot {
             &mut budget,
             $cancel,
         )?;
-        database_privilege_rows(
-            grants,
-            false,
-            &databases,
-            &database_ids,
+        let mut ctx = PrivilegeScanCtx {
             tenant,
-            &roles,
-            &mut rows,
-            &mut budget,
-            $cancel,
-        )?;
+            roles: &roles,
+            rows: &mut rows,
+            budget: &mut budget,
+            cancel: $cancel,
+        };
+        database_privilege_rows(grants, false, &databases, &database_ids, &mut ctx)?;
         let grants = markers(
             &$tx.open_table(crate::database_privileges::VIEW_GRANTS)
                 .map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
-        database_privilege_rows(
-            grants,
-            true,
-            &databases,
-            &database_ids,
-            tenant,
-            &roles,
-            &mut rows,
-            &mut budget,
-            $cancel,
-        )?;
+        database_privilege_rows(grants, true, &databases, &database_ids, &mut ctx)?;
         let data = markers(
             &$tx.open_table(crate::table_privileges::GRANTS)
                 .map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
         let all = markers(
             &$tx.open_table(crate::table_privileges::ALL_GRANTS)
                 .map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
         let extended = markers(
             &$tx.open_table(crate::table_privileges::EXTENDED_GRANTS)
                 .map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
         let options = markers(
             &$tx.open_table(crate::table_privileges::OPTIONS)
                 .map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
         table_privilege_rows(
-            data,
-            all,
-            extended,
-            options,
+            TableMarkers {
+                data,
+                all,
+                extended,
+                options,
+            },
             &databases,
             &database_ids,
             &catalog,
-            tenant,
-            &roles,
-            &mut rows,
-            &mut budget,
-            $cancel,
+            &mut ctx,
         )?;
         let grants = markers(
             &$tx.open_table(crate::views::GRANTS).map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
-        view_privilege_rows(
-            grants,
-            &databases,
-            &database_ids,
-            &catalog,
-            tenant,
-            &roles,
-            &mut rows,
-            &mut budget,
-            $cancel,
-        )?;
+        view_privilege_rows(grants, &databases, &database_ids, &catalog, &mut ctx)?;
         let grants = markers(
             &$tx.open_table(crate::ownership::OWNERS).map_err(storage)?,
             tenant,
-            &mut budget,
+            ctx.budget,
             $cancel,
         )?;
-        ownership_privilege_rows(
-            grants,
-            &databases,
-            &database_ids,
-            &catalog,
-            tenant,
-            &roles,
-            &mut rows,
-            &mut budget,
-            $cancel,
-        )?;
+        ownership_privilege_rows(grants, &databases, &database_ids, &catalog, &mut ctx)?;
         Ok(rows)
     }};
 }

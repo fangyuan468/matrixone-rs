@@ -323,6 +323,11 @@ enum IntegerPredicateNode {
         literal: i32,
         op: ComparisonOp,
     },
+    CompareText {
+        column: usize,
+        literal_idx: u8,
+        op: ComparisonOp,
+    },
     IsNull {
         column: usize,
         negated: bool,
@@ -336,11 +341,12 @@ thread_local! {
     pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Shared integer scan predicate compiled for vectorized cold/hot block filtering.
+/// Shared scan predicate compiled for vectorized cold/hot block filtering.
 #[derive(Clone)]
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,
+    text_literals: Vec<String>,
     pub(crate) columns: Vec<bool>,
     #[cfg(test)]
     pub(crate) prune: Vec<(usize, crate::storage::column_engine_read::PruneOp)>,
@@ -498,6 +504,21 @@ pub(crate) enum ScanTest {
         op: ComparisonOp,
         literal: i64,
     },
+    Decimal {
+        slot: usize,
+        op: ComparisonOp,
+        literal: crate::decimal::FixedDecimal,
+    },
+    Date {
+        slot: usize,
+        op: ComparisonOp,
+        literal: i32,
+    },
+    Text {
+        slot: usize,
+        op: ComparisonOp,
+        literal: String,
+    },
     And,
     Or,
 }
@@ -507,6 +528,7 @@ impl ParallelPredicate {
         Self {
             nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
             len: 0,
+            text_literals: Vec::new(),
             columns: vec![false; width],
             #[cfg(test)]
             prune: Vec::new(),
@@ -519,15 +541,33 @@ impl ParallelPredicate {
         Some(())
     }
 
+    fn push_text_literal(&mut self, literal: String) -> Option<u8> {
+        let index = u8::try_from(self.text_literals.len()).ok()?;
+        self.text_literals.push(literal);
+        Some(index)
+    }
+
     /// Combine independently valid programs only if the entire conjunction
     /// fits. The caller keeps the residual filter when this returns false.
     fn conjoin(&mut self, other: Self) -> bool {
-        if self.columns.len() != other.columns.len() || self.len + other.len + 1 > self.nodes.len()
+        if self.columns.len() != other.columns.len()
+            || self.len + other.len + 1 > self.nodes.len()
+            || self.text_literals.len() + other.text_literals.len() > usize::from(u8::MAX) + 1
         {
             return false;
         }
+        let text_offset = self.text_literals.len() as u8;
+        let start = self.len;
         let end = self.len + other.len;
-        self.nodes[self.len..end].copy_from_slice(&other.nodes[..other.len]);
+        self.nodes[start..end].copy_from_slice(&other.nodes[..other.len]);
+        if text_offset > 0 {
+            for node in &mut self.nodes[start..end] {
+                if let IntegerPredicateNode::CompareText { literal_idx, .. } = node {
+                    *literal_idx += text_offset;
+                }
+            }
+        }
+        self.text_literals.extend(other.text_literals);
         self.nodes[end] = IntegerPredicateNode::And;
         self.len = end + 1;
         for (used, additional) in self.columns.iter_mut().zip(other.columns) {
@@ -570,16 +610,35 @@ impl ParallelPredicate {
                 depth += 1;
                 Some(index)
             };
-            let node = match *test {
+            let node = match test {
                 ScanTest::Null { slot, negated } => IntegerPredicateNode::IsNull {
-                    column: resolve(slot)?,
-                    negated,
+                    column: resolve(*slot)?,
+                    negated: *negated,
                 },
                 ScanTest::Integer { slot, op, literal } => IntegerPredicateNode::Compare {
-                    column: resolve(slot)?,
-                    op,
-                    literal,
+                    column: resolve(*slot)?,
+                    op: *op,
+                    literal: *literal,
                 },
+                ScanTest::Decimal { slot, op, literal } => IntegerPredicateNode::CompareFixed {
+                    column: resolve(*slot)?,
+                    op: *op,
+                    literal: *literal,
+                },
+                ScanTest::Date { slot, op, literal } => IntegerPredicateNode::CompareDate {
+                    column: resolve(*slot)?,
+                    op: *op,
+                    literal: *literal,
+                },
+                ScanTest::Text { slot, op, literal } => {
+                    let column = resolve(*slot)?;
+                    let literal_idx = result.push_text_literal(literal.clone())?;
+                    IntegerPredicateNode::CompareText {
+                        column,
+                        op: *op,
+                        literal_idx,
+                    }
+                }
                 ScanTest::And | ScanTest::Or => {
                     if depth < 2 {
                         return None;
@@ -692,6 +751,16 @@ impl ParallelPredicate {
                     literal,
                     op,
                 }
+            } else if kind.is_text() {
+                let Cell::Text(literal) = literal else {
+                    return None;
+                };
+                let literal_idx = result.push_text_literal(literal)?;
+                IntegerPredicateNode::CompareText {
+                    column,
+                    literal_idx,
+                    op,
+                }
             } else {
                 return None;
             };
@@ -749,7 +818,9 @@ impl ParallelPredicate {
                 Expr::IsNull(value) | Expr::IsNotNull(value) => {
                     let column = column(value, schema)?;
                     let kind = &schema.fields[column].kind;
-                    if !(kind.is_integer() || matches!(kind, Kind::Date | Kind::Decimal(1..=38, _)))
+                    if !(kind.is_integer()
+                        || kind.is_text()
+                        || matches!(kind, Kind::Date | Kind::Decimal(1..=38, _)))
                     {
                         return None;
                     }
@@ -851,6 +922,23 @@ impl ParallelPredicate {
                                 None => return Err(Self::invalid_input()),
                             })
                         }
+                        _ => return Err(Self::invalid_input()),
+                    };
+                    order.map(|order| op.test(order))
+                }
+                IntegerPredicateNode::CompareText {
+                    column,
+                    literal_idx,
+                    op,
+                } => {
+                    let target = self
+                        .text_literals
+                        .get(usize::from(literal_idx))
+                        .ok_or_else(Self::invalid_input)?
+                        .as_str();
+                    let order = match value(column)? {
+                        BatchValue::Null => None,
+                        BatchValue::Text(text) => Some(text.cmp(target)),
                         _ => return Err(Self::invalid_input()),
                     };
                     order.map(|order| op.test(order))
@@ -982,6 +1070,7 @@ mod parallel_predicate_tests {
         let mut predicate = ParallelPredicate {
             nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
             len: 1,
+            text_literals: Vec::new(),
             columns: vec![true],
             #[cfg(test)]
             prune: Vec::new(),
@@ -1015,6 +1104,7 @@ mod parallel_predicate_tests {
         let mut predicate = ParallelPredicate {
             nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
             len: 3,
+            text_literals: Vec::new(),
             columns: vec![true, true],
             #[cfg(test)]
             prune: Vec::new(),
@@ -1059,6 +1149,93 @@ mod parallel_predicate_tests {
             std::mem::size_of_val(&predicate.nodes)
                 + std::mem::size_of::<[Option<bool>; PARALLEL_PREDICATE_NODES]>()
                 < 512 * 1024
+        );
+    }
+
+    #[test]
+    fn scan_tests_support_text_date_decimal_and_conjoin_remapping() {
+        let day = crate::batch::canonical_date_days("2026-06-15").unwrap();
+        let fixed = crate::decimal::FixedDecimal::parse("12.50").unwrap();
+        let base = ParallelPredicate::with_tests(
+            3,
+            None,
+            &[ScanTest::Text {
+                slot: 0,
+                op: ComparisonOp::Eq,
+                literal: "alpha".into(),
+            }],
+            Some,
+        )
+        .unwrap();
+        let combined = ParallelPredicate::with_tests(
+            3,
+            Some(&base),
+            &[
+                ScanTest::Date {
+                    slot: 1,
+                    op: ComparisonOp::GtEq,
+                    literal: day,
+                },
+                ScanTest::Decimal {
+                    slot: 2,
+                    op: ComparisonOp::Lt,
+                    literal: fixed,
+                },
+                ScanTest::And,
+                ScanTest::Text {
+                    slot: 0,
+                    op: ComparisonOp::NotEq,
+                    literal: "beta".into(),
+                },
+                ScanTest::And,
+            ],
+            Some,
+        )
+        .unwrap();
+        assert!(
+            combined
+                .matches(&[
+                    Cell::Text("alpha".into()),
+                    Cell::Date("2026-06-15".into()),
+                    Cell::Decimal("10.00".into()),
+                ])
+                .unwrap()
+        );
+        assert!(
+            !combined
+                .matches(&[
+                    Cell::Text("beta".into()),
+                    Cell::Date("2026-06-15".into()),
+                    Cell::Decimal("10.00".into()),
+                ])
+                .unwrap()
+        );
+        assert!(
+            !combined
+                .matches(&[
+                    Cell::Null,
+                    Cell::Date("2026-06-15".into()),
+                    Cell::Decimal("10.00".into()),
+                ])
+                .unwrap()
+        );
+        assert!(
+            !combined
+                .matches(&[
+                    Cell::Text("alpha".into()),
+                    Cell::Date("2026-06-14".into()),
+                    Cell::Decimal("10.00".into()),
+                ])
+                .unwrap()
+        );
+        assert!(
+            !combined
+                .matches(&[
+                    Cell::Text("alpha".into()),
+                    Cell::Date("2026-06-15".into()),
+                    Cell::Decimal("12.50".into()),
+                ])
+                .unwrap()
         );
     }
 }

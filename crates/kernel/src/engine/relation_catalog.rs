@@ -129,17 +129,49 @@ fn database_row(
     ])
 }
 
-#[allow(clippy::too_many_arguments)]
+struct RelationScanCtx<'a> {
+    requested: u64,
+    budget: &'a mut Budget,
+    cancel: &'a AtomicBool,
+}
+
+struct CatalogTableSpec<'a> {
+    id: Cell,
+    database: &'a str,
+    table: &'a str,
+    database_id: Cell,
+    view: bool,
+    tenant: u64,
+    created_time: Option<&'a str>,
+    comment: &'a str,
+    create_sql: Option<String>,
+    creator: Option<u64>,
+}
+
+struct InfoColumnSpec<'a> {
+    database: &'a str,
+    table: &'a str,
+    field: &'a Field,
+    position: usize,
+    column_key: String,
+    system: Option<crate::system_relations::SystemTable>,
+}
+
 fn database_rows(
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenants: &BTreeSet<u64>,
-    requested: u64,
     creators: &BTreeMap<(u64, String), u64>,
     source: impl Fn(u64) -> Result<Option<String>>,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut RelationScanCtx<'_>,
 ) -> Result<Vec<(String, Row)>> {
+    let RelationScanCtx {
+        requested,
+        budget,
+        cancel,
+    } = ctx;
+    let requested = *requested;
+    let cancel = *cancel;
     let mut rows = Vec::new();
     let start = tenant_key(requested, "");
     let end = format!("\x01{requested:016x}0");
@@ -221,11 +253,13 @@ fn information_schemata_rows(
         databases,
         database_ids,
         tenants,
-        requested,
         &BTreeMap::new(),
         |_| Ok(None),
-        budget,
-        cancel,
+        &mut RelationScanCtx {
+            requested,
+            budget,
+            cancel,
+        },
     )?;
     let current_account = account_id(requested)?;
     let mut rows = Vec::with_capacity(databases.len());
@@ -344,18 +378,22 @@ fn user_definers(
     Ok(definers)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn information_relation_rows(
     view: &View<'_>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     databases: &impl ReadableTable<&'static str, u8>,
     users: Option<&impl ReadableTable<&'static str, &'static [u8]>>,
-    requested: u64,
     relation: Relation,
     sequences: &Sequences,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut RelationScanCtx<'_>,
 ) -> Result<Vec<(String, Row)>> {
+    let RelationScanCtx {
+        requested,
+        budget,
+        cancel,
+    } = ctx;
+    let requested = *requested;
+    let cancel = *cancel;
     let definers = users
         .map(|users| user_definers(users, requested, budget, cancel))
         .transpose()?
@@ -549,19 +587,19 @@ pub(super) fn system_database_id(database: &str) -> Cell {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn catalog_table_row(
-    id: Cell,
-    database: &str,
-    table: &str,
-    database_id: Cell,
-    view: bool,
-    tenant: u64,
-    created_time: Option<&str>,
-    comment: &str,
-    create_sql: Option<String>,
-    creator: Option<u64>,
-) -> Result<Row> {
+fn catalog_table_row(spec: CatalogTableSpec<'_>) -> Result<Row> {
+    let CatalogTableSpec {
+        id,
+        database,
+        table,
+        database_id,
+        view,
+        tenant,
+        created_time,
+        comment,
+        create_sql,
+        creator,
+    } = spec;
     Ok(vec![
         id.clone(),
         Cell::Text(table.into()),
@@ -597,33 +635,37 @@ fn push_system_table(
         .is_some_and(|relation| relation.view());
     budget.push(
         rows,
-        catalog_table_row(
-            system_table_id(database, name),
+        catalog_table_row(CatalogTableSpec {
+            id: system_table_id(database, name),
             database,
-            name,
-            system_database_id(database),
+            table: name,
+            database_id: system_database_id(database),
             view,
             tenant,
-            None,
-            "",
-            None,
-            None,
-        )?,
+            created_time: None,
+            comment: "",
+            create_sql: None,
+            creator: None,
+        })?,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn table_rows(
     view: &View<'_>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenants: &BTreeSet<u64>,
-    requested: u64,
     creators: &BTreeMap<(u64, String), u64>,
-    budget: &mut Budget,
-    cancel: &AtomicBool,
+    ctx: &mut RelationScanCtx<'_>,
 ) -> Result<Vec<(String, Row)>> {
+    let RelationScanCtx {
+        requested,
+        budget,
+        cancel,
+    } = ctx;
+    let requested = *requested;
+    let cancel = *cancel;
     let mut rows = Vec::new();
     let start = tenant_key(requested, "");
     let end = format!("\x01{requested:016x}0");
@@ -663,18 +705,18 @@ fn table_rows(
         }
         budget.push(
             &mut rows,
-            catalog_table_row(
-                Cell::UInt(id),
+            catalog_table_row(CatalogTableSpec {
+                id: Cell::UInt(id),
                 database,
                 table,
-                Cell::UInt(database_id),
-                schema.view,
+                database_id: Cell::UInt(database_id),
+                view: schema.view,
                 tenant,
-                schema.created_time.as_deref(),
-                &schema.comment,
+                created_time: schema.created_time.as_deref(),
+                comment: &schema.comment,
                 create_sql,
-                creators.get(&(tenant, name.to_owned())).copied(),
-            )?,
+                creator: creators.get(&(tenant, name.to_owned())).copied(),
+            })?,
         )?;
     }
     publication::for_each_subscribed_relation(view, requested, true, &mut |relation| {
@@ -692,18 +734,18 @@ fn table_rows(
         }
         budget.push(
             &mut rows,
-            catalog_table_row(
-                Cell::UInt(id),
-                &database,
-                &table,
-                Cell::UInt(database_id),
-                schema.view,
+            catalog_table_row(CatalogTableSpec {
+                id: Cell::UInt(id),
+                database: &database,
+                table: &table,
+                database_id: Cell::UInt(database_id),
+                view: schema.view,
                 tenant,
-                schema.created_time.as_deref(),
-                &schema.comment,
+                created_time: schema.created_time.as_deref(),
+                comment: &schema.comment,
                 create_sql,
-                None,
-            )?,
+                creator: None,
+            })?,
         )
     })?;
     for &tenant in tenants {
@@ -1357,17 +1399,19 @@ fn hidden_primary_field(schema: &Schema) -> Option<Field> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_information_column(
     rows: &mut Vec<(String, Row)>,
     budget: &mut Budget,
-    database: &str,
-    table: &str,
-    field: &Field,
-    position: usize,
-    column_key: String,
-    system: Option<crate::system_relations::SystemTable>,
+    spec: InfoColumnSpec<'_>,
 ) -> Result<()> {
+    let InfoColumnSpec {
+        database,
+        table,
+        field,
+        position,
+        column_key,
+        system,
+    } = spec;
     let column_name = match system {
         Some(system) => crate::system_relations::display_column_name(system, position)?,
         None => None,
@@ -1531,19 +1575,21 @@ fn information_column_rows(
             push_information_column(
                 &mut rows,
                 budget,
-                database,
-                table,
-                field,
-                position,
-                if primary {
-                    "PRI"
-                } else if unique {
-                    "UNI"
-                } else {
-                    ""
-                }
-                .into(),
-                None,
+                InfoColumnSpec {
+                    database,
+                    table,
+                    field,
+                    position,
+                    column_key: if primary {
+                        "PRI"
+                    } else if unique {
+                        "UNI"
+                    } else {
+                        ""
+                    }
+                    .into(),
+                    system: None,
+                },
             )?;
         }
     }
@@ -1571,19 +1617,21 @@ fn information_column_rows(
             push_information_column(
                 &mut rows,
                 budget,
-                &database,
-                &table,
-                field,
-                position,
-                if primary {
-                    "PRI"
-                } else if unique {
-                    "UNI"
-                } else {
-                    ""
-                }
-                .into(),
-                None,
+                InfoColumnSpec {
+                    database: &database,
+                    table: &table,
+                    field,
+                    position,
+                    column_key: if primary {
+                        "PRI"
+                    } else if unique {
+                        "UNI"
+                    } else {
+                        ""
+                    }
+                    .into(),
+                    system: None,
+                },
             )?;
         }
         Ok(())
@@ -1608,12 +1656,14 @@ fn information_column_rows(
                 push_information_column(
                     &mut rows,
                     budget,
-                    database,
-                    relation.name(),
-                    field,
-                    position,
-                    column_key,
-                    Some(relation),
+                    InfoColumnSpec {
+                        database,
+                        table: relation.name(),
+                        field,
+                        position,
+                        column_key,
+                        system: Some(relation),
+                    },
                 )?;
             }
         }
@@ -1803,7 +1853,6 @@ macro_rules! collect {
                 &databases,
                 &database_ids,
                 &tenants,
-                *$tenant,
                 &creators,
                 |id| {
                     Ok(sources
@@ -1811,8 +1860,11 @@ macro_rules! collect {
                         .map_err(storage)?
                         .map(|v| v.value().to_owned()))
                 },
-                &mut budget,
-                $cancel,
+                &mut RelationScanCtx {
+                    requested: *$tenant,
+                    budget: &mut budget,
+                    cancel: $cancel,
+                },
             )
         } else if $relation == Relation::InformationSchemata {
             information_schemata_rows(
@@ -1837,10 +1889,12 @@ macro_rules! collect {
                     &databases,
                     &database_ids,
                     &tenants,
-                    *$tenant,
                     &creators,
-                    &mut budget,
-                    $cancel,
+                    &mut RelationScanCtx {
+                        requested: *$tenant,
+                        budget: &mut budget,
+                        cancel: $cancel,
+                    },
                 ),
                 Relation::Columns => column_rows(
                     $view,
@@ -1884,11 +1938,13 @@ macro_rules! collect {
                         &catalog,
                         &databases,
                         users.as_ref(),
-                        *$tenant,
                         $relation,
                         $sequences,
-                        &mut budget,
-                        $cancel,
+                        &mut RelationScanCtx {
+                            requested: *$tenant,
+                            budget: &mut budget,
+                            cancel: $cancel,
+                        },
                     )
                 }
                 Relation::Statistics => statistics_rows(

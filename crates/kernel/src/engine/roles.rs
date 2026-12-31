@@ -31,6 +31,17 @@ pub(super) const PUBLIC_ROLE_ID: u64 = u64::MAX;
 pub(super) const ACCOUNT_ADMIN_MEMBERSHIP_ID: u64 = 0;
 const MAX_RECORD: usize = 4096;
 
+/// Common tenant/actor/option context for GRANT/REVOKE mutations on `Engine`.
+#[derive(Clone, Copy)]
+pub(super) struct GrantMutation<'a> {
+    pub(super) tenant: u64,
+    pub(super) grant: bool,
+    pub(super) if_exists: bool,
+    pub(super) with_option: bool,
+    pub(super) actor: Actor<'a>,
+    pub(super) cancel: &'a AtomicBool,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Role {
@@ -1116,18 +1127,20 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_mixed_account_privileges(
         self: &Arc<Self>,
-        tenant: u64,
         names: &[String],
         privileges: &[AccountPrivilege],
-        grant: bool,
-        if_exists: bool,
-        with_option: bool,
-        actor: Actor<'_>,
-        cancel: &AtomicBool,
+        mutation: GrantMutation<'_>,
     ) -> Result<()> {
+        let GrantMutation {
+            tenant,
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            cancel,
+        } = mutation;
         if names.len() > 4096 || privileges.len().saturating_mul(names.len()) > 4096 {
             return Err(Error::resource("account grants exceed transaction budget"));
         }
@@ -1215,19 +1228,21 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_scoped_privileges(
         self: &Arc<Self>,
-        tenant: u64,
         scope: &str,
         names: &[String],
         privileges: &[crate::database_privileges::Privilege],
-        granted: bool,
-        if_exists: bool,
-        with_option: bool,
-        actor: Actor<'_>,
-        cancel: &AtomicBool,
+        mutation: GrantMutation<'_>,
     ) -> Result<()> {
+        let GrantMutation {
+            tenant,
+            grant: granted,
+            if_exists,
+            with_option,
+            actor,
+            cancel,
+        } = mutation;
         if names.len() > 4096 {
             return Err(Error::resource("database grants exceed transaction budget"));
         }
@@ -1325,18 +1340,20 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_account_management(
         self: &Arc<Self>,
-        tenant: u64,
         names: &[String],
         privilege: Option<crate::account_privileges::Privilege>,
-        grant: bool,
-        if_exists: bool,
-        with_option: bool,
-        actor: Actor<'_>,
-        cancel: &AtomicBool,
+        mutation: GrantMutation<'_>,
     ) -> Result<()> {
+        let GrantMutation {
+            tenant,
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            cancel,
+        } = mutation;
         if names.len() > 4096 {
             return Err(Error::resource("account grants exceed transaction budget"));
         }
@@ -1399,20 +1416,22 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_ownership_grants(
         self: &Arc<Self>,
-        tenant: u64,
         object: OwnershipObject,
         scope: &str,
         local: bool,
         names: &[String],
-        grant: bool,
-        if_exists: bool,
-        with_option: bool,
-        actor: Actor<'_>,
-        cancel: &AtomicBool,
+        mutation: GrantMutation<'_>,
     ) -> Result<()> {
+        let GrantMutation {
+            tenant,
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            cancel,
+        } = mutation;
         if names.len() > 4096 {
             return Err(Error::resource(
                 "ownership grants exceed transaction budget",
@@ -1615,21 +1634,23 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_table_privileges(
         self: &Arc<Self>,
-        tenant: u64,
         scope: &str,
         view_object: bool,
         local: bool,
         names: &[String],
         bits: u8,
-        granted: bool,
-        if_exists: bool,
-        with_option: bool,
-        actor: Actor<'_>,
-        cancel: &AtomicBool,
+        mutation: GrantMutation<'_>,
     ) -> Result<()> {
+        let GrantMutation {
+            tenant,
+            grant: granted,
+            if_exists,
+            with_option,
+            actor,
+            cancel,
+        } = mutation;
         if names.len() > 4096 {
             return Err(Error::resource("table grants exceed transaction budget"));
         }
@@ -1769,18 +1790,20 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_user_roles(
         self: &Arc<Self>,
-        tenant: u64,
         user_names: &[String],
         names: &[String],
-        granted: bool,
-        if_exists: bool,
-        with_option: bool,
-        actor: Actor<'_>,
-        cancel: &AtomicBool,
+        mutation: GrantMutation<'_>,
     ) -> Result<()> {
+        let GrantMutation {
+            tenant,
+            grant: granted,
+            if_exists,
+            with_option,
+            actor,
+            cancel,
+        } = mutation;
         if user_names
             .len()
             .checked_mul(names.len())
