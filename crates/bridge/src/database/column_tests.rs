@@ -32,6 +32,7 @@ fn request(
         params,
         prepare: false,
         prepared_execution: prepared,
+        prepared_id: None,
         result_format: Some(format.to_owned()),
     })
 }

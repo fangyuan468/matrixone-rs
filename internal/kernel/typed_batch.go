@@ -22,6 +22,138 @@ import (
 
 type typedWireReader struct{ b []byte }
 
+// Materialized results are an owned Go representation. Streaming callbacks do
+// not use this budget because their frame slices die after the callback.
+const (
+	maxMaterializedResultBytes = 256 * 1024 * 1024
+)
+
+type materializedBudget struct {
+	bytes         int64
+	rows          int64
+	cells         int64
+	outerCapacity int64
+}
+
+func estimateMaterializedRows(rows [][]Cell) (int64, int64) {
+	var bytes, cells int64
+	bytes += int64(cap(rows)) * int64(unsafe.Sizeof([]Cell{}))
+	for _, row := range rows {
+		bytes += int64(cap(row)) * int64(unsafe.Sizeof(Cell{}))
+		cells += int64(len(row))
+		for _, cell := range row {
+			bytes += int64(cap(cell.Value))
+		}
+	}
+	return bytes, cells
+}
+
+func (b *materializedBudget) admitReply(reply *Reply) error {
+	bytes, cells := estimateMaterializedRows(reply.Rows)
+	if bytes > maxMaterializedResultBytes {
+		return &Error{1037, "HY001", "materialized result exceeds 256 MiB budget"}
+	}
+	b.bytes, b.rows, b.cells = bytes, int64(len(reply.Rows)), cells
+	b.outerCapacity = int64(cap(reply.Rows))
+	return nil
+}
+
+func (b *materializedBudget) appendReply(reply *Reply, next Reply) error {
+	incoming, incomingCells := estimateMaterializedRows(next.Rows)
+	incomingOuter := int64(cap(next.Rows)) * int64(unsafe.Sizeof([]Cell{}))
+	rows := int64(len(reply.Rows) + len(next.Rows))
+	oldOuter := b.outerCapacity * int64(unsafe.Sizeof([]Cell{}))
+	newCapacity := cap(reply.Rows)
+	if rows > int64(newCapacity) {
+		newCapacity = max(int(rows), max(1, newCapacity*2))
+	}
+	newOuter := int64(newCapacity) * int64(unsafe.Sizeof([]Cell{}))
+	// The decoded frame and a replacement outer slice coexist before the old
+	// slice becomes unreachable. The incoming outer slice is discarded after
+	// its rows are appended, while each row and Cell backing array is retained.
+	peak := b.bytes + incoming
+	if rows > int64(cap(reply.Rows)) {
+		peak += newOuter
+	}
+	if peak > maxMaterializedResultBytes {
+		return &Error{1037, "HY001", "materialized result exceeds 256 MiB budget"}
+	}
+	if rows > int64(cap(reply.Rows)) {
+		grown := make([][]Cell, len(reply.Rows), newCapacity)
+		copy(grown, reply.Rows)
+		reply.Rows = grown
+	}
+	reply.Rows = append(reply.Rows, next.Rows...)
+	actualOuter := int64(cap(reply.Rows)) * int64(unsafe.Sizeof([]Cell{}))
+	b.bytes = b.bytes - oldOuter + actualOuter + incoming - incomingOuter
+	b.rows = rows
+	b.cells += incomingCells
+	b.outerCapacity = int64(cap(reply.Rows))
+	return nil
+}
+
+func (b *materializedBudget) admitTypedBatch(batch *TypedBatch) error {
+	rows := int64(batch.RowCount)
+	cells := rows * int64(len(batch.Columns))
+	var payload, expanded int64
+	for _, column := range batch.Columns {
+		payload += int64(len(column.Payload))
+		nonNull := rows - int64(countNulls(column.Nulls, batch.RowCount))
+		switch {
+		case column.Kind == 11:
+			// Binary values become a JSON byte array. Three decimal digits and
+			// one separator cover every input byte.
+			expanded += int64(len(column.Payload))*4 + nonNull*2
+		case column.Kind >= 12:
+			// Charge the actual formatter output and delimiters. A generic
+			// decimal worst case rejects ordinary zero vectors even though
+			// their wire and JSON work sets are small.
+			elements := int(column.Dimension)
+			elementBytes := 4
+			if column.Kind == 13 {
+				elementBytes = 8
+			}
+			for row := 0; row < batch.RowCount; row++ {
+				if column.IsNull(row) {
+					continue
+				}
+				raw := column.At(row)
+				expanded += 2 + int64(max(0, elements-1)*2)
+				for offset := 0; offset < len(raw); offset += elementBytes {
+					if column.Kind == 12 {
+						expanded += int64(len(formatTypedFloat32JSON(math.Float32frombits(binary.LittleEndian.Uint32(raw[offset:])))))
+					} else {
+						expanded += int64(len(formatTypedFloatJSON(math.Float64frombits(binary.LittleEndian.Uint64(raw[offset:])))))
+					}
+				}
+			}
+		case column.Kind >= 4 && column.Kind != 8:
+			// encoding/json escapes valid UTF-8 control data by at most six
+			// bytes per source byte.
+			expanded += int64(len(column.Payload))*6 + nonNull*2
+		default:
+			expanded += nonNull * 24
+		}
+	}
+	// The raw frame, Cell arrays and JSON value bytes coexist while decoding.
+	upper := b.bytes + payload + rows*int64(unsafe.Sizeof([]Cell{})) +
+		cells*int64(unsafe.Sizeof(Cell{})) + expanded
+	if upper > maxMaterializedResultBytes {
+		return &Error{1037, "HY001", "materialized result exceeds 256 MiB budget"}
+	}
+	return nil
+}
+
+func countNulls(bitmap []byte, rows int) int {
+	count := 0
+	for i := 0; i < rows; i++ {
+		if bitmap[i/8]&(1<<uint(i%8)) != 0 {
+			count++
+		}
+	}
+	return count
+}
+
 func (r *typedWireReader) take(n int) ([]byte, error) {
 	if n < 0 || n > len(r.b) {
 		return nil, errors.New("truncated typed frame")
@@ -163,6 +295,7 @@ func consumeTyped(ctx context.Context, handle uint64, request map[string]any, da
 	fetch := fetchRequest(handle)
 	expectedSequence := uint64(1)
 	statusSeen := false
+	var materialized materializedBudget
 	for {
 		if err = ctx.Err(); err != nil {
 			return out, err
@@ -252,7 +385,7 @@ func consumeTyped(ctx context.Context, handle uint64, request map[string]any, da
 			return out, fmt.Errorf("unexpected typed frame type %d", typ)
 		}
 		if stream == nil {
-			e = decodeTypedBatch(&out, wireKinds, &r)
+			e = decodeTypedBatchWithBudget(&out, wireKinds, &r, &materialized)
 		} else {
 			var batch TypedBatch
 			if e = decodeTypedBatchView(&out, wireKinds, &r, &batch); e == nil {
@@ -401,10 +534,19 @@ func decodeTypedSchema(out *Reply, r *typedWireReader) ([]byte, error) {
 }
 
 func decodeTypedBatch(out *Reply, wireKinds []byte, r *typedWireReader) error {
+	var materialized materializedBudget
+	return decodeTypedBatchWithBudget(out, wireKinds, r, &materialized)
+}
+
+func decodeTypedBatchWithBudget(out *Reply, wireKinds []byte, r *typedWireReader, materialized *materializedBudget) error {
 	var batch TypedBatch
 	if err := decodeTypedBatchView(out, wireKinds, r, &batch); err != nil {
 		return err
 	}
+	if err := materialized.admitTypedBatch(&batch); err != nil {
+		return err
+	}
+	batchRows := make([][]Cell, 0, batch.RowCount)
 	for i := 0; i < batch.RowCount; i++ {
 		vals := make([]Cell, len(batch.Columns))
 		for j := range batch.Columns {
@@ -423,9 +565,9 @@ func decodeTypedBatch(out *Reply, wireKinds []byte, r *typedWireReader) error {
 				vals[j] = typedFixedCell(out.Columns[j], binary.LittleEndian.Uint64(raw))
 			}
 		}
-		out.Rows = append(out.Rows, vals)
+		batchRows = append(batchRows, vals)
 	}
-	return nil
+	return materialized.appendReply(out, Reply{Rows: batchRows})
 }
 
 // TypedBatch borrows a validated frame for the duration of the callback.
@@ -438,6 +580,7 @@ type TypedColumn struct {
 	Dimension                   uint32
 	Nulls, OffsetBytes, Payload []byte
 	width, cursor               int
+	fixedOffsets                []int
 }
 
 func (c *TypedColumn) IsNull(i int) bool   { return c.Nulls[i/8]&(1<<uint(i%8)) != 0 }
@@ -446,11 +589,20 @@ func (c *TypedColumn) offset(i int) uint32 { return binary.LittleEndian.Uint32(c
 // Next is called once per non-NULL value in ascending row order.
 func (c *TypedColumn) Next(i int) []byte {
 	if c.OffsetBytes != nil {
-		return c.Payload[c.offset(i):c.offset(i+1)]
+		return c.At(i)
 	}
 	start := c.cursor
 	c.cursor += c.width
 	return c.Payload[start:c.cursor]
+}
+
+// At returns a validated value without changing the streaming cursor.
+func (c *TypedColumn) At(i int) []byte {
+	if c.OffsetBytes != nil {
+		return c.Payload[c.offset(i):c.offset(i+1)]
+	}
+	start := c.fixedOffsets[i]
+	return c.Payload[start : start+c.width]
 }
 func decodeTypedBatchView(out *Reply, wireKinds []byte, r *typedWireReader, batch *TypedBatch) error {
 	rawRows, e := r.u32()
@@ -545,6 +697,16 @@ func decodeTypedBatchView(out *Reply, wireKinds []byte, r *typedWireReader, batc
 		}
 		v.Payload = payload
 		v.width = int(rowBytes)
+		if fixed {
+			v.fixedOffsets = make([]int, rows)
+			nonNull := 0
+			for i := 0; i < rows; i++ {
+				v.fixedOffsets[i] = nonNull * v.width
+				if !v.IsNull(i) {
+					nonNull++
+				}
+			}
+		}
 		for i := 0; i < rows; i++ {
 			if v.IsNull(i) {
 				continue

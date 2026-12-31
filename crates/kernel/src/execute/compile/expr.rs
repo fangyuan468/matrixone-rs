@@ -515,6 +515,17 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
                 opt_search_modifier: opt_search_modifier.clone(),
             }
         }
+        Expr::Cast {
+            kind,
+            expr,
+            data_type,
+            format,
+        } => Expr::Cast {
+            kind: kind.clone(),
+            expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+            data_type: data_type.clone(),
+            format: format.clone(),
+        },
         Expr::IsNull(inner) => Expr::IsNull(Box::new(remap_expr_to_local(inner, base, schema)?)),
         Expr::IsNotNull(inner) => {
             Expr::IsNotNull(Box::new(remap_expr_to_local(inner, base, schema)?))
@@ -751,17 +762,8 @@ pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
 }
 
 pub(super) fn same_comparison_domain(l: &Kind, r: &Kind) -> bool {
-    let numeric =
-        |k: &Kind| k.is_integer() || matches!(k, Kind::Decimal(..) | Kind::Float | Kind::Float32);
-    matches!(
-        (l, r),
-        (Kind::Date, Kind::Date)
-            | (Kind::DateTime(_), Kind::DateTime(_))
-            | (Kind::Timestamp(_), Kind::Timestamp(_))
-    ) || calendar_text_comparison(l, r)
-        || calendar_text_comparison(r, l)
-        || (l.is_text() && r.is_text())
-        || (numeric(l) && numeric(r))
+    crate::expr::comparison_domain(l, r)
+        .is_some_and(|domain| domain != crate::expr::ComparisonDomain::IntegerText)
 }
 
 pub(super) type CustomSlotLookup<'a> = dyn Fn(&Expr) -> Option<(SlotId, Kind)> + 'a;
@@ -1875,14 +1877,11 @@ pub(super) fn compile_bound_predicate_fast(
                 }
                 (None, None) => return None,
             };
-            let integer_text = |text: &BoundExpr, peer: &BoundExpr| {
-                text.kind().is_text()
-                    && peer.kind().is_integer()
-                    && (*peer.kind() != Kind::Uint64 || !matches!(text, BoundExpr::Const(_)))
-            };
-            if !(same_comparison_domain(l.kind(), r.kind())
-                || integer_text(&l, &r)
-                || integer_text(&r, &l))
+            let integer_text = crate::expr::comparison_domain(l.kind(), r.kind())
+                == Some(crate::expr::ComparisonDomain::IntegerText)
+                && (!matches!(l.kind(), Kind::Uint64) || !matches!(&r, BoundExpr::Const(_)))
+                && (!matches!(r.kind(), Kind::Uint64) || !matches!(&l, BoundExpr::Const(_)));
+            if !(same_comparison_domain(l.kind(), r.kind()) || integer_text)
                 || !supported_key_kind(l.kind())
                 || !supported_key_kind(r.kind())
                 || matches!(l.kind(), Kind::Decimal(39.., _))

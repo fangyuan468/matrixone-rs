@@ -1,0 +1,17 @@
+# 0226 二进制预处理的会话绑定上下文
+
+2026-12-31 · 基线 `9c06078c`
+
+## 问题
+
+同一连接可在两个库准备相同 SQL。若只把 SQL 传给执行时的会话，切库后原语句可能读写另一个库的同名表。
+
+## 决定
+
+Go 的 `PrepareWithID` 为每个会话分配非零 ID，网关把 ID 与协议句柄关联，保留参数编码和列定义。准备成功后 Rust `Session` 按 ID 保存源 SQL 和准备时的默认库。每个会话最多登记 32 个二进制语句。关闭语句通过 `release_prepared` 释放登记，断开时由会话回收。
+
+执行时 Rust 核对 ID 和源 SQL，在准备时的默认库下进入[共用语句阶段](0224-session-statement-stages.md)，重新绑定、检查对象和权限，并使用当前事务的快照与锁。正常返回或报错后都恢复连接选中的库。显式库名仍由 SQL 指定。准备时的执行计划、权限和快照不跨次复用。
+
+## 依据与边界
+
+固定 MO 的 [doPrepareStmt](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_cmd_executor.go#L1274) 将预处理语句登记到会话。mors 按命名 SQL 预处理的选库规则处理二进制句柄，保留原生调用方省略 ID 的旧入口。JSON 请求扩展见[原生接口](../native-api.md)，C ABI 仍为 15.3。句柄不跨连接共享，也不持久化。

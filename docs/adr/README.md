@@ -23,6 +23,8 @@
 - [0223 原生行结果的内存所有权与续批](0223-result-continuation.md)
 - [0224 Session 的语句阶段和预处理入口](0224-session-statement-stages.md)
 - [0225 绑定后的比较类型与 JOIN 谓词求值位置](0225-bound-comparison-and-join-predicates.md)
+- [0226 二进制预处理的会话绑定上下文](0226-binary-prepared-session-context.md)
+- [0227 比较、谓词移动与结果传输预算](0227-bound-semantics-and-gateway-result-budget.md)
 
 ## 设计参考
 

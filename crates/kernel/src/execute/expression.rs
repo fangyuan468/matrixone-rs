@@ -2324,10 +2324,16 @@ fn predicate_order(
         left_expr.kind(),
         matches!(right_expr, BoundExpr::Const(_)),
     )?;
-    if left_expr.kind().is_text() && right_expr.kind().is_integer() {
+    if crate::expr::comparison_domain(left_expr.kind(), right_expr.kind())
+        == Some(crate::expr::ComparisonDomain::IntegerText)
+        && left_expr.kind().is_text()
+    {
         left = crate::expr::comparison_integer_text(left, right_expr.kind(), false)?;
     }
-    if right_expr.kind().is_text() && left_expr.kind().is_integer() {
+    if crate::expr::comparison_domain(left_expr.kind(), right_expr.kind())
+        == Some(crate::expr::ComparisonDomain::IntegerText)
+        && right_expr.kind().is_text()
+    {
         right = crate::expr::comparison_integer_text(right, left_expr.kind(), false)?;
     }
     calendar_order(left, right, left_expr.kind(), right_expr.kind(), env)
@@ -2609,20 +2615,15 @@ impl BoundPredicate {
         true
     }
 
+    fn comparable_for_pushdown(left: &BoundExpr, right: &BoundExpr) -> bool {
+        crate::expr::comparison_pushdown_compatible(left.kind(), right.kind())
+    }
+
     pub(super) fn is_infallible_for_pushdown(&self) -> bool {
         let safe_pair = |left: &BoundExpr, right: &BoundExpr| {
-            let (a, b) = (left.kind(), right.kind());
-            let comparable = (a.is_text() && b.is_text())
-                || (a.is_integer() && b.is_integer())
-                || (matches!(a, Kind::Float | Kind::Float32) && a == b)
-                || matches!(
-                    (a, b),
-                    (Kind::Date, Kind::Date)
-                        | (Kind::DateTime(_), Kind::DateTime(_))
-                        | (Kind::Timestamp(_), Kind::Timestamp(_))
-                        | (Kind::Time(_), Kind::Time(_))
-                );
-            comparable && left.is_infallible_for_pushdown() && right.is_infallible_for_pushdown()
+            Self::comparable_for_pushdown(left, right)
+                && left.is_infallible_for_pushdown()
+                && right.is_infallible_for_pushdown()
         };
         match self {
             Self::IsNull { expr, .. } => expr.is_infallible_for_pushdown(),

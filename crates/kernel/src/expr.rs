@@ -356,6 +356,61 @@ pub(crate) fn comparison_value_for_kind(
     value()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComparisonDomain {
+    Exact,
+    Numeric,
+    IntegerText,
+    CalendarText,
+}
+
+/// Shared comparison-domain classification. Callers still perform their own
+/// conversion because scalar rows and bound literals have different lifetimes.
+pub(crate) fn comparison_domain(left: &Kind, right: &Kind) -> Option<ComparisonDomain> {
+    let numeric = |kind: &Kind| {
+        kind.is_integer() || matches!(kind, Kind::Decimal(..) | Kind::Float | Kind::Float32)
+    };
+    if (left.is_text() && matches!(right, Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_)))
+        || (right.is_text() && matches!(left, Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_)))
+    {
+        return Some(ComparisonDomain::CalendarText);
+    }
+    if (left.is_text() && right.is_integer()) || (right.is_text() && left.is_integer()) {
+        return Some(ComparisonDomain::IntegerText);
+    }
+    if (left.is_text() && right.is_text())
+        || matches!((left, right), (Kind::Date, Kind::Date))
+        || matches!((left, right), (Kind::DateTime(_), Kind::DateTime(_)))
+        || matches!((left, right), (Kind::Timestamp(_), Kind::Timestamp(_)))
+    {
+        return Some(ComparisonDomain::Exact);
+    }
+    (numeric(left) && numeric(right)).then_some(ComparisonDomain::Numeric)
+}
+
+pub(crate) fn comparison_pushdown_compatible(left: &Kind, right: &Kind) -> bool {
+    matches!(
+        comparison_domain(left, right),
+        Some(ComparisonDomain::Exact)
+    ) || (matches!(left, Kind::Float | Kind::Float32) && left == right)
+        || (left.is_integer() && right.is_integer())
+}
+
+fn exact_integer_literal(expr: &Expr) -> bool {
+    let Some(text) = crate::decimal::literal(expr) else {
+        return false;
+    };
+    let Ok(decimal) = text.parse::<bigdecimal::BigDecimal>() else {
+        return false;
+    };
+    let (coefficient, exponent) = decimal.as_bigint_and_exponent();
+    if exponent <= 0 {
+        return true;
+    }
+    let divisor = bigdecimal::num_bigint::BigInt::from(10u8).pow(exponent as u32);
+    (&coefficient % divisor).to_string() == "0"
+}
+
 pub(crate) fn comparison_integer_text(
     value: Cell,
     peer: &Kind,
@@ -3502,6 +3557,10 @@ fn equality_key_value(expr: &Expr, field: &Field, context: EvalContext<'_>) -> O
     if field.kind.is_text() && !source_kind.is_text() {
         return None;
     }
+    if field.kind.is_integer() && !source_kind.is_integer() && !exact_integer_literal(expr) {
+        return None;
+    }
+    crate::expr::comparison_domain(&field.kind, &source_kind)?;
     let value = comparison_value_for_kind(expr, &field.kind, None, &[], context, &mut None).ok()?;
     crate::schema::coerce(value, field).ok()
 }
@@ -3582,15 +3641,14 @@ pub(crate) fn primary_key(
     }
 }
 
-// Only exact integer and text literals are used here; other SQL coercions
-// retain the normal scan until their equality semantics have a proven index
-// encoding.
+// Literals and casts of literals have a proven single comparison value. Other
+// expressions retain the normal scan until their index encoding is proven.
 pub(crate) fn secondary_lookup(
     selection: Option<&sqlparser::ast::Expr>,
     schema: &Schema,
     context: crate::context::EvalContext<'_>,
 ) -> Option<(Index, Vec<Cell>)> {
-    use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator, Value};
+    use sqlparser::ast::{BinaryOperator, Expr};
     #[cfg(test)]
     if crate::exec_guard::secondary_index_lookup_disabled() {
         return None;
@@ -3608,13 +3666,15 @@ pub(crate) fn secondary_lookup(
             expr => out.push(expr),
         }
     }
-    fn integer_literal(expr: &Expr) -> bool {
+    fn proven_value(expr: &Expr) -> bool {
         match crate::bind::unparenthesized(expr) {
-            Expr::Value(Value::Number(number, _)) => number.parse::<i128>().is_ok(),
-            Expr::UnaryOp {
-                op: UnaryOperator::Minus,
-                expr,
-            } => integer_literal(expr),
+            Expr::Value(_) | Expr::TypedString { .. } => true,
+            Expr::Nested(inner)
+            | Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Plus | sqlparser::ast::UnaryOperator::Minus,
+                expr: inner,
+            } => proven_value(inner),
+            Expr::Cast { expr: inner, .. } => proven_value(inner),
             _ => false,
         }
     }
@@ -3623,19 +3683,14 @@ pub(crate) fn secondary_lookup(
         field: &Field,
         context: crate::context::EvalContext<'_>,
     ) -> Option<Cell> {
-        if field.kind.is_integer() {
-            if !integer_literal(expression) {
-                return None;
-            }
-            return equality_key_value(expression, field, context);
+        // All candidate paths use the same conservative comparison domain.
+        // The original predicate is still rechecked after the candidate scan.
+        if !proven_value(expression) {
+            return None;
         }
-        if field.kind.is_text()
-            && let Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) =
-                crate::bind::unparenthesized(expression)
-        {
-            return Some(Cell::Text(text.clone()));
-        }
-        None
+        (field.kind.is_integer() || field.kind.is_text())
+            .then(|| equality_key_value(expression, field, context))
+            .flatten()
     }
     let mut predicates = Vec::new();
     conjuncts(selection?, &mut predicates);

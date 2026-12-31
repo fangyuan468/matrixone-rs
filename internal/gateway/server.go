@@ -263,6 +263,7 @@ type handler struct {
 	wire          *server.Conn
 	bounded       *boundedConn
 	prepared      int
+	preparedIDs   map[*stmt.PreparedStmt]uint64
 	idleTimeout   time.Duration
 	localInfile   bool
 }
@@ -413,10 +414,10 @@ func checkPreparedColumns(prepared *stmt.PreparedStmt, actualFields []*mysql.Fie
 }
 
 func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Result, error) {
-	return h.queryWithPrepared(query, args, binaryRows, nil)
+	return h.queryWithPrepared(query, args, binaryRows, nil, 0)
 }
 
-func (h *handler) queryWithPrepared(query string, args []any, binaryRows bool, prepared *stmt.PreparedStmt) (*mysql.Result, error) {
+func (h *handler) queryWithPrepared(query string, args []any, binaryRows bool, prepared *stmt.PreparedStmt, preparedID uint64) (*mysql.Result, error) {
 	query, err := normalizeBinaryQuery(query)
 	if err != nil {
 		return nil, protocolError(err)
@@ -475,7 +476,13 @@ func (h *handler) queryWithPrepared(query string, args []any, binaryRows bool, p
 			return staged.append(ctx, frame.Rows, binaryRows)
 		}
 	}
-	reply, typed, err := h.session.ExecuteStreamWithJSON(ctx, query, binaryRows, args, onSchema, onBatch, onJSON)
+	var reply kernel.Reply
+	var typed bool
+	if preparedID != 0 {
+		reply, typed, err = h.session.ExecuteStreamWithJSONPreparedID(ctx, query, preparedID, args, onSchema, onBatch, onJSON)
+	} else {
+		reply, typed, err = h.session.ExecuteStreamWithJSON(ctx, query, binaryRows, args, onSchema, onBatch, onJSON)
+	}
 	if err != nil {
 		if stream != nil {
 			stream.Abort()
@@ -585,12 +592,13 @@ func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 	if err != nil {
 		return 0, 0, nil, protocolError(err)
 	}
-	reply, err := h.session.Prepare(h.ctx, query)
+	reply, preparedID, err := h.session.PrepareWithID(h.ctx, query)
 	if err != nil {
 		return 0, 0, nil, protocolError(err)
 	}
 	metadata, err := result(reply, true)
 	if err != nil {
+		_ = h.session.ReleasePrepared(preparedID)
 		return 0, 0, nil, protocolError(err)
 	}
 	prepared := &stmt.PreparedStmt{}
@@ -599,6 +607,10 @@ func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 			prepared.RawColumnFields = append(prepared.RawColumnFields, field.Dump())
 		}
 	}
+	if h.preparedIDs == nil {
+		h.preparedIDs = make(map[*stmt.PreparedStmt]uint64)
+	}
+	h.preparedIDs[prepared] = preparedID
 	h.prepared++
 	return reply.Parameters, len(reply.Columns), prepared, nil
 }
@@ -671,14 +683,23 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 			}
 		}
 	}
-	result, err := h.queryWithPrepared(query, args, true, prepared)
+	preparedID := h.preparedIDs[prepared]
+	result, err := h.queryWithPrepared(query, args, true, prepared, preparedID)
 	if err == nil {
 		// go-mysql clears these arguments only after a successful callback.
 		h.bounded.releaseLongData(h.bounded.commandID)
 	}
 	return result, err
 }
-func (h *handler) HandleStmtClose(any) error {
+func (h *handler) HandleStmtClose(context any) error {
+	if prepared, ok := context.(*stmt.PreparedStmt); ok {
+		if id := h.preparedIDs[prepared]; id != 0 {
+			if err := h.session.ReleasePrepared(id); err != nil {
+				return protocolError(err)
+			}
+		}
+		delete(h.preparedIDs, prepared)
+	}
 	if h.prepared > 0 {
 		h.prepared--
 	}

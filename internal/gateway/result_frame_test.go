@@ -7,6 +7,19 @@ import (
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 )
 
+func TestGatewayMaterializationBudgetCountsRetainedBytes(t *testing.T) {
+	retained := int64(gatewayMaterializationLimit - 1)
+	if err := admitGatewayMaterialization(&retained, 1); err != nil {
+		t.Fatal(err)
+	}
+	if retained != gatewayMaterializationLimit {
+		t.Fatalf("retained=%d want=%d", retained, gatewayMaterializationLimit)
+	}
+	if err := admitGatewayMaterialization(&retained, 1); err == nil {
+		t.Fatal("accepted bytes beyond the gateway result budget")
+	}
+}
+
 func TestEncodedResultIsNotCappedAtEightMiB(t *testing.T) {
 	text := strings.Repeat("z", 3*1024*1024)
 	reply := kernel.Reply{

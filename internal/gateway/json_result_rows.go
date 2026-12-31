@@ -65,26 +65,46 @@ func (s *jsonResultRows) append(ctx context.Context, rows [][]kernel.Cell, binar
 		if err != nil {
 			return err
 		}
-		needed := int64(len(size) + len(row))
-		for used := jsonResultSpillBytes.Load(); ; used = jsonResultSpillBytes.Load() {
-			if needed > jsonResultSpillLimit-used {
-				return &kernel.Error{Code: 1037, State: "HY001", Message: "JSON result spill budget exceeded"}
-			}
-			if jsonResultSpillBytes.CompareAndSwap(used, used+needed) {
-				s.bytes += needed
-				break
-			}
+		workBytes := int64(len(row))
+		if err := reserveJSONResultBytes(workBytes); err != nil {
+			return err
+		}
+		fileBytes := int64(len(size) + len(row))
+		if err := reserveJSONResultBytes(fileBytes); err != nil {
+			releaseJSONResultBytes(workBytes)
+			return err
 		}
 		binary.LittleEndian.PutUint32(size[:], uint32(len(row)))
 		if _, err := s.writer.Write(size[:]); err != nil {
+			releaseJSONResultBytes(fileBytes + workBytes)
 			return err
 		}
 		if _, err := s.writer.Write(row); err != nil {
+			releaseJSONResultBytes(fileBytes + workBytes)
 			return err
 		}
+		s.bytes += fileBytes
+		releaseJSONResultBytes(workBytes)
 		s.count++
 	}
 	return nil
+}
+
+func reserveJSONResultBytes(bytes int64) error {
+	for used := jsonResultSpillBytes.Load(); ; used = jsonResultSpillBytes.Load() {
+		if bytes < 0 || bytes > jsonResultSpillLimit-used {
+			return &kernel.Error{Code: 1037, State: "HY001", Message: "JSON result spill budget exceeded"}
+		}
+		if jsonResultSpillBytes.CompareAndSwap(used, used+bytes) {
+			return nil
+		}
+	}
+}
+
+func releaseJSONResultBytes(bytes int64) {
+	if bytes != 0 {
+		jsonResultSpillBytes.Add(-bytes)
+	}
 }
 
 func (s *jsonResultRows) send(ctx context.Context, wire *server.Conn) error {

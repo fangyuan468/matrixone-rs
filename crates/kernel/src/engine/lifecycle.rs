@@ -270,6 +270,7 @@ impl Engine {
             cancel: Arc::new(AtomicBool::new(false)),
             last_insert_id: 0,
             sql_prepared: BTreeMap::new(),
+            binary_prepared: BTreeMap::new(),
             user_variables: BTreeMap::new(),
             local_input: RefCell::new(None),
         }

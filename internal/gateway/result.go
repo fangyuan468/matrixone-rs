@@ -9,10 +9,21 @@ import (
 	"slices"
 	"strconv"
 	"time"
+	"unsafe"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 	"github.com/go-mysql-org/go-mysql/mysql"
 )
+
+const gatewayMaterializationLimit = 256 * 1024 * 1024
+
+func admitGatewayMaterialization(retained *int64, additional int64) error {
+	if additional < 0 || *retained > gatewayMaterializationLimit-additional {
+		return &kernel.Error{Code: 1037, State: "HY001", Message: "gateway result materialization budget exceeded"}
+	}
+	*retained += additional
+	return nil
+}
 
 // The native schema is authoritative even for empty/all-NULL results.
 func buildResultHeader(reply kernel.Reply) *mysql.Result {
@@ -258,9 +269,14 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	rs.RowDatas = slices.Grow(rs.RowDatas, len(reply.Rows))
+	var retained = int64(cap(rs.RowDatas)) * int64(unsafe.Sizeof([]byte{}))
 	for _, values := range reply.Rows {
 		row, err := encodeResultRow(reply.Columns, values, binaryRows)
 		if err != nil {
+			return nil, err
+		}
+		if err := admitGatewayMaterialization(&retained, int64(cap(row))); err != nil {
 			return nil, err
 		}
 		rs.RowDatas = append(rs.RowDatas, row)
@@ -581,12 +597,13 @@ func formatVector(cell kernel.Cell) ([]byte, error) {
 }
 
 type typedResult struct {
-	binary  bool
-	columns []kernel.Column
-	rs      *mysql.Resultset
-	scratch []byte
-	rowBuf  []byte
-	emit    func([]byte) error
+	binary   bool
+	columns  []kernel.Column
+	rs       *mysql.Resultset
+	scratch  []byte
+	rowBuf   []byte
+	emit     func([]byte) error
+	retained int64
 }
 
 func (t *typedResult) schema(columns []kernel.Column) error {
@@ -626,23 +643,51 @@ func (t *typedResult) batch(b *kernel.TypedBatch) error {
 	if t.emit != nil {
 		for i := 0; i < b.RowCount; i++ {
 			t.rowBuf = t.encodeRow(t.rowBuf[:0], b, i)
+			t.scratch = nil
 			if err := t.emit(t.rowBuf); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	// Start with the wire payload and room for the row and length prefixes.
-	capacity := b.RowCount * (1 + len(b.Columns))
+
+	var frameBytes int64
 	for i := range b.Columns {
-		capacity += len(b.Columns[i].Payload)
+		frameBytes += int64(len(b.Columns[i].Payload))
 	}
-	slab := make([]byte, 0, capacity)
-	t.rs.RowDatas = slices.Grow(t.rs.RowDatas, b.RowCount)
+	required := len(t.rs.RowDatas) + b.RowCount
+	oldDescriptors := int64(cap(t.rs.RowDatas)) * int64(unsafe.Sizeof(mysql.RowData{}))
+	newCapacity := cap(t.rs.RowDatas)
+	if required > cap(t.rs.RowDatas) {
+		newCapacity = max(required, max(1, newCapacity*2))
+	}
+	slab := make([]byte, 0)
+	starts := make([]int, 0, b.RowCount)
+	ends := make([]int, 0, b.RowCount)
 	for i := 0; i < b.RowCount; i++ {
 		start := len(slab)
 		slab = t.encodeRow(slab, b, i)
-		t.rs.RowDatas = append(t.rs.RowDatas, slab[start:len(slab):len(slab)])
+		t.scratch = nil
+		starts = append(starts, start)
+		ends = append(ends, len(slab))
+	}
+	newDescriptors := int64(newCapacity) * int64(unsafe.Sizeof(mysql.RowData{}))
+	work := t.retained + frameBytes + int64(cap(slab)) +
+		int64(cap(starts)+cap(ends))*int64(unsafe.Sizeof(int(0)))
+	if required > cap(t.rs.RowDatas) {
+		work += newDescriptors
+	}
+	if work > gatewayMaterializationLimit {
+		return &kernel.Error{Code: 1037, State: "HY001", Message: "gateway result materialization budget exceeded"}
+	}
+	if required > cap(t.rs.RowDatas) {
+		grown := make([]mysql.RowData, len(t.rs.RowDatas), newCapacity)
+		copy(grown, t.rs.RowDatas)
+		t.rs.RowDatas = grown
+	}
+	t.retained += int64(cap(slab)) + newDescriptors - oldDescriptors
+	for i, start := range starts {
+		t.rs.RowDatas = append(t.rs.RowDatas, slab[start:ends[i]:ends[i]])
 	}
 	return nil
 }

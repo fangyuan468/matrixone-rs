@@ -170,9 +170,6 @@ pub(super) fn movable_join_predicate(
     global_info: &[(usize, usize, Kind)],
     cenv: &CompileEnv<'_>,
 ) -> bool {
-    if crate::expr::contains_volatile_scalar(expr) {
-        return false;
-    }
     let slot_lookup = |index: usize| {
         let (_, _, kind) = global_info.get(index)?;
         Some((SlotId(u16::try_from(index).ok()?), kind.clone()))

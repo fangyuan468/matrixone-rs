@@ -2529,6 +2529,93 @@ fn bound_comparison_preserves_text_key_candidates() {
         }
         sql(&mut session, "DEALLOCATE PREPARE compare_key");
     }
+
+    for (expression, expected, uses_secondary) in [
+        ("CAST('1' AS CHAR(1))", vec!["1"], true),
+        ("CAST(1 AS SIGNED)", vec!["01", "1"], false),
+        ("1 + 0", vec!["01", "1"], false),
+    ] {
+        crate::exec_guard::reset_stats();
+        let reply = sql(
+            &mut session,
+            &format!("SELECT k FROM lookup WHERE k={expression} ORDER BY k"),
+        );
+        let expected = expected
+            .into_iter()
+            .map(|value| vec![Cell::Text(value.into())])
+            .collect::<Vec<_>>();
+        assert_eq!(reply.rows, expected, "{expression}");
+        assert_eq!(
+            crate::exec_guard::snapshot_stats().secondary_index_lookups,
+            usize::from(uses_secondary),
+            "{expression}"
+        );
+    }
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn bound_integer_key_accepts_only_exact_integral_numeric_literals() {
+    let path = std::env::temp_dir().join(format!("mors-integer-key-domain-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE ints (id INT PRIMARY KEY, v INT)",
+        "INSERT INTO ints VALUES (1,10),(2,20)",
+        "CREATE TABLE texts (k VARCHAR(12) PRIMARY KEY)",
+        "INSERT INTO texts VALUES ('1'),('01')",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    for (literal, expected_lookup, expected_rows) in
+        [("1.0", 1, 1), ("1.5", 0, 0), ("1.0000000000000001", 0, 0)]
+    {
+        crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
+        let reply = sql(
+            &mut session,
+            &format!("SELECT id FROM ints WHERE id={literal}"),
+        );
+        assert_eq!(reply.rows.len(), expected_rows, "{literal}");
+        assert_eq!(
+            crate::query::PRIMARY_PREFIX_LOOKUPS.get(),
+            expected_lookup,
+            "{literal}"
+        );
+    }
+    crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
+    assert_eq!(
+        sql(&mut session, "SELECT k FROM texts WHERE k=1")
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(crate::query::PRIMARY_PREFIX_LOOKUPS.get(), 0);
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn bound_join_implicit_text_conversion_skips_unmatched_bad_rows() {
+    let path = std::env::temp_dir().join(format!("mors-implicit-domain-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE ta (id INT PRIMARY KEY,k VARCHAR(12))",
+        "CREATE TABLE tb (k INT)",
+        "INSERT INTO ta VALUES (0,'bad'),(1,'1')",
+        "INSERT INTO tb VALUES (1),(1),(1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for predicate in ["WHERE a.k=1", "WHERE 1=a.k", "AND a.k=1", "AND 1=a.k"] {
+        let reply = sql(
+            &mut session,
+            &format!("SELECT a.id FROM ta a JOIN tb b ON a.id=b.k {predicate} ORDER BY a.id"),
+        );
+        assert_eq!(reply.rows, vec![vec![Cell::Int(1)]; 3], "{predicate}");
+    }
     drop((session, engine));
     std::fs::remove_dir_all(path).unwrap();
 }

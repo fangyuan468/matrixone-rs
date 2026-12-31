@@ -401,6 +401,7 @@ pub(crate) fn column_prune_expr(
             return None;
         }
         let source = validate_expr_in(expr, None, context).ok()?;
+        crate::expr::comparison_domain(kind, &source)?;
         if (kind.is_integer() && !source.is_integer())
             || (kind.is_text() && !source.is_text())
             || (matches!(kind, Kind::Time(_))

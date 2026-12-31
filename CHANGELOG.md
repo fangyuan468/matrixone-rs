@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-31 — 二进制预处理选库、比较语义和结果传输
+
+- 修复切库后执行二进制预处理语句可能读写同名表的问题。Rust 会话按句柄保存准备库和 SQL，每次执行都重新检查权限、对象与事务可见性。[ADR 0226](docs/adr/0226-binary-prepared-session-context.md)
+- 主键和二级索引共用等值候选判断。整数键与精确整值字面量比较时可保留点锁。JOIN 分类与优化复用绑定后的安全判断，避免在未匹配行提前转换文本。
+- Go 完整物化、网关缓冲结果和多帧 JSON 暂存分别限额。固定宽度列按批建立偏移表。多列向量按格式化长度估算展开空间。[ADR 0227](docs/adr/0227-bound-semantics-and-gateway-result-budget.md)
+- [定向独立验收](docs/compatibility.md#arch-semantics-9c06078c)覆盖三种 SQL 入口、锁定读、跨帧结果和取消回收。六份固定原例保留 37 条已有差异，未限定进程常驻内存峰值。
+
 ### 2026-12-31 — 结果续批、会话语句阶段与谓词求值
 
 - 原生行结果和 adaptive typed 前缀恢复使用同一待取配额。JSON 首帧前预检帧大小，Fetch 顺序消费。MySQL 多帧 JSON 分帧解码、单次编码并有界暂存，消费、失败或断连后回收。详见 [ADR 0223](docs/adr/0223-result-continuation.md)。

@@ -15,7 +15,7 @@
 ## 从准备到取完结果
 
 1. 认证和打开会话由受信任的进程内调用完成。客户端不能自行指定内部句柄或身份。会话选择数据库时由 Rust 校验。15.2 加入的 `has_current_database` 供 COM_FIELD_LIST 使用。
-2. `execute` 的 `prepare` 表示准备阶段。15.3 增加 `prepared_execution` 标明二进制预处理的执行。typed prepared execution 的请求固定为 `prepare: false`、`prepared_execution: true` 和 `result_format: "typed_batch"`，调用者必须先用 JSON `Prepare` 注册 SELECT。省略 `result_format` 沿用 JSON。两者不能混同，详见 [Go 请求构造](../internal/kernel/database.go) 与 [Rust 分派](../crates/bridge/src/database.rs)。
+2. `execute` 的 `prepare` 表示准备阶段。15.3 增加 `prepared_execution` 标明二进制预处理的执行。typed prepared execution 的请求固定为 `prepare: false`、`prepared_execution: true` 和 `result_format: "typed_batch"`，调用者必须先用 JSON `Prepare` 注册 SELECT。省略 `result_format` 沿用 JSON。准备和执行可携带同一个非零 `prepared_id`。准备时由调用方指定 ID，执行时须传入原 SQL，Rust 使用准备时的默认库重新绑定。每连接最多 32 个登记，关闭时以 `release_prepared`、`handle` 和 `prepared_id` 释放。省略 ID 沿用原生入口的当前库语义。详见 [ADR 0226](adr/0226-binary-prepared-session-context.md)、[Go 请求构造](../internal/kernel/database.go) 与 [Rust 分派](../crates/bridge/src/database.rs)。
 3. [请求和响应上限](../crates/kernel/src/types.rs)各为 8 MiB。结果还有后续行时返回 `cursor=1`，Go 在同一会话用 `fetch` 继续读取，直到 cursor 为 0 或缺省。每连接保存一份待取结果。单行放不进一帧时返回资源错误。严格 typed 结果在首帧发布前完成一次执行和预编码，默认全局待取内存配额为 128 MiB。单个严格结果达到固定 128 MiB 内存水位后，只有超额尾帧写入既有私有临时溢写文件。其他连接已占满共享待取配额时仍返回 `1037/HY001`，不能用溢写绕过共享配额。临时文件默认受进程级 256 MiB 溢写配额约束，`MORS_SPILL_MAX_BYTES` 可以收紧该上限。单帧、单列和请求上限不因溢写改变，首帧延迟包含完整执行和编码时间。
 4. 列定义与值分别传输。整数保持有符号或无符号精度，二进制值、向量和 NULL 各有类型。要同时核对准备期列定义、执行结果列定义和实际编码值。
 
@@ -45,4 +45,4 @@ ABI 15.3、`feature_bits = 31` 和 `MorsBuffer` 所有权不变。受支持的 S
 
 自适应模式在首帧发布前可将已编码的批次和在建批次还原为行，继续处理剩余行，无需重跑 SQL。桥接层再按完整结果判断能否使用 typed 帧，无法使用时返回 JSON。非法列值仍可沿此回退，待取内存配额中途耗尽时返回 `1037/HY001`，不进入会放大内存的回退。严格模式在直出期间发现超限或不支持的值时返回 JSON 错误信封，不发布半截结果。严格模式的首帧在完整执行和预编码结束后才发布。
 
-原生查询编排行结果与恢复自适应前缀时也使用 128 MiB 全局待取内存配额。JSON 首帧发布前核对每行与信封能否装帧，后续 Fetch 顺序消费。Go 物化入口继续返回完整结果。网关的多帧 JSON 使用逐帧回调和单次 MySQL 行编码，首帧前暂存到连接持有的私有临时文件，回放时只读取当前行。网关的暂存额度为进程级 256 MiB，超额返回 `1037/HY001`，消费、失败及断连关闭文件后归还占用。[ADR 0223](adr/0223-result-continuation.md)
+原生查询暂存行结果和恢复自适应前缀时也使用 128 MiB 全局待取内存配额。JSON 首帧发布前核对每行与信封能否装帧，后续 Fetch 顺序消费。Go 物化入口继续返回完整结果，每次物化限制为 256 MiB。计入当前批的展开估计后，可能在已保留容量小于上限时返回 `1037/HY001`。调用方须先检查错误，出错时丢弃已返回的部分行。网关缓冲完整编码结果另有每次 256 MiB 的限制。网关的多帧 JSON 使用逐帧回调和单次 MySQL 行编码，首帧前暂存到连接持有的私有临时文件，回放时只读取当前行。网关的暂存额度为进程级 256 MiB，写入时同时计入当前工作行与文件副本，超额返回 `1037/HY001`，消费、失败及断连关闭文件后归还占用。各层限额独立生效，未限定进程常驻内存峰值。详见 [ADR 0223](adr/0223-result-continuation.md) 和 [ADR 0227](adr/0227-bound-semantics-and-gateway-result-budget.md)。

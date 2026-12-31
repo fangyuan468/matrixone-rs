@@ -313,7 +313,13 @@ enum Request {
         #[serde(default)]
         prepared_execution: bool,
         #[serde(default)]
+        prepared_id: Option<u64>,
+        #[serde(default)]
         result_format: Option<String>,
+    },
+    ReleasePrepared {
+        handle: u64,
+        prepared_id: u64,
     },
     LocalInspect {
         handle: u64,
@@ -456,6 +462,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             params: vec![],
             prepare: false,
             prepared_execution: false,
+            prepared_id: None,
             result_format: None,
         }),
         Request::Execute {
@@ -464,6 +471,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             params,
             prepare,
             prepared_execution,
+            prepared_id,
             result_format,
         } => {
             let connection = connection(handle)?;
@@ -506,11 +514,18 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                         if prepare {
                             return Err(invalid());
                         }
-                        session.execute_prepared_with_sink(&sql, &params, receiver)
+                        if let Some(id) = prepared_id {
+                            session.execute_binary_prepared_with_sink(id, &sql, &params, receiver)
+                        } else {
+                            session.execute_prepared_with_sink(&sql, &params, receiver)
+                        }
                     } else {
                         session.execute_with_sink(&sql, &params, prepare, receiver)
                     }
                 })?;
+                if prepare && let Some(id) = prepared_id {
+                    session.register_binary_prepared_with_id(id, &sql)?;
+                }
                 if let Some(sink) = sink {
                     if sink.is_active() {
                         debug_assert!(reply.rows.is_empty());
@@ -648,6 +663,18 @@ fn invoke_value(request: Request) -> Result<Value> {
         | Request::UseDatabase { .. }
         | Request::Execute { .. }
         | Request::Fetch { .. } => unreachable!(),
+        Request::ReleasePrepared {
+            handle,
+            prepared_id,
+        } => {
+            let connection = connection(handle)?;
+            let mut session = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
+            session.release_binary_prepared(prepared_id)?;
+            Ok(json!({}))
+        }
         Request::ServiceEngineOpen {
             path,
             transaction_isolation,
@@ -1270,6 +1297,7 @@ mod tests {
                             params: vec![],
                             prepare: false,
                             prepared_execution: false,
+                            prepared_id: None,
                             result_format: None,
                         })
                         .unwrap();

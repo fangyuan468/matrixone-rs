@@ -357,6 +357,17 @@ func TestTypedStreamVectorBoundary(t *testing.T) {
 	}
 }
 
+func TestTypedStreamRepeatedZeroVectorColumns(t *testing.T) {
+	s := streamSession(t,
+		"CREATE TEMPORARY TABLE high(v VECF64(4096))",
+		"INSERT INTO high VALUES ('["+strings.Repeat("0,", 4095)+"0]')")
+	for _, bin := range []bool{false, true} {
+		if checkStream(t, s, "SELECT v,v,v,v,v,v,v FROM high", bin, true) != 1 {
+			t.Fatal("lost repeated vector row")
+		}
+	}
+}
+
 func TestTypedStreamEdgeValues(t *testing.T) {
 	ptr := func(n uint32) *uint32 { return &n }
 	for _, bin := range []bool{false, true} {

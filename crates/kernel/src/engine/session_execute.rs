@@ -103,6 +103,51 @@ impl Session {
         !self.database.is_empty()
     }
 
+    pub fn register_binary_prepared_with_id(&mut self, id: u64, sql: &str) -> Result<()> {
+        if id == 0 || self.binary_prepared.len() >= 32 || self.binary_prepared.contains_key(&id) {
+            return Err(Error::new(
+                1461,
+                "HY000",
+                "maximum 32 prepared statements per connection",
+            ));
+        }
+        self.binary_prepared
+            .insert(id, (sql.to_owned(), self.database.clone()));
+        Ok(())
+    }
+
+    pub fn release_binary_prepared(&mut self, id: u64) -> Result<()> {
+        self.binary_prepared
+            .remove(&id)
+            .map(|_| ())
+            .ok_or_else(|| Error::new(1243, "HY000", "unknown prepared statement handler"))
+    }
+
+    pub fn execute_binary_prepared_with_sink(
+        &mut self,
+        id: u64,
+        sql: &str,
+        params: &[Cell],
+        column_sink: Option<&mut dyn ColumnResultSink>,
+    ) -> Result<Reply> {
+        let (source, database) = self
+            .binary_prepared
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::new(1243, "HY000", "unknown prepared statement handler"))?;
+        if source != sql {
+            return Err(Error::new(
+                1615,
+                "HY000",
+                "prepared statement needs to be re-prepared",
+            ));
+        }
+        let selected = std::mem::replace(&mut self.database, database);
+        let result = self.execute_prepared_with_sink(&source, params, column_sink);
+        self.database = selected;
+        result
+    }
+
     /// Initialize the authenticated client's idle deadline and return it in seconds.
     pub fn initialize_client_timeout(&mut self, interactive: bool) -> u64 {
         if interactive {

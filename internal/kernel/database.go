@@ -95,10 +95,11 @@ type Session struct {
 	typedHits, jsonHits atomic.Uint64
 	initialWaitTimeout  uint64
 	// Calls serialize like a MySQL connection. State lock is never held across SQL execution.
-	callMu  sync.Mutex
-	stateMu sync.Mutex
-	handle  uint64
-	closed  bool
+	callMu         sync.Mutex
+	stateMu        sync.Mutex
+	handle         uint64
+	closed         bool
+	nextPreparedID uint64
 }
 
 func Open(path string) (*Engine, error) {
@@ -447,8 +448,33 @@ func (s *Session) executeTyped(ctx context.Context, sql string, preparedExecutio
 func (s *Session) ExecutePrepared(ctx context.Context, sql string, args ...any) (Reply, error) {
 	return s.execute(ctx, sql, args, false, true)
 }
+func (s *Session) ReleasePrepared(id uint64) error {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closed {
+		return errors.New("session is closed")
+	}
+	return call(map[string]any{"op": "release_prepared", "handle": s.handle, "prepared_id": id}, nil)
+}
 func (s *Session) Prepare(ctx context.Context, sql string) (Reply, error) {
 	return s.execute(ctx, sql, nil, true, false)
+}
+func (s *Session) PrepareWithID(ctx context.Context, sql string) (Reply, uint64, error) {
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return Reply{}, 0, errors.New("session is closed")
+	}
+	if s.nextPreparedID == 0 {
+		s.nextPreparedID = 1
+	}
+	id := s.nextPreparedID
+	s.nextPreparedID++
+	s.stateMu.Unlock()
+	reply, err := s.executeResult(ctx, sql, nil, true, false, id, nil)
+	return reply, id, err
 }
 func (s *Session) UseDatabase(name string) (Reply, error) {
 	var reply Reply
@@ -487,7 +513,7 @@ func (s *Session) HasCurrentDatabase() (bool, error) {
 }
 
 func (s *Session) execute(ctx context.Context, sql string, args []any, prepare, preparedExecution bool) (Reply, error) {
-	return s.executeResult(ctx, sql, args, prepare, preparedExecution, nil)
+	return s.executeResult(ctx, sql, args, prepare, preparedExecution, 0, nil)
 }
 
 // StreamHits returns per-session typed and fallback counts, including SQL errors.
@@ -501,15 +527,21 @@ func (s *Session) ExecuteStream(ctx context.Context, sql string, prepared bool, 
 // ExecuteStreamWithJSON delivers multi-frame JSON one frame at a time when
 // onJSON is set. A single JSON reply is returned directly as in ExecuteStream.
 func (s *Session) ExecuteStreamWithJSON(ctx context.Context, sql string, prepared bool, args []any, onSchema func([]Column) error, onBatch func(*TypedBatch) error, onJSON func(Reply) error) (Reply, bool, error) {
+	return s.executeStreamWithJSON(ctx, sql, prepared, 0, args, onSchema, onBatch, onJSON)
+}
+func (s *Session) ExecuteStreamWithJSONPreparedID(ctx context.Context, sql string, id uint64, args []any, onSchema func([]Column) error, onBatch func(*TypedBatch) error, onJSON func(Reply) error) (Reply, bool, error) {
+	return s.executeStreamWithJSON(ctx, sql, true, id, args, onSchema, onBatch, onJSON)
+}
+func (s *Session) executeStreamWithJSON(ctx context.Context, sql string, prepared bool, preparedID uint64, args []any, onSchema func([]Column) error, onBatch func(*TypedBatch) error, onJSON func(Reply) error) (Reply, bool, error) {
 	if onSchema == nil || onBatch == nil {
 		return Reply{}, false, errors.New("missing typed callback")
 	}
 	stream := &streamCallbacks{schema: onSchema, batch: onBatch, json: onJSON}
-	reply, err := s.executeResult(ctx, sql, args, false, prepared, stream)
+	reply, err := s.executeResult(ctx, sql, args, false, prepared, preparedID, stream)
 	return reply, stream.used, err
 }
 
-func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, stream *streamCallbacks) (result Reply, err error) {
+func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, preparedID uint64, stream *streamCallbacks) (result Reply, err error) {
 	if !utf8.ValidString(sql) {
 		return result, errors.New("SQL must be UTF-8")
 	}
@@ -554,6 +586,9 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 		}
 	}()
 	req := map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare, "prepared_execution": preparedExecution}
+	if preparedID != 0 {
+		req["prepared_id"] = preparedID
+	}
 	if stream != nil {
 		return s.adaptive(ctx, req, stream)
 	}
@@ -571,9 +606,12 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 }
 
 func (s *Session) drain(ctx context.Context, reply *Reply) error {
+	var materialized materializedBudget
+	if err := materialized.admitReply(reply); err != nil {
+		return err
+	}
 	return s.fetchJSON(ctx, reply, func(next Reply) error {
-		reply.Rows = append(reply.Rows, next.Rows...)
-		return nil
+		return materialized.appendReply(reply, next)
 	})
 }
 
