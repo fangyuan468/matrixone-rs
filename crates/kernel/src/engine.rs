@@ -1,4 +1,4 @@
-use crate::context::EvalContext;
+use crate::context::{EvalContext, EvaluationCache, GroupBindings};
 use crate::kv::{Database, ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, TENANTS, View, tenant_key};
@@ -248,6 +248,126 @@ enum Transaction {
     },
     Staged(StagedWriteTxn),
     Write(Box<WriteTransaction>),
+}
+
+macro_rules! with_session_eval_context {
+    ($session:expr, $password_policy:expr, $user_variables:expr, $evaluation_cache:expr, $group_bindings:expr, $statement_time:expr, $context:ident) => {
+        let like_patterns = $crate::like::Patterns::default();
+        let regexp_patterns = $crate::regexp::Patterns::default();
+        let spill_budget = $crate::context::SpillBudget::default();
+        let protected_databases_global =
+            $session.engine.protected_databases_global($session.tenant);
+        let query_results = $crate::engine::query_result::Reader {
+            engine: &$session.engine,
+            tenant: $session.tenant,
+            state: &$session.query_results,
+            principal: $session.principal.as_ref(),
+            secondary_roles: $session.secondary_roles,
+            cancel: &$session.cancel,
+        };
+        let published_read_sequence = || $session.engine.db.published_read_sequence();
+        let $context = $crate::context::EvalContext {
+            database: &$session.database,
+            current_role: $session.principal.as_ref().map_or(
+                if $session.tenant == 0 {
+                    "moadmin"
+                } else {
+                    "accountadmin"
+                },
+                |identity| identity.role.as_str(),
+            ),
+            tenant: $session.tenant,
+            last_insert_id: $session.last_insert_id,
+            published_read_sequence: Some(&published_read_sequence),
+            autocommit: $session.autocommit,
+            transaction_isolation: $session.isolation.name(),
+            global_transaction_isolation: $session.global_isolation().name(),
+            transaction_read_only: $session.session_transaction_read_only,
+            sql_mode: &$session.sql_mode,
+            character_set_results: &$session.character_set_results,
+            auto_increment_offset: $session.auto_increment_offset,
+            max_allowed_packet: $session.max_allowed_packet,
+            wait_timeout: $session.wait_timeout,
+            interactive_timeout: $session.interactive_timeout,
+            lock_wait_timeout: $session.lock_wait_timeout,
+            privilege_cache_enabled: $session.privilege_cache_enabled,
+            privilege_cache_global: $session.engine.privilege_cache_global($session.tenant),
+            remap_hint: $session.remap_hint,
+            protected_databases: &$session.protected_databases,
+            protected_databases_global: &protected_databases_global,
+            query_results: Some(&query_results),
+            view_security_invoker: $session.view_security_invoker,
+            time_zone: &$session.time_zone,
+            block_encryption_mode: &$session.block_encryption_mode,
+            fulltext_relevancy_algorithm: &$session.fulltext_relevancy_algorithm,
+            fulltext_bloom_filter_pushdown: $session.fulltext_bloom_filter_pushdown,
+            ivf_probe_limit: $session.ivf_probe_limit,
+            ivf_preload_entries: $session.ivf_preload_entries,
+            fulltext: None,
+            fulltext_filter: false,
+            user_variables: $user_variables,
+            statement_time: $statement_time,
+            password_policy: $password_policy,
+            division_by_zero_is_error: false,
+            cancel: &$session.cancel,
+            like_patterns: &like_patterns,
+            regexp_patterns: &regexp_patterns,
+            subqueries: None,
+            candidate_primary_in: None,
+            outer: None,
+            scope_columns: None,
+            bound_slots_only: false,
+            evaluation_cache: $evaluation_cache,
+            validate_in_range_constants: $crate::expr::validate_in_range_constants,
+            spill_budget: Some(&spill_budget),
+            join_reorder_forbidden: false,
+            binding_only: false,
+            group_bindings: $group_bindings,
+            lock_trace: None,
+        };
+    };
+}
+pub(crate) use with_session_eval_context as session_eval_context;
+
+pub struct TemporaryFile(crate::execute::spill::TemporaryFile);
+
+impl TemporaryFile {
+    pub fn new(prefix: &str) -> Result<Self> {
+        crate::execute::spill::TemporaryFile::new(prefix).map(Self)
+    }
+
+    pub fn write_all(&mut self, bytes: &[u8]) -> crate::types::Result<()> {
+        self.0.write_all(bytes)
+    }
+
+    pub fn read(&mut self, bytes: &mut [u8]) -> crate::types::Result<usize> {
+        self.0.read(bytes)
+    }
+
+    pub fn rewind(&mut self) -> crate::types::Result<()> {
+        self.0.rewind()
+    }
+}
+
+pub(super) fn with_session_eval_context<T>(
+    session: &Session,
+    password_policy: crate::password_policy::Policy,
+    user_variables: Option<&crate::user_variable::UserVariables>,
+    evaluation_cache: Option<&EvaluationCache>,
+    group_bindings: Option<&GroupBindings>,
+    statement_time: std::time::SystemTime,
+    f: impl FnOnce(EvalContext<'_>) -> T,
+) -> T {
+    with_session_eval_context!(
+        session,
+        password_policy,
+        user_variables,
+        evaluation_cache,
+        group_bindings,
+        statement_time,
+        context
+    );
+    f(context)
 }
 
 struct StagedWriteTxn {

@@ -14,7 +14,7 @@ use super::{
     expr::{
         CompileEnv, collect_slots, collect_slots_with, combine_conjuncts,
         compile_bound_expr_with_custom, fold_constant_ast, outer_slot_index, slot_index,
-        slot_lookup_map, split_conjuncts, supported_column_kind, supported_key_kind,
+        slot_lookup_map, split_conjuncts, supported_key_kind,
     },
     join::{assemble_join_pipeline, build_leaf_node, classify_inner_predicates, plan_join_order},
     logical::{BoundDependent, BoundQuery, BoundSubquery, LogicalPlan},
@@ -3073,12 +3073,6 @@ pub(super) fn compile_correlated_subquery(
     }
     for (_, _, slots) in &inner_preds.residuals {
         inner_all_needed.extend(slots.iter().copied());
-    }
-    if inner_all_needed
-        .iter()
-        .any(|&g| !supported_column_kind(&inner_global_info[g].2))
-    {
-        return Ok(None);
     }
 
     let inner_clauses = BoundClauses {

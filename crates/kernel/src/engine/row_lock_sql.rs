@@ -281,81 +281,15 @@ fn classify(
 }
 
 pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'_>) -> T) -> T {
-    let password_policy = crate::password_policy::Policy::default();
-    let like_patterns = crate::like::Patterns::default();
-    let regexp_patterns = crate::regexp::Patterns::default();
-    let spill_budget = crate::context::SpillBudget::default();
-    let protected_databases_global = self_.engine.protected_databases_global(self_.tenant);
-    let query_results = query_result::Reader {
-        engine: &self_.engine,
-        tenant: self_.tenant,
-        state: &self_.query_results,
-        principal: self_.principal.as_ref(),
-        secondary_roles: self_.secondary_roles,
-        cancel: &self_.cancel,
-    };
-    let published_read_sequence = || self_.engine.db.published_read_sequence();
-    let context = EvalContext {
-        database: &self_.database,
-        current_role: self_.principal.as_ref().map_or(
-            if self_.tenant == 0 {
-                "moadmin"
-            } else {
-                "accountadmin"
-            },
-            |identity| identity.role.as_str(),
-        ),
-        tenant: self_.tenant,
-        last_insert_id: self_.last_insert_id,
-        published_read_sequence: Some(&published_read_sequence),
-        autocommit: self_.autocommit,
-        transaction_isolation: self_.isolation.name(),
-        global_transaction_isolation: self_.global_isolation().name(),
-        transaction_read_only: self_.session_transaction_read_only,
-        sql_mode: &self_.sql_mode,
-        character_set_results: &self_.character_set_results,
-        auto_increment_offset: self_.auto_increment_offset,
-        max_allowed_packet: self_.max_allowed_packet,
-        wait_timeout: self_.wait_timeout,
-        interactive_timeout: self_.interactive_timeout,
-        lock_wait_timeout: self_.lock_wait_timeout,
-        privilege_cache_enabled: self_.privilege_cache_enabled,
-        privilege_cache_global: self_.engine.privilege_cache_global(self_.tenant),
-        remap_hint: self_.remap_hint,
-        protected_databases: &self_.protected_databases,
-        protected_databases_global: &protected_databases_global,
-        query_results: Some(&query_results),
-        view_security_invoker: self_.view_security_invoker,
-        time_zone: &self_.time_zone,
-        block_encryption_mode: &self_.block_encryption_mode,
-        fulltext_relevancy_algorithm: &self_.fulltext_relevancy_algorithm,
-        fulltext_bloom_filter_pushdown: self_.fulltext_bloom_filter_pushdown,
-        ivf_probe_limit: self_.ivf_probe_limit,
-        ivf_preload_entries: self_.ivf_preload_entries,
-        fulltext: None,
-        fulltext_filter: false,
-        user_variables: Some(&self_.user_variables),
-        statement_time: std::time::SystemTime::now(),
-        password_policy,
-        division_by_zero_is_error: false,
-        cancel: &self_.cancel,
-        like_patterns: &like_patterns,
-        regexp_patterns: &regexp_patterns,
-        subqueries: None,
-        candidate_primary_in: None,
-        outer: None,
-        scope_columns: None,
-
-        evaluation_cache: None,
-        validate_in_range_constants: crate::expr::validate_in_range_constants,
-        spill_budget: Some(&spill_budget),
-        bound_slots_only: false,
-        join_reorder_forbidden: false,
-        binding_only: false,
-        group_bindings: None,
-        lock_trace: None,
-    };
-    f(context)
+    super::with_session_eval_context(
+        self_,
+        crate::password_policy::Policy::default(),
+        Some(&self_.user_variables),
+        None,
+        None,
+        std::time::SystemTime::now(),
+        f,
+    )
 }
 
 fn database_lock(tenant: u64, name: &str) -> row_locks::Lock {
@@ -2004,146 +1938,74 @@ pub(super) fn pin_autocommit_update(
         }
         (relation.clone(), selection.clone(), names)
     };
-    let password_policy = crate::password_policy::Policy::default();
-    let like_patterns = crate::like::Patterns::default();
-    let regexp_patterns = crate::regexp::Patterns::default();
-    let spill_budget = crate::context::SpillBudget::default();
-    let protected_databases_global = session.engine.protected_databases_global(session.tenant);
-    let query_results = query_result::Reader {
-        engine: &session.engine,
-        tenant: session.tenant,
-        state: &session.query_results,
-        principal: session.principal.as_ref(),
-        secondary_roles: session.secondary_roles,
-        cancel: &session.cancel,
-    };
-    let published_read_sequence = || session.engine.db.published_read_sequence();
-    let context = EvalContext {
-        database: &session.database,
-        current_role: session.principal.as_ref().map_or(
-            if session.tenant == 0 {
-                "moadmin"
-            } else {
-                "accountadmin"
-            },
-            |identity| identity.role.as_str(),
-        ),
-        tenant: session.tenant,
-        last_insert_id: session.last_insert_id,
-        published_read_sequence: Some(&published_read_sequence),
-        autocommit: session.autocommit,
-        transaction_isolation: session.isolation.name(),
-        global_transaction_isolation: session.global_isolation().name(),
-        transaction_read_only: session.session_transaction_read_only,
-        sql_mode: &session.sql_mode,
-        character_set_results: &session.character_set_results,
-        auto_increment_offset: session.auto_increment_offset,
-        max_allowed_packet: session.max_allowed_packet,
-        wait_timeout: session.wait_timeout,
-        interactive_timeout: session.interactive_timeout,
-        lock_wait_timeout: session.lock_wait_timeout,
-        privilege_cache_enabled: session.privilege_cache_enabled,
-        privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
-        remap_hint: session.remap_hint,
-        protected_databases: &session.protected_databases,
-        protected_databases_global: &protected_databases_global,
-        query_results: Some(&query_results),
-        view_security_invoker: session.view_security_invoker,
-        time_zone: &session.time_zone,
-        block_encryption_mode: &session.block_encryption_mode,
-        fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
-        fulltext_bloom_filter_pushdown: session.fulltext_bloom_filter_pushdown,
-        ivf_probe_limit: session.ivf_probe_limit,
-        ivf_preload_entries: session.ivf_preload_entries,
-        fulltext: None,
-        fulltext_filter: false,
-        user_variables: Some(&session.user_variables),
-        statement_time: std::time::SystemTime::now(),
-        password_policy,
-        division_by_zero_is_error: false,
-        cancel: &session.cancel,
-        like_patterns: &like_patterns,
-        regexp_patterns: &regexp_patterns,
-        subqueries: None,
-        candidate_primary_in: None,
-        outer: None,
-        scope_columns: None,
-
-        evaluation_cache: None,
-        validate_in_range_constants: crate::expr::validate_in_range_constants,
-        spill_budget: Some(&spill_budget),
-        bound_slots_only: false,
-        join_reorder_forbidden: false,
-        binding_only: false,
-        group_bindings: None,
-        lock_trace: None,
-    };
-    let found = session.with_view(|view| {
-        if let Some(principal) = &session.principal
-            && roles::authorize(
-                &view,
-                principal,
-                command,
-                &session.database,
-                session.secondary_roles,
-                &session.cancel,
-            )
-            .is_err()
-        {
-            return Ok(Found::Skip);
-        }
-        let name = crate::schema::table_name(&relation, &session.database)?;
-        if view.temporary(&name)?.is_some()
-            || view.virtual_system_table(&name)?.is_some()
-            || view.read_key(&name)? != view.key(&name)
-        {
-            return Ok(Found::Skip);
-        }
-        let _access = view.column_access();
-        let Ok(schema) = view.schema(&name) else {
-            return Ok(Found::Skip);
-        };
-        let Some(primary) = schema.single_primary() else {
-            return Ok(Found::Skip);
-        };
-        if !schema.foreign_keys.is_empty()
-            || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
-            || schema.fields[primary].on_update.is_some()
-            || !schema.fields[primary].kind.is_integer()
-            || assignment_names
-                .iter()
-                .any(|name| crate::schema::name_eq(name, &schema.fields[primary].name))
-        {
-            return Ok(Found::Skip);
-        }
-        if bounds(&predicate, &schema, context, true).is_some() {
-            return Ok(Found::Skip);
-        }
-        let mut pinned = None;
-        for (_key, row) in crate::write::dml_rows(
-            &view,
-            &name,
-            &schema,
-            Some(&predicate),
-            context,
-            &session.cancel,
-        )? {
-            if crate::expr::truth(crate::expr::eval(&predicate, Some(&schema), &row, context)?)?
-                != Some(true)
+    let found = with_lock_context(session, |context| {
+        session.with_view(|view| {
+            if let Some(principal) = &session.principal
+                && roles::authorize(
+                    &view,
+                    principal,
+                    command,
+                    &session.database,
+                    session.secondary_roles,
+                    &session.cancel,
+                )
+                .is_err()
             {
-                continue;
+                return Ok(Found::Skip);
             }
-            let Some(crate::types::Cell::Int(id)) = row.get(primary).cloned() else {
+            let name = crate::schema::table_name(&relation, &session.database)?;
+            if view.temporary(&name)?.is_some()
+                || view.virtual_system_table(&name)?.is_some()
+                || view.read_key(&name)? != view.key(&name)
+            {
+                return Ok(Found::Skip);
+            }
+            let _access = view.column_access();
+            let Ok(schema) = view.schema(&name) else {
                 return Ok(Found::Skip);
             };
-            if pinned.is_some() {
+            let Some(primary) = schema.single_primary() else {
+                return Ok(Found::Skip);
+            };
+            if !schema.foreign_keys.is_empty()
+                || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
+                || schema.fields[primary].on_update.is_some()
+                || !schema.fields[primary].kind.is_integer()
+                || assignment_names
+                    .iter()
+                    .any(|name| crate::schema::name_eq(name, &schema.fields[primary].name))
+            {
                 return Ok(Found::Skip);
             }
-            pinned = Some((id, schema.fields[primary].name.clone()));
-        }
-        Ok(match pinned {
-            Some((id, column)) => Found::One(id, column),
-            None => Found::Empty,
+            if bounds(&predicate, &schema, context, true).is_some() {
+                return Ok(Found::Skip);
+            }
+            let mut pinned = None;
+            for (_key, row) in crate::write::dml_rows(
+                &view,
+                &name,
+                &schema,
+                Some(&predicate),
+                context,
+                &session.cancel,
+            )? {
+                if crate::expr::truth(crate::expr::eval(&predicate, Some(&schema), &row, context)?)?
+                    != Some(true)
+                {
+                    continue;
+                }
+                let Some(crate::types::Cell::Int(id)) = row.get(primary).cloned() else {
+                    return Ok(Found::Skip);
+                };
+                if pinned.is_some() {
+                    return Ok(Found::Skip);
+                }
+                pinned = Some((id, schema.fields[primary].name.clone()));
+            }
+            Ok(match pinned {
+                Some((id, column)) => Found::One(id, column),
+                None => Found::Empty,
+            })
         })
     })?;
     let (id, column) = match found {

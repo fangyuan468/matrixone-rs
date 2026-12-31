@@ -16,13 +16,13 @@
 
 1. 认证和打开会话由受信任的进程内调用完成。客户端不能自行指定内部句柄或身份。会话选择数据库时由 Rust 校验。15.2 加入的 `has_current_database` 供 COM_FIELD_LIST 使用。
 2. `execute` 的 `prepare` 表示准备阶段。15.3 增加 `prepared_execution` 标明二进制预处理的执行。typed prepared execution 的请求固定为 `prepare: false`、`prepared_execution: true` 和 `result_format: "typed_batch"`，调用者必须先用 JSON `Prepare` 注册 SELECT。省略 `result_format` 沿用 JSON。两者不能混同，详见 [Go 请求构造](../internal/kernel/database.go) 与 [Rust 分派](../crates/bridge/src/database.rs)。
-3. [请求和响应上限](../crates/kernel/src/types.rs)各为 8 MiB。结果还有后续行时返回 `cursor=1`，Go 在同一会话用 `fetch` 继续读取，直到 cursor 为 0 或缺省。每连接保存一份待取结果。单行放不进一帧时返回资源错误。分帧不保证整个查询只占一帧内存。
+3. [请求和响应上限](../crates/kernel/src/types.rs)各为 8 MiB。结果还有后续行时返回 `cursor=1`，Go 在同一会话用 `fetch` 继续读取，直到 cursor 为 0 或缺省。每连接保存一份待取结果。单行放不进一帧时返回资源错误。严格 typed 结果在首帧发布前完成一次执行和预编码，默认全局待取内存配额为 128 MiB。单个严格结果达到固定 128 MiB 内存水位后，只有超额尾帧写入既有私有临时溢写文件。其他连接已占满共享待取配额时仍返回 `1037/HY001`，不能用溢写绕过共享配额。临时文件默认受进程级 256 MiB 溢写配额约束，`MORS_SPILL_MAX_BYTES` 可以收紧该上限。单帧、单列和请求上限不因溢写改变，首帧延迟包含完整执行和编码时间。
 4. 列定义与值分别传输。整数保持有符号或无符号精度，二进制值、向量和 NULL 各有类型。要同时核对准备期列定义、执行结果列定义和实际编码值。
 
 ## 生命周期与故障
 
 - 会话内串行，连接之间可以并发。桥接层管理引擎、会话、待取结果、LOCAL 数据流和响应缓冲区。当前公开句柄上限为 32 个引擎、1024 个会话（网关默认 64，可经 `--max-connections` 调整至 1024）、256 个 LOCAL 流，未释放响应最多 1024 个且合计不超过 128 MiB。
-- 取消与关闭不能等待长 SQL 持有的会话执行锁才发出取消信号。释放会话时处理未完成请求与未提交事务，避免上一个请求的取消标志影响下一个请求。已确认提交不可因晚到的取消改报回滚。底层 I/O 取消时延没有硬保证。
+- 取消与关闭不能等待长 SQL 持有的会话执行锁才发出取消信号。Cancel 在 pending 锁内取走已完成但未消费的续批，此时只丢弃旧结果并允许直接重用会话。没有 pending 时才向 engine 发出执行取消信号，执行前、执行中和 Fetch 已取走 pending 的窗口都保留该信号。ResetCancel 是唯一清除执行取消信号的操作。取消会立即释放被丢弃结果的临时文件和待取内存配额，之后不能再 Fetch 旧帧。释放会话时处理未完成请求与未提交事务。已确认提交不可因晚到的取消改报回滚。底层 I/O 取消时延没有硬保证。
 - C 调用者负责保证输入指针可读。panic 不能跨越 ABI，捕获 panic 也不能恢复进程中止或内存破坏。Go race 测试不能证明 Rust 和原生依赖无并发问题。
 
 ## 验收与后续
@@ -31,7 +31,7 @@
 
 ## C-09.4a 自适应结果
 
-`execute` 指定 `result_format: "typed_batch_or_json"` 时要求 `prepare: false`，否则返回 1235 / 0A000。普通和预处理执行均只运行一次 SQL，不调用严格 SELECT 预检。首帧以 MORSBCH1 开头时消费 SCHEMA → BATCH* → STATUS → END，序号从 0 递增。无列、超出准入限制或无法无损映射到网关时返回原 JSON 信封，错误也使用 JSON。后续 fetch 不切换格式。取消或消费失败用 reset_cancel 清理续批。已成功返回的单帧写入保留成功状态。
+`execute` 指定 `result_format: "typed_batch_or_json"` 时要求 `prepare: false`，否则返回 1235 / 0A000。普通和预处理执行均只运行一次 SQL，不调用严格 SELECT 预检。首帧以 MORSBCH1 开头时消费 SCHEMA → BATCH* → STATUS → END，序号从 0 递增。无列、超出准入限制或无法无损映射到网关时返回原 JSON 信封，错误也使用 JSON。后续 fetch 不切换格式。已完成续批由 Cancel 或消费完成清理，执行取消信号须用 reset_cancel 明确清除。已成功返回的单帧写入保留成功状态。
 
 内核的列批计算和结果编码各自决定执行路径。[网关对照测试](../internal/gateway/typed_streaming_test.go)中，定长向量列、CHAR 和 BLOB 可以返回二进制列批，`L2_NORM(v)`、`NORMALIZE_L2(v)` 和 `SUBVECTOR(v,1,1)` 的结果仍用 JSON。内核中的微秒值由[桥接层](../crates/bridge/src/typed_batch/sink.rs)按原有 DATETIME 和 TIMESTAMP 格式输出，TIMESTAMP 依会话时区显示。
 
@@ -41,6 +41,6 @@ kind 9 的 dimension 固定为 0。scale 为 0、1、2、3、4、5 分别表示�
 
 ## C-09.4b 预编码批次
 
-ABI 15.3、`feature_bits = 31` 和 `MorsBuffer` 所有权不变。受支持的 SELECT 在执行期按列写入批次，执行成功才发布 SCHEMA。空结果也有一帧零行 BATCH，四帧序号依次为 0、1、2、3。Fetch 以 O(1) 弹出队首批次，已交付缓冲由调用方按 token 释放。reset_cancel 或会话关闭会丢弃未取帧。队列占用与尚未交付的编码结果总量相关，不保留 DataChunk 或执行预算租约。
+ABI 15.3、`feature_bits = 31` 和 `MorsBuffer` 所有权不变。受支持的 SELECT 在执行期按列写入批次，完整执行和预编码成功后才发布 SCHEMA。空结果也有一帧零行 BATCH，四帧序号依次为 0、1、2、3。Fetch 以 O(1) 取出队首内存或临时文件批次，已交付缓冲由调用方按 token 释放。取消、reset_cancel、会话关闭、替换 Execute、错误和消费完成都会清理未取帧及临时文件。单个严格结果达到固定 128 MiB 内存水位后只溢写超额尾帧，默认进程级溢写上限为 256 MiB。共享待取内存配额不足仍返回 `1037/HY001`。队列占用与尚未交付的内存编码结果相关，不保留 DataChunk 或执行预算租约。
 
-自适应模式在首帧发布前可将已编码的批次和在建批次还原为行，继续处理剩余行，无需重跑 SQL。桥接层再按完整结果判断能否使用 typed 帧，无法使用时返回 JSON。严格模式在直出期间发现超限或不支持的值时返回 JSON 错误信封，不发布半截结果。
+自适应模式在首帧发布前可将已编码的批次和在建批次还原为行，继续处理剩余行，无需重跑 SQL。桥接层再按完整结果判断能否使用 typed 帧，无法使用时返回 JSON。非法列值仍可沿此回退，待取内存配额中途耗尽时返回 `1037/HY001`，不进入会放大内存的回退。严格模式在直出期间发现超限或不支持的值时返回 JSON 错误信封，不发布半截结果。严格模式的首帧在完整执行和预编码结束后才发布。

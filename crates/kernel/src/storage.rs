@@ -2155,12 +2155,12 @@ impl View<'_> {
                 .is_some_and(|rows| rows.div_ceil(100) <= keys.len() as u64);
         let mut rows = Vec::new();
         let mut bytes = 0usize;
+        let key_memory = memory.bytes();
         self.visit_index_rows(name, keys, cancel, dense, &mut |(key, row)| {
             bytes = bytes
-                .saturating_add(key.capacity())
                 .saturating_add(crate::types::row_size(&row))
                 .saturating_add(2 * size_of::<(String, Row)>());
-            memory.resize(bytes)?;
+            memory.resize(key_memory.saturating_add(bytes))?;
             rows.push((key, row));
             Ok(true)
         })?;
@@ -3212,6 +3212,41 @@ pub(crate) fn lookup(
     values: &[Cell],
     cancel: &AtomicBool,
 ) -> Result<Vec<String>> {
+    lookup_impl(view, name, schema, index, values, cancel, None).map(|(keys, _)| keys)
+}
+
+pub(crate) struct LookupCandidates {
+    pub(crate) keys: Vec<String>,
+    pub(crate) memory: crate::batch::lease::Reservation,
+}
+
+pub(crate) fn lookup_with_budget(
+    view: &View<'_>,
+    name: &str,
+    schema: &Schema,
+    index: &Index,
+    values: &[Cell],
+    cancel: &AtomicBool,
+    budget: &crate::batch::lease::Budget,
+) -> Result<LookupCandidates> {
+    lookup_impl(view, name, schema, index, values, cancel, Some(budget)).and_then(
+        |(keys, memory)| {
+            memory
+                .map(|memory| LookupCandidates { keys, memory })
+                .ok_or_else(|| Error::new(1105, "HY000", "secondary lookup budget missing"))
+        },
+    )
+}
+
+fn lookup_impl(
+    view: &View<'_>,
+    name: &str,
+    schema: &Schema,
+    index: &Index,
+    values: &[Cell],
+    cancel: &AtomicBool,
+    budget: Option<&crate::batch::lease::Budget>,
+) -> Result<(Vec<String>, Option<crate::batch::lease::Reservation>)> {
     #[cfg(test)]
     crate::exec_guard::record_secondary_index_lookup();
     let table = view.read_key(name)?;
@@ -3230,9 +3265,12 @@ pub(crate) fn lookup(
         prefix: &str,
         end: &str,
         cancel: &AtomicBool,
-    ) -> Result<Vec<String>> {
+        budget: Option<&crate::batch::lease::Budget>,
+    ) -> Result<(Vec<String>, Option<crate::batch::lease::Reservation>)> {
         let mut keys = Vec::new();
         let mut bytes = 0usize;
+        let mut key_bytes = 0usize;
+        let mut memory = budget.map(|budget| budget.reserve(0)).transpose()?;
         for entry in entries.range(prefix..end).map_err(storage)? {
             check_cancel(cancel)?;
             let (key, _) = entry.map_err(storage)?;
@@ -3250,9 +3288,23 @@ pub(crate) fn lookup(
                     "secondary index lookup exceeds local-alpha budget",
                 ));
             }
+            if let Some(memory) = &mut memory {
+                if keys.len() == keys.capacity() {
+                    let additional = keys.capacity().max(1);
+                    keys.try_reserve(additional).map_err(|_| {
+                        Error::resource("secondary index lookup key allocation failed")
+                    })?;
+                }
+                key_bytes = key_bytes.saturating_add(key.capacity());
+                let next = key_bytes.saturating_add(
+                    keys.capacity()
+                        .saturating_mul(std::mem::size_of::<String>()),
+                );
+                memory.resize(next)?;
+            }
             keys.push(key);
         }
-        Ok(keys)
+        Ok((keys, memory))
     }
     let result = match view {
         View::Read(tx, _, _) => scan(
@@ -3261,6 +3313,7 @@ pub(crate) fn lookup(
             &prefix,
             &end,
             cancel,
+            budget,
         ),
         View::Write(tx, _, _) => scan(
             &tx.open_table(SECONDARY_ENTRIES).map_err(storage)?,
@@ -3268,10 +3321,11 @@ pub(crate) fn lookup(
             &prefix,
             &end,
             cancel,
+            budget,
         ),
     };
     #[cfg(feature = "restore-crash-test")]
-    if result.as_ref().is_ok_and(|keys| !keys.is_empty())
+    if result.as_ref().is_ok_and(|(keys, _)| !keys.is_empty())
         && std::env::var_os("MORS_RESTORE_INDEX_TRACE").is_some()
     {
         eprintln!("MORS_RESTORE_INDEX_HIT");

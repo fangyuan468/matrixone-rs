@@ -1,29 +1,14 @@
 //! Consume borrowed result chunks synchronously. Only completed bytes escape execution.
 use super::*;
 use mors_kernel::engine::{
-    ChunkAction, ColumnChunkView, ColumnResultSink, Result as KernelResult, format_date_days,
-    format_fixed_decimal,
+    ChunkAction, ColumnChunkView, ColumnResultSink, Result as KernelResult, TemporaryFile,
+    format_date_days, format_fixed_decimal,
 };
-use mors_kernel::lock_order::{LockLevel, OrderedMutex};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_PENDING_TYPED_BYTES: usize = 128 * 1024 * 1024;
 static PENDING_TYPED_BYTES: AtomicUsize = AtomicUsize::new(0);
-#[cfg(test)]
-static TEST_PENDING_TYPED_LIMIT: AtomicUsize = AtomicUsize::new(0);
-
-fn pending_typed_limit() -> usize {
-    #[cfg(test)]
-    {
-        let limit = TEST_PENDING_TYPED_LIMIT.load(Ordering::Relaxed);
-        if limit > 0 {
-            return limit;
-        }
-    }
-    MAX_PENDING_TYPED_BYTES
-}
 
 #[cfg(test)]
 pub(crate) fn pending_typed_bytes() -> usize {
@@ -31,8 +16,10 @@ pub(crate) fn pending_typed_bytes() -> usize {
 }
 
 #[cfg(test)]
-pub(crate) fn set_pending_typed_limit_for_test(limit: usize) {
-    TEST_PENDING_TYPED_LIMIT.store(limit, Ordering::Release);
+pub(crate) fn reserve_pending_typed_bytes_for_test(bytes: usize) -> PendingBytesGuard {
+    let mut guard = PendingBytesGuard::default();
+    guard.try_reserve(bytes).unwrap();
+    guard
 }
 
 #[derive(Default)]
@@ -40,131 +27,15 @@ pub(crate) struct PendingBytesGuard {
     bytes: usize,
 }
 
-pub(crate) struct StreamFrame {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) _reservation: PendingBytesGuard,
-}
-
-pub(crate) enum StreamMessage {
-    Schema(Vec<u8>),
-    Frame(StreamFrame),
-    End(StreamStatus),
-    Error(Error),
-}
-
-struct StreamQueueState {
-    messages: VecDeque<StreamMessage>,
-    closed: bool,
-}
-
-struct StreamQueue {
-    state: OrderedMutex<StreamQueueState>,
-    available: Condvar,
-    space: Condvar,
-    capacity: usize,
-    cancel: Arc<AtomicBool>,
-}
-
-#[derive(Clone)]
-pub(crate) struct StreamSender(Arc<StreamQueue>);
-
-pub(crate) struct StreamReceiver(Arc<StreamQueue>);
-
-pub(crate) fn stream_channel(
-    capacity: usize,
-    cancel: Arc<AtomicBool>,
-) -> (StreamSender, StreamReceiver) {
-    let queue = Arc::new(StreamQueue {
-        state: OrderedMutex::new(
-            LockLevel::BridgeStreamQueue,
-            StreamQueueState {
-                messages: VecDeque::new(),
-                closed: false,
-            },
-        ),
-        available: Condvar::new(),
-        space: Condvar::new(),
-        capacity,
-        cancel,
-    });
-    (StreamSender(Arc::clone(&queue)), StreamReceiver(queue))
-}
-
-impl StreamSender {
-    pub(crate) fn send(&self, message: StreamMessage) -> KernelResult<()> {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .map_err(|_| Error::new(1105, "HY000", "typed result stream queue is poisoned"))?;
-        while state.messages.len() >= self.0.capacity
-            && !state.closed
-            && !self.0.cancel.load(Ordering::Acquire)
-        {
-            state = OrderedMutex::wait_timeout(
-                &self.0.space,
-                state,
-                std::time::Duration::from_millis(50),
-            )
-            .map_err(|_| Error::new(1105, "HY000", "typed result stream queue is poisoned"))?
-            .0;
-        }
-        if state.closed || self.0.cancel.load(Ordering::Acquire) {
-            return Err(Error::new(1105, "HY000", "typed result consumer closed"));
-        }
-        state.messages.push_back(message);
-        self.0.available.notify_one();
-        Ok(())
-    }
-}
-
-impl StreamReceiver {
-    pub(crate) fn recv(&self) -> Option<StreamMessage> {
-        let mut state = self.0.state.lock().ok()?;
-        while state.messages.is_empty() && !state.closed && !self.0.cancel.load(Ordering::Acquire) {
-            state = OrderedMutex::wait_timeout(
-                &self.0.available,
-                state,
-                std::time::Duration::from_millis(50),
-            )
-            .ok()?
-            .0;
-        }
-        let message = state.messages.pop_front();
-        self.0.space.notify_one();
-        message
-    }
-}
-
-impl Drop for StreamReceiver {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.0.state.lock() {
-            state.closed = true;
-            state.messages.clear();
-            self.0.space.notify_all();
-            self.0.available.notify_all();
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct StreamStatus {
-    pub(crate) affected: u64,
-    pub(crate) insert_id: u64,
-    pub(crate) in_transaction: bool,
-    pub(crate) autocommit: bool,
-    pub(crate) wait_timeout: u64,
-}
-
 impl PendingBytesGuard {
     pub(crate) fn try_reserve(&mut self, add: usize) -> KernelResult<()> {
         if add == 0 {
             return Ok(());
         }
-        let limit = pending_typed_limit();
         PENDING_TYPED_BYTES
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(add).filter(|next| *next <= limit)
+                used.checked_add(add)
+                    .filter(|next| *next <= MAX_PENDING_TYPED_BYTES)
             })
             .map_err(|_| Error::new(1037, "HY001", "typed result buffer limit exceeded"))?;
         self.bytes = self.bytes.saturating_add(add);
@@ -261,10 +132,19 @@ pub(crate) struct TypedBatchSink {
     finished: VecDeque<Vec<u8>>,
     pending_bytes: PendingBytesGuard,
     pending_limit_exceeded: bool,
-    stream: Option<StreamSender>,
+    spill: Option<TemporaryFile>,
+    spilled_batches: usize,
     sequence: u64,
-    schema_sent: bool,
 }
+
+type FinishedTypedBatch = (
+    Vec<u8>,
+    VecDeque<Vec<u8>>,
+    PendingBytesGuard,
+    Option<TemporaryFile>,
+    usize,
+);
+
 impl TypedBatchSink {
     pub(crate) fn new_adaptive() -> Self {
         Self {
@@ -275,12 +155,6 @@ impl TypedBatchSink {
     pub(crate) fn new_strict() -> Self {
         Self::default()
     }
-    pub(crate) fn new_streaming(sender: StreamSender) -> Self {
-        Self {
-            stream: Some(sender),
-            ..Self::default()
-        }
-    }
     pub(crate) fn is_active(&self) -> bool {
         self.active
     }
@@ -289,14 +163,9 @@ impl TypedBatchSink {
     }
 
     fn seal_batch(&mut self) -> KernelResult<()> {
-        // No consumer can pop a frame until finish returns.
         self.sequence += 1;
         let seq = self.sequence;
         let size = self.total + overhead(self.batch.len(), self.vars, self.batch_rows);
-        if let Err(err) = self.pending_bytes.try_reserve(size) {
-            self.pending_limit_exceeded = true;
-            return Err(err);
-        }
         let mut out = frame_header(2, seq, size - 49);
         out.extend_from_slice(&(self.batch_rows as u32).to_le_bytes());
         out.extend_from_slice(&(self.batch.len() as u32).to_le_bytes());
@@ -304,55 +173,62 @@ impl TypedBatchSink {
             col.seal(&mut out)
         }
         debug_assert_eq!(out.len(), size);
-        if let Some(sender) = &self.stream {
-            if !self.schema_sent {
-                sender
-                    .send(StreamMessage::Schema(self.schema_frame.clone()))
-                    .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))?;
-                self.schema_sent = true;
+        if self.spill.is_some() {
+            self.write_spilled_frame(&out)?;
+        } else if self.pending_bytes.bytes.saturating_add(size) > MAX_PENDING_TYPED_BYTES {
+            if self.adaptive {
+                self.pending_limit_exceeded = true;
+                return Err(Error::new(
+                    1037,
+                    "HY001",
+                    "typed result buffer limit exceeded",
+                ));
             }
-            let frame = StreamFrame {
-                bytes: out,
-                _reservation: std::mem::take(&mut self.pending_bytes),
-            };
-            sender
-                .send(StreamMessage::Frame(frame))
-                .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))?;
+            self.write_spilled_frame(&out)?;
         } else {
+            if let Err(error) = self.pending_bytes.try_reserve(size) {
+                self.pending_limit_exceeded = true;
+                return Err(error);
+            }
             self.finished.push_back(out);
         }
         self.batch_rows = 0;
         self.total = 0;
         Ok(())
     }
-    pub(crate) fn finish(
-        mut self,
-    ) -> KernelResult<(Vec<u8>, VecDeque<Vec<u8>>, PendingBytesGuard)> {
+
+    fn write_spilled_frame(&mut self, frame: &[u8]) -> KernelResult<()> {
+        if self.spill.is_none() {
+            self.spill = Some(TemporaryFile::new("mors-typed-result")?);
+        }
+        let Some(file) = self.spill.as_mut() else {
+            return Err(Error::new(1105, "HY000", "typed result spill unavailable"));
+        };
+        let length = u32::try_from(frame.len())
+            .map_err(|_| Error::new(1037, "HY001", "typed result frame exceeds spill limit"))?;
+        file.write_all(&length.to_le_bytes())?;
+        file.write_all(frame)?;
+        self.spilled_batches += 1;
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> KernelResult<FinishedTypedBatch> {
         if !self.active {
             return Err(Error::unsupported("inactive typed result"));
         }
-        if self.batch_rows != 0 || self.finished.is_empty() {
+        if self.batch_rows != 0 || (self.finished.is_empty() && self.spilled_batches == 0) {
             self.seal_batch()?;
         }
-        Ok((self.schema_frame, self.finished, self.pending_bytes))
-    }
-
-    pub(crate) fn finish_streaming(mut self, status: StreamStatus) -> KernelResult<()> {
-        if self.batch_rows != 0 || !self.schema_sent {
-            self.seal_batch()?;
+        if let Some(file) = &mut self.spill {
+            file.rewind()?;
         }
-        let sender = self
-            .stream
-            .take()
-            .ok_or_else(|| Error::unsupported("typed stream is inactive"))?;
-        if !self.schema_sent {
-            sender
-                .send(StreamMessage::Schema(self.schema_frame.clone()))
-                .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))?;
-        }
-        sender
-            .send(StreamMessage::End(status))
-            .map_err(|_| Error::new(1105, "HY000", "typed result consumer closed"))
+        Ok((
+            self.schema_frame,
+            self.finished,
+            self.pending_bytes,
+            self.spill,
+            self.spilled_batches,
+        ))
     }
 
     fn admit(&mut self, row: &mut Vec<RowCell<'_>>, scratch: &[Vec<u8>]) -> KernelResult<()> {
@@ -515,6 +391,48 @@ impl ColumnResultSink for TypedBatchSink {
         self.active = false;
         Ok(())
     }
+}
+
+pub(crate) fn read_spilled_frame(file: &mut TemporaryFile) -> KernelResult<Option<Vec<u8>>> {
+    let mut length = [0; 4];
+    let mut read = 0;
+    while read < length.len() {
+        let count = file.read(&mut length[read..])?;
+        if count == 0 {
+            return if read == 0 {
+                Ok(None)
+            } else {
+                Err(Error::new(
+                    1105,
+                    "HY000",
+                    "truncated typed result spill frame",
+                ))
+            };
+        }
+        read += count;
+    }
+    let length = u32::from_le_bytes(length) as usize;
+    if !(49..=super::FRAME_LIMIT).contains(&length) {
+        return Err(Error::new(
+            1105,
+            "HY000",
+            "invalid typed result spill frame",
+        ));
+    }
+    let mut frame = vec![0; length];
+    let mut read = 0;
+    while read < frame.len() {
+        let count = file.read(&mut frame[read..])?;
+        if count == 0 {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "truncated typed result spill frame",
+            ));
+        }
+        read += count;
+    }
+    Ok(Some(frame))
 }
 
 // Only our own sealed frames are read here. Fixed-width NULLs consume no bytes.

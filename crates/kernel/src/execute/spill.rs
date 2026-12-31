@@ -1,6 +1,6 @@
 //! Compact binary spill codecs, partitioned temp files, and external sort runs.
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -165,6 +165,46 @@ impl SpillDir {
 impl Drop for SpillDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Generic process-local temporary file for callers that need bounded in-memory
+/// buffering without exposing SQL or wire-format knowledge to the spill layer.
+pub(crate) struct TemporaryFile {
+    _dir: SpillDir,
+    file: File,
+    reservation: SpillReservation,
+}
+
+impl TemporaryFile {
+    pub(crate) fn new(prefix: &str) -> Result<Self> {
+        let dir = SpillDir::new(prefix)?;
+        let file = create_private_file(&dir.file_path("data.bin"))?;
+        Ok(Self {
+            _dir: dir,
+            file,
+            reservation: SpillReservation::empty(),
+        })
+    }
+
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.reservation.grow(bytes.len())?;
+        self.file
+            .write_all(bytes)
+            .map_err(|error| temporary("execution spill write failed", error))
+    }
+
+    pub(crate) fn read(&mut self, bytes: &mut [u8]) -> Result<usize> {
+        self.file
+            .read(bytes)
+            .map_err(|error| temporary("execution spill read failed", error))
+    }
+
+    pub(crate) fn rewind(&mut self) -> Result<()> {
+        self.file
+            .seek(SeekFrom::Start(0))
+            .map(|_| ())
+            .map_err(|error| temporary("execution spill rewind failed", error))
     }
 }
 

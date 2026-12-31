@@ -14,7 +14,7 @@ use super::{
         CompileEnv, balance_boolean_chains, collect_slots, combine_conjuncts, compile_bound_expr,
         compile_bound_expr_with_custom, compile_bound_predicate,
         compile_bound_predicate_with_custom, expr_has_column_or_subquery, fold_constant_ast,
-        slot_index, slot_lookup_map, split_conjuncts, supported_column_kind,
+        slot_index, slot_lookup_map, split_conjuncts,
     },
     join::{
         LeafNode, assemble_join_pipeline, assemble_outer_join_tree, build_leaf_node,
@@ -1598,12 +1598,9 @@ fn build_select_plan(
                 }
                 let mut mask = TableMask::default();
                 for &slot in &slots {
-                    let Some(&(tbl, _, ref kind)) = clauses.global_info.get(slot) else {
+                    let Some(&(tbl, _, _)) = clauses.global_info.get(slot) else {
                         return Ok(None);
                     };
-                    if !supported_column_kind(kind) {
-                        return Ok(None);
-                    }
                     mask.insert(tbl);
                 }
                 if let Some(t) = mask.single_index() {
@@ -1698,12 +1695,6 @@ fn build_select_plan(
                 collect_slots(e, &mut all_needed);
             }
         }
-        if all_needed
-            .iter()
-            .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
-        {
-            return Ok(None);
-        }
 
         let empty_keys = BTreeSet::new();
         let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(table_count);
@@ -1781,12 +1772,6 @@ fn build_select_plan(
         }
         for (_, _, slots) in &preds.residuals {
             all_needed.extend(slots.iter().copied());
-        }
-        if all_needed
-            .iter()
-            .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
-        {
-            return Ok(None);
         }
 
         let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(parsed.inputs.len());

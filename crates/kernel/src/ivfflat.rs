@@ -37,14 +37,6 @@ pub(crate) fn validate_version(tx: &WriteTransaction) -> Result<()> {
     {
         return Err(storage("missing or unexpected IVFFLAT metadata"));
     }
-    Ok(())
-}
-
-/// Run the expensive entry/location and centroid consistency checks. Startup
-/// only calls `validate_version`, while the explicit storage verification path
-/// calls this function so cold opens remain proportional to metadata size.
-pub(crate) fn verify_version(tx: &WriteTransaction) -> Result<()> {
-    validate_version(tx)?;
     for value in tx
         .open_table(CENTROIDS)
         .map_err(storage)?
@@ -73,6 +65,11 @@ pub(crate) fn verify_version(tx: &WriteTransaction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Explicit verification uses the same fail-closed checks as startup.
+pub(crate) fn verify_version(tx: &WriteTransaction) -> Result<()> {
+    validate_version(tx)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

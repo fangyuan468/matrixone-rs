@@ -250,9 +250,6 @@ fn evaluate_constant(
         ConstantFold::Execution => context,
     };
     let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
-    if !supported_column_kind(&kind) {
-        return None;
-    }
     let value = crate::expr::eval(expr, None, &[], context).ok()?;
     TypedScalar::new(kind, value).ok()
 }
@@ -444,10 +441,6 @@ pub(super) fn collect_slots_with(
         },
     );
     flow.is_continue()
-}
-
-pub(super) fn supported_column_kind(_kind: &Kind) -> bool {
-    true
 }
 
 pub(super) fn supported_key_kind(kind: &Kind) -> bool {
@@ -840,9 +833,6 @@ fn compile_scalar_fallback(
             if let Some(lookup) = self.custom
                 && let Some((slot, kind)) = lookup(node)
             {
-                if !supported_column_kind(&kind) {
-                    return ControlFlow::Break(());
-                }
                 let name = self.chunk_slots.entry(slot.0).or_insert_with(|| {
                     let name = InternalRef::scalar_fallback_name(self.sources.len());
                     self.sources.push(FallbackSource::ChunkSlot(slot));
@@ -857,9 +847,6 @@ fn compile_scalar_fallback(
                 let Some((slot, kind)) = (self.slot_lookup)(global) else {
                     return ControlFlow::Break(());
                 };
-                if !supported_column_kind(&kind) {
-                    return ControlFlow::Break(());
-                }
                 let name = self.chunk_slots.entry(slot.0).or_insert_with(|| {
                     let name = InternalRef::scalar_fallback_name(self.sources.len());
                     self.sources.push(FallbackSource::ChunkSlot(slot));
@@ -949,9 +936,6 @@ fn compile_scalar_fallback(
         Err(error) if cenv.binding_complete => return Err(error),
         Err(_) => return Ok(None),
     };
-    if !supported_column_kind(&kind) {
-        return Ok(None);
-    }
     Ok(Some(BoundExpr::ScalarFallback(Box::new(
         ScalarFallbackExpr {
             expr: rewritten,
@@ -1166,16 +1150,10 @@ pub(super) fn compile_bound_expr_fast(
     if let Some(lookup) = custom
         && let Some((slot, kind)) = lookup(expr)
     {
-        if !supported_column_kind(&kind) {
-            return None;
-        }
         return Some(BoundExpr::Slot { slot, kind });
     }
     if let Some(global) = slot_index(expr) {
         let (slot, kind) = slot_lookup(global)?;
-        if !supported_column_kind(&kind) {
-            return None;
-        }
         return Some(BoundExpr::Slot { slot, kind });
     }
     if let Some(scalar) = fold_constant_expr(expr, expected_kind, cenv.context) {
@@ -1337,7 +1315,7 @@ pub(super) fn compile_bound_expr_fast(
                 }
                 // Bind homogeneous non-null types natively; mixed/edge coercions stay on fallback.
                 let first_kind = kinds.first()?.clone();
-                if !kinds.iter().all(|k| *k == first_kind) || !supported_column_kind(&first_kind) {
+                if !kinds.iter().all(|k| *k == first_kind) {
                     return None;
                 }
                 Some(BoundExpr::ScalarFunc {
@@ -1546,9 +1524,6 @@ pub(super) fn compile_bound_expr_fast(
                 });
             }
             let out_kind = crate::arithmetic::validate(op, left, &l_kind, right, &r_kind).ok()?;
-            if !supported_column_kind(&out_kind) {
-                return None;
-            }
             Some(BoundExpr::ScalarBinary {
                 op: op.clone(),
                 left: Box::new(l_bound),
@@ -1668,9 +1643,6 @@ pub(super) fn compile_bound_expr_fast(
                 crate::bind::validate_comparison_operands,
             )
             .ok()?;
-            if !supported_column_kind(&result_kind) {
-                return None;
-            }
             Some(BoundExpr::Case {
                 branches: bound_conds.into_iter().zip(bound_results).collect(),
                 else_branch: Box::new(else_bound),
@@ -2138,7 +2110,7 @@ fn compile_extra_native_func(
         }
         let b0 = probe_bound_expr(e0, slot_lookup, None, cenv, custom)?;
         let b1 = probe_bound_expr(e1, slot_lookup, None, cenv, custom)?;
-        if b0.kind() != b1.kind() || !supported_column_kind(b0.kind()) {
+        if b0.kind() != b1.kind() {
             return None;
         }
         let kind = b0.kind().clone();

@@ -53,10 +53,13 @@ fn reference(handle: u64, sql: &str) -> Reply {
         .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
 }
 fn direct(handle: u64, sql: &str, prepared: bool) -> Vec<usize> {
+    direct_format(handle, sql, prepared, "typed_batch_or_json")
+}
+fn direct_format(handle: u64, sql: &str, prepared: bool, format: &str) -> Vec<usize> {
     let mut reply = reference(handle, sql);
     let status = TypedStatus::from_reply(&reply);
     reset();
-    let schema = request(handle, sql, vec![], prepared, "typed_batch_or_json").unwrap();
+    let schema = request(handle, sql, vec![], prepared, format).unwrap();
     assert_eq!(hits(), [1, 0, 0], "{sql}");
     assert_eq!(schema, typed_batch::encode_schema(&reply).unwrap(), "{sql}");
     let mut counts = Vec::new();
@@ -210,6 +213,8 @@ fn column_result_paths() {
     let rows = |q: &str| row_path(handle, q);
     rows("CREATE TABLE t(id INT PRIMARY KEY,k INT)");
     rows("INSERT INTO t VALUES (1,1),(2,1),(3,2)");
+    rows("CREATE TABLE decimal_sales(id INT PRIMARY KEY, eligible INT, amount DECIMAL(10,2))");
+    rows("INSERT INTO decimal_sales VALUES (1,1,1.25),(2,1,2.75),(3,0,9.00)");
     rows("UPDATE t SET k=k+1 WHERE id=1");
     assert_eq!(
         sql("SELECT k FROM t WHERE id=1").rows,
@@ -236,6 +241,43 @@ fn column_result_paths() {
     ] {
         check(q);
     }
+    for (prepared, statement) in [
+        (
+            false,
+            "SELECT SUM(amount) FROM decimal_sales WHERE eligible>0",
+        ),
+        (
+            true,
+            "SELECT SUM(amount) FROM decimal_sales WHERE eligible>0",
+        ),
+    ] {
+        if prepared {
+            sql(
+                "PREPARE decimal_sum FROM 'SELECT SUM(amount) FROM decimal_sales WHERE eligible>0'",
+            );
+        }
+        assert_eq!(
+            sql(statement).rows,
+            vec![vec![Cell::Decimal("4.00".into())]]
+        );
+        direct_format(handle, statement, prepared, "typed_batch");
+    }
+    assert_eq!(
+        sql("SELECT SUM(amount) FROM decimal_sales WHERE eligible>9").rows,
+        vec![vec![Cell::Null]]
+    );
+    direct_format(
+        handle,
+        "SELECT SUM(amount) FROM decimal_sales WHERE eligible>9",
+        false,
+        "typed_batch",
+    );
+    direct_format(
+        handle,
+        "SELECT SUM(amount) FROM decimal_sales WHERE eligible>0 LIMIT 1",
+        false,
+        "typed_batch",
+    );
     assert_eq!(check("SELECT id FROM t WHERE id=99"), [0]);
     let close_handle = open(json!({"op":"session_open","engine":engine}));
     request(close_handle, "SELECT 1", vec![], false, "typed_batch").unwrap();
@@ -322,10 +364,85 @@ fn column_result_paths() {
         check("SELECT CAST(NULL AS SIGNED) FROM generate_series(1,1048577) g"),
         [1048576, 1]
     );
+    // Strict mode keeps the 128 MiB in-process quota while spilling completed
+    // frames to the existing bounded temporary-file facility.  The complete
+    // result must remain available through Fetch without changing frame shape.
+    let large_strict = "SELECT repeat('a',60000) FROM generate_series(1,2300) g";
+    let strict_result = request(handle, large_strict, vec![], false, "typed_batch");
+    if std::env::var("MORS_SPILL_MAX_BYTES").ok().as_deref() == Some("1") {
+        let error = strict_result.unwrap_err();
+        assert_eq!((error.code, error.state), (1037, "HY001"));
+        no_pending(handle);
+        assert_eq!(typed_batch::pending_typed_bytes(), 0);
+        invoke(Request::SessionClose { handle }).unwrap();
+        invoke(Request::EngineClose { handle: engine }).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+        return;
+    }
+    let schema = strict_result.unwrap();
+    assert!(schema.starts_with(b"MORSBCH1"));
+    assert_eq!(schema[10], 1);
+    let mut rows = 0usize;
+    let mut frame_bytes = 0usize;
+    loop {
+        let frame = fetch(handle);
+        match frame[10] {
+            2 => {
+                rows += u32::from_le_bytes(frame[49..53].try_into().unwrap()) as usize;
+                frame_bytes += frame.len();
+            }
+            3 => {}
+            5 => break,
+            kind => panic!("unexpected typed frame kind {kind}"),
+        }
+    }
+    assert_eq!(rows, 2300);
+    assert_eq!(frame_bytes, 138_012_152);
+    eprintln!("strict typed large result: rows={rows}, batch_bytes={frame_bytes}");
+    no_pending(handle);
+    let cancel_handle = open(json!({"op":"session_open","engine":engine}));
+    request(cancel_handle, large_strict, vec![], false, "typed_batch").unwrap();
+    assert!(typed_batch::pending_typed_bytes() > 0);
+    invoke(Request::Cancel {
+        handle: cancel_handle,
+    })
+    .unwrap();
+    no_pending(cancel_handle);
+    assert_eq!(typed_batch::pending_typed_bytes(), 0);
+    let cancelled_fetch = invoke_envelope(Request::Fetch {
+        handle: cancel_handle,
+    })
+    .unwrap_err();
+    assert_eq!(
+        (cancelled_fetch.code, cancelled_fetch.state),
+        (1105, "HY000")
+    );
+    let replacement_schema =
+        request(cancel_handle, "SELECT 7", vec![], false, "typed_batch").unwrap();
+    assert_eq!(replacement_schema[10], 1);
+    fetch(cancel_handle);
+    fetch(cancel_handle);
+    fetch(cancel_handle);
+    no_pending(cancel_handle);
+    invoke(Request::SessionClose {
+        handle: cancel_handle,
+    })
+    .unwrap();
+    let adaptive_error =
+        request(handle, large_strict, vec![], false, "typed_batch_or_json").unwrap_err();
+    assert_eq!((adaptive_error.code, adaptive_error.state), (1037, "HY001"));
+    no_pending(handle);
     let too_wide = format!("SELECT {}", vec!["repeat('x',60000)"; 140].join(","));
     let e = request(handle, &too_wide, vec![], false, "typed_batch").unwrap_err();
     assert_eq!((e.code, e.state), (1037, "HY001"));
     no_pending(handle);
+    let late = "SELECT repeat('a',60000) FROM generate_series(1,200) g";
+    let quota =
+        typed_batch::reserve_pending_typed_bytes_for_test(128 * 1024 * 1024 - 6 * 1024 * 1024);
+    let e = request(handle, late, vec![], false, "typed_batch").unwrap_err();
+    assert_eq!((e.code, e.state), (1037, "HY001"));
+    no_pending(handle);
+    drop(quota);
     sql("CREATE TEMPORARY TABLE times_t(id INT,ts TIMESTAMP(6),s TEXT)");
     sql("INSERT INTO times_t VALUES(1,'2026-12-23 01:02:03.123456','ok')");
     sql("INSERT INTO times_t VALUES(2,'2026-12-23 02:03:04.654321','second')");
@@ -380,6 +497,30 @@ fn column_result_paths() {
     no_pending(handle);
     invoke(Request::ResetCancel { handle }).unwrap();
     check(plain);
+    let abandon_handle = open(json!({"op":"session_open","engine":engine}));
+    let abandon_query = "SELECT repeat('a',60000) FROM generate_series(1,210) g";
+    request(abandon_handle, abandon_query, vec![], false, "typed_batch").unwrap();
+    let replacement = request(abandon_handle, "SELECT 7", vec![], false, "typed_batch").unwrap();
+    assert_eq!(
+        replacement,
+        typed_batch::encode_schema(&reference(abandon_handle, "SELECT 7")).unwrap()
+    );
+    let replacement_reply = reference(abandon_handle, "SELECT 7");
+    let replacement_status = TypedStatus::from_reply(&replacement_reply);
+    assert_eq!(
+        fetch(abandon_handle),
+        typed_batch::encode_batch(&replacement_reply, 1).unwrap()
+    );
+    assert_eq!(
+        fetch(abandon_handle),
+        typed_batch::encode_status(replacement_status, 2)
+    );
+    assert_eq!(fetch(abandon_handle), typed_batch::encode_end(3));
+    no_pending(abandon_handle);
+    invoke(Request::SessionClose {
+        handle: abandon_handle,
+    })
+    .unwrap();
     for disconnect in [false, true] {
         let conn = connection(handle).unwrap();
         request(handle, multi, vec![], false, "typed_batch_or_json").unwrap();
@@ -410,14 +551,7 @@ fn column_result_paths() {
     .unwrap()["handle"]
         .as_u64()
         .unwrap();
-    struct LimitReset;
-    impl Drop for LimitReset {
-        fn drop(&mut self) {
-            typed_batch::set_pending_typed_limit_for_test(0);
-        }
-    }
-    let _reset = LimitReset;
-    typed_batch::set_pending_typed_limit_for_test(256 * 1024);
+    let quota = typed_batch::reserve_pending_typed_bytes_for_test(128 * 1024 * 1024 - 1);
     let multi_json = "SELECT repeat('a',60000) FROM generate_series(1,200) g";
     for (fmt, query) in [
         ("typed_batch", multi),
@@ -427,21 +561,28 @@ fn column_result_paths() {
         let e = request(cap_handle, query, vec![], false, fmt).unwrap_err();
         assert_eq!((e.code, e.state), (1037, "HY001"));
         no_pending(cap_handle);
-        assert_eq!(typed_batch::pending_typed_bytes(), 0);
+        assert_eq!(typed_batch::pending_typed_bytes(), 128 * 1024 * 1024 - 1);
     }
-    drop(_reset);
+    drop(quota);
+    assert_eq!(typed_batch::pending_typed_bytes(), 0);
     invoke(Request::SessionClose { handle: cap_handle }).unwrap();
     invoke(Request::EngineClose { handle: engine }).unwrap();
     std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
-fn typed_streaming_reuses_worker_pool_threads() {
+fn cancel_before_execute_is_not_cleared_by_execute() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = std::env::temp_dir().join(format!("mors-pool-reuse-{}", next_handle_id().unwrap()));
-    let _ = std::fs::remove_dir_all(&path);
+    let path = std::env::temp_dir().join(format!(
+        "mors-pre-cancel-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
     let engine = invoke(Request::EngineOpen {
-        path: path.to_string_lossy().into(),
+        path: path.to_string_lossy().into_owned(),
         transaction_isolation: None,
     })
     .unwrap()["handle"]
@@ -455,25 +596,92 @@ fn typed_streaming_reuses_worker_pool_threads() {
     .unwrap()["handle"]
         .as_u64()
         .unwrap();
-
-    // Run more sequential typed_batch queries than MAX_TYPED_WORKERS and verify
-    // worker threads are reused rather than spawned per query.
-    let before = TYPED_WORKERS_SPAWNED_TOTAL.load(Ordering::Relaxed);
-    for i in 0..(MAX_TYPED_WORKERS + 8) {
-        let sql = format!("SELECT {i} AS n");
-        let schema = request(handle, &sql, vec![], false, "typed_batch").unwrap();
-        assert!(schema.starts_with(b"MORSBCH1"));
-        while fetch(handle)[10] != 5 {}
-        no_pending(handle);
-    }
-    let after = TYPED_WORKERS_SPAWNED_TOTAL.load(Ordering::Relaxed);
+    request(
+        handle,
+        "CREATE TABLE pre_cancelled(id INT)",
+        vec![],
+        false,
+        "json",
+    )
+    .unwrap();
+    invoke(Request::ResetCancel { handle }).unwrap();
+    invoke(Request::Cancel { handle }).unwrap();
+    let error = request(
+        handle,
+        "INSERT INTO pre_cancelled VALUES (1)",
+        vec![],
+        false,
+        "json",
+    )
+    .unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    invoke(Request::ResetCancel { handle }).unwrap();
     assert!(
-        after.saturating_sub(before) <= MAX_TYPED_WORKERS as u64,
-        "expected bounded worker pool reuse, spawned {} threads",
-        after.saturating_sub(before)
+        reference(handle, "SELECT * FROM pre_cancelled")
+            .rows
+            .is_empty()
     );
-
     invoke(Request::SessionClose { handle }).unwrap();
+    invoke(Request::EngineClose { handle: engine }).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn cancel_during_fetch_does_not_reinstall_pending() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!(
+        "mors-fetch-cancel-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = invoke(Request::EngineOpen {
+        path: path.to_string_lossy().into_owned(),
+        transaction_isolation: None,
+    })
+    .unwrap()["handle"]
+        .as_u64()
+        .unwrap();
+    for format in ["typed_batch", "json"] {
+        let handle = invoke(Request::SessionOpen {
+            engine,
+            no_database: false,
+            interactive: false,
+        })
+        .unwrap()["handle"]
+            .as_u64()
+            .unwrap();
+        let query = "SELECT repeat('a',60000) FROM generate_series(1,400) g";
+        assert!(
+            !request(handle, query, vec![], false, format)
+                .unwrap()
+                .is_empty()
+        );
+        let connection = connection(handle).unwrap();
+        assert!(connection.pending.lock().unwrap().is_some());
+        let state = connection.state.lock().unwrap();
+        let reader = std::thread::spawn(move || invoke_envelope(Request::Fetch { handle }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while connection.pending.lock().unwrap().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Fetch did not take pending"
+            );
+            std::thread::yield_now();
+        }
+        cancel_connection(&connection).unwrap();
+        assert!(connection.cancel.load(Ordering::Acquire));
+        drop(state);
+        assert!(
+            reader.join().unwrap().is_err(),
+            "{format}: Fetch returned a frame after Cancel"
+        );
+        assert!(connection.pending.lock().unwrap().is_none());
+        assert!(invoke_envelope(Request::Fetch { handle }).is_err());
+        invoke(Request::SessionClose { handle }).unwrap();
+    }
     invoke(Request::EngineClose { handle: engine }).unwrap();
     std::fs::remove_dir_all(path).unwrap();
 }

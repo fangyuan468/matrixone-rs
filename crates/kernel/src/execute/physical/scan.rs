@@ -232,14 +232,18 @@ impl ScanOp {
     fn emit_sorted_index_rows(
         &self,
         view: &View<'_>,
-        keys: Vec<String>,
+        mut candidates: crate::storage::LookupCandidates,
         exec: &ExecContext<'_, '_, '_>,
         rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
         scan_ctx: MorselScanCtx<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut memory = exec.budget.reserve(0)?;
-        let rows = view.sorted_index_rows(&self.table, keys, exec.cancel, &mut memory)?;
+        let rows = view.sorted_index_rows(
+            &self.table,
+            candidates.keys,
+            exec.cancel,
+            &mut candidates.memory,
+        )?;
         self.emit_row_stream(
             exec,
             &self.needed_mask(),
@@ -422,18 +426,17 @@ impl ScanOp {
                     )
                 } else if let Some(ScanLookup::SecondaryIndex { index, values, .. }) = &self.lookup
                 {
-                    let keys = crate::storage::lookup(
+                    let candidates = crate::storage::lookup_with_budget(
                         active_view,
                         &self.table,
                         &base_schema,
                         index,
                         values,
                         exec.cancel,
+                        exec.budget,
                     )?;
-                    let bytes = keys.iter().map(String::capacity).sum::<usize>();
-                    let _memory = exec
-                        .budget
-                        .reserve(bytes + keys.capacity() * size_of::<String>())?;
+                    let crate::storage::LookupCandidates { keys, memory } = candidates;
+                    let _memory = memory;
                     active_view.for_each_row_by_key(
                         &self.table,
                         keys,
@@ -473,13 +476,15 @@ impl ScanOp {
                 },
             )?
         {
-            let key_bytes = keys.iter().map(String::capacity).sum::<usize>();
-            let _keys = exec
-                .budget
-                .reserve(key_bytes + keys.capacity() * size_of::<String>())?;
             return self.emit_sorted_index_rows(
                 active_view,
-                keys,
+                crate::storage::LookupCandidates {
+                    memory: exec.budget.reserve(
+                        keys.iter().map(String::capacity).sum::<usize>()
+                            + keys.capacity() * size_of::<String>(),
+                    )?,
+                    keys,
+                },
                 exec,
                 &rf_checks,
                 scan_ctx,
@@ -520,24 +525,27 @@ impl ScanOp {
                     values,
                     sorted_int_pk,
                 } => {
-                    let keys = crate::storage::lookup(
+                    let candidates = crate::storage::lookup_with_budget(
                         active_view,
                         &self.table,
                         &self.schema,
                         index,
                         values,
                         exec.cancel,
+                        exec.budget,
                     )?;
                     if *sorted_int_pk {
                         self.emit_sorted_index_rows(
                             active_view,
-                            keys,
+                            candidates,
                             exec,
                             &rf_checks,
                             scan_ctx,
                             sink,
                         )
                     } else {
+                        let crate::storage::LookupCandidates { keys, memory } = candidates;
+                        let _memory = memory;
                         self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
                             active_view.for_each_row_by_key(
                                 &self.table,

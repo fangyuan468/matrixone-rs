@@ -20,8 +20,6 @@ pub enum LockLevel {
     BridgeLoads,
     BridgeSessionState,
     BridgePending,
-    BridgeTypedWorkers,
-    BridgeStreamQueue,
     AdminSessions,
     TemporaryDatabaseVersions,
     QueryResultGlobals,

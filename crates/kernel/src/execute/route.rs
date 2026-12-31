@@ -633,6 +633,7 @@ impl Route {
         let allow_specialization = true;
         if allow_specialization
             && sink.is_none()
+            && column_sink.is_none()
             && context.lock_trace.is_none()
             && let Some((name, _, _)) = candidate(query)
             && let Some(reply) =

@@ -909,6 +909,43 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
 }
 
 #[test]
+fn healthy_ivfflat_reopens_and_explicit_verify_checks_metadata() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE healthy_ivf(id INT PRIMARY KEY,embedding VECF32(2),KEY embedding_ivf USING ivfflat(embedding) LISTS=2)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO healthy_ivf VALUES(1,'[0,0]'),(2,'[2,2]'),(3,'[1,1]')",
+    );
+    assert_eq!(nearest(&mut session, "healthy_ivf", "[0,0]", 2), [1, 3]);
+    drop(session);
+    fixture.engine.take();
+
+    let started = std::time::Instant::now();
+    let report = Engine::verify_storage(&fixture.path).unwrap();
+    let verify_elapsed = started.elapsed();
+    eprintln!(
+        "healthy IVFFLAT explicit verify: {:?}, tables={}, blocks={}, columns={}",
+        verify_elapsed, report.tables_checked, report.blocks_checked, report.columns_checked
+    );
+
+    let open_started = std::time::Instant::now();
+    let reopened = Engine::open(&fixture.path).unwrap();
+    let open_elapsed = open_started.elapsed();
+    let mut session = reopened.session();
+    let query_started = std::time::Instant::now();
+    assert_eq!(nearest(&mut session, "healthy_ivf", "[0,0]", 2), [1, 3]);
+    eprintln!(
+        "healthy IVFFLAT reopen: {:?}, query after reopen: {:?}",
+        open_elapsed,
+        query_started.elapsed()
+    );
+}
+
+#[test]
 fn like_truncate_reshape_and_validation_keep_index_invariants() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -145,9 +145,9 @@ No benchmark was run and no performance result is claimed.
 
 DuckDB 的 src/include/duckdb/main/result_format.hpp 中 ResultFormat 要求 AppendToUnit 在流水线复用 DataChunk 前复制内容，IsUnitFinished 判断上限，FinishUnit 交付独立单元。参考 ChunkFormat 的所有权边界，本地只保留编码字节。query_result_stream.hpp 的 StreamsByDefault 和 ResultStreamBase 分开处理消费条件和关闭。这里执行成功才交付首帧，取消和断连释放剩余帧。与 DuckDB 的空单元约定不同，空结果也发一个空批。MatrixOne 的 pkg/frontend/output.go 中 ColumnSlices 通过 GetType 和 IsNull 读取列。这里由内核处理选择向量和隐藏列，桥只借用可见值。
 
-PhysicalPlan::run 向 ColumnResultSink 同步提供 ColumnChunkView，消费后释放执行租约，跳过 Reply.rows。准备、锁定读、写入行接收器、子查询和要求保存的结果不接入。TypedBatchSink 在提交整行前检查值域与单行容量，按上述四个上限封口为 MORSBCH1 帧。Pending 的 PreEncodedBatches 在 Fetch 时 O(1) 弹出队首，执行结束前仍需容纳全部编码结果。
+PhysicalPlan::run 向 ColumnResultSink 同步提供 ColumnChunkView，消费后释放执行租约，跳过 Reply.rows。准备、锁定读、写入行接收器、子查询和要求保存的结果不接入。TypedBatchSink 在提交整行前检查值域与单行容量，按上述四个上限封口为 MORSBCH1 帧。严格模式在完整执行和预编码成功前不发布 SCHEMA。单个严格结果达到固定 128 MiB 内存水位后，只有超额尾帧写入现有私有临时溢写文件。全局待取内存配额仍为 128 MiB，其他结果已经占满共享配额时直接返回 1037/HY001。临时文件默认受进程级 256 MiB 溢写配额约束，8 MiB 帧、4 MiB 列、取消和错误边界保持不变。Pending 的 PreEncodedBatches 在 Fetch 时 O(1) 取出内存帧或临时文件帧，执行结束前不保留 DataChunk 或执行预算租约。
 
-自适应 FallbackToRows 先还原已封帧和在建批，再从未提交行继续物化。前缀时间戳已转为显示时区，后缀在物化时转换，timestamps_displayed 阻止会话重复转换。严格模式失败不发布部分结果。未覆盖的类型和错误信封仍使用 JSON，feature_bits 保持 31。
+自适应 FallbackToRows 先还原已封帧和在建批，再从未提交行继续物化。前缀时间戳已转为显示时区，后缀在物化时转换，timestamps_displayed 阻止会话重复转换。自适应模式遇到中途内存配额耗尽时返回 1037/HY001，不进入会放大内存的回退。非法列值仍沿原回退路径返回 JSON。严格模式失败不发布部分结果。严格大结果可能在执行完成后才发布首帧，首帧延迟包含完整执行和编码时间。替换 Execute、Fetch 完成、关闭和错误路径都会丢弃临时文件并归还配额。Cancel 在 pending 锁内丢弃已完成续批，没有 pending 时才发出执行取消，ResetCancel 才清除该信号。Fetch 的所有续批发布都通过同一取消和关闭检查。未覆盖的类型和错误信封仍使用 JSON，feature_bits 保持 31。
 
 普通单表 FOR UPDATE 获取锁时可能没有 `lock_trace`，因此在会话的 `select_lock` 判断处关闭直出，并保留 Route 的 trace 检查。FOR SHARE 在 SQL 校验时拒绝。启用保存且 SaveDecision 要求保存时才关闭直出。回退测试在 SELECT 的 CASE 投影绑定 4.5 MiB 文本，保留写入时的 4 MiB 限制。第 72 行触发回退时已封 1 帧，在建批有 1 行。转换到 +08:00 后的完整 JSON 与原路径一致。
 

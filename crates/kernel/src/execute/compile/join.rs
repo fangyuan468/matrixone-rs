@@ -8,7 +8,7 @@ use super::{
         CompileEnv, collect_slots, collect_slots_with, combine_conjuncts, combine_disjuncts,
         compile_bound_predicate, compile_bound_predicate_with_custom, leaf_selectivity,
         outer_slot_index, remap_expr_to_local, slot_index, slot_lookup_map, split_conjuncts,
-        split_disjuncts, supported_column_kind,
+        split_disjuncts,
     },
     join_order,
     logical::{BoundJoin, BoundScan, JoinCondition, LogicalPlan},
@@ -55,6 +55,9 @@ pub(super) fn expand_where_conjunct(
     if branches.len() < 2 {
         return vec![norm.clone()];
     }
+    if branches.iter().any(crate::expr::contains_volatile_scalar) {
+        return vec![norm.clone()];
+    }
     let branch_conjuncts: Vec<Vec<Expr>> = branches
         .iter()
         .map(|b| {
@@ -70,7 +73,10 @@ pub(super) fn expand_where_conjunct(
         let in_all = branch_conjuncts[1..]
             .iter()
             .all(|cs| cs.iter().any(|other| other == candidate));
-        if in_all && !lifted.contains(candidate) {
+        if in_all
+            && !crate::expr::contains_volatile_scalar(candidate)
+            && !lifted.contains(candidate)
+        {
             lifted.push(candidate.clone());
         } else {
             first_remaining.push(candidate.clone());
@@ -124,6 +130,7 @@ pub(super) fn expand_where_conjunct(
             if valid
                 && per_branch.len() == rem_branches.len()
                 && let Some(disj) = combine_disjuncts(per_branch)
+                && !out.iter().any(|existing| existing == &disj)
             {
                 out.push(disj);
             }
@@ -147,10 +154,7 @@ pub(super) fn predicate_slot_mask(
     let mut mask = TableMask::default();
     let mut has_synthetic = false;
     for &slot in slots {
-        let &(t, syn_col, ref kind) = global_info.get(slot)?;
-        if !supported_column_kind(kind) {
-            return None;
-        }
+        let &(t, syn_col, _) = global_info.get(slot)?;
         if t >= table_count {
             has_synthetic = true;
             mask.union_with(&corr_joins.get(syn_col)?.req_outer_mask);
@@ -1423,4 +1427,41 @@ pub(super) fn assemble_outer_join_tree(
     }
 
     Ok(Some((current_op, current_globals)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_where_conjunct;
+    use sqlparser::{dialect::MySqlDialect, parser::Parser};
+
+    fn predicate(sql: &str) -> sqlparser::ast::Expr {
+        Parser::parse_sql(&MySqlDialect {}, sql)
+            .unwrap()
+            .into_iter()
+            .next()
+            .and_then(|statement| match statement {
+                sqlparser::ast::Statement::Query(query) => match *query.body {
+                    sqlparser::ast::SetExpr::Select(select) => select.selection,
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn single_table_or_is_not_added_twice_or_factored_when_volatile() {
+        let expr = predicate(
+            "SELECT * FROM t WHERE (id + SLEEP(0) = 1 AND id = 1) OR (id + SLEEP(0) = 1 AND id = 2)",
+        );
+        let expanded = expand_where_conjunct(
+            &expr,
+            1,
+            &[
+                (0, 0, crate::types::Kind::Int),
+                (0, 1, crate::types::Kind::Int),
+            ],
+        );
+        assert_eq!(expanded.len(), 1);
+    }
 }

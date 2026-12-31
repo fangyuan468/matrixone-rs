@@ -259,94 +259,31 @@ fn evaluate_in_view(
     let mut expression = expression.clone();
     let rules = session.active_relation_rules(view)?;
     crate::sql::prepare_session_expression(&mut expression, &session.database, rules.as_ref())?;
-    let like_patterns = crate::like::Patterns::default();
-    let regexp_patterns = crate::regexp::Patterns::default();
     let evaluation_cache = crate::context::EvaluationCache::default();
-    let spill_budget = crate::context::SpillBudget::default();
-    let protected_databases_global = session.engine.protected_databases_global(session.tenant);
-    let query_results = super::query_result::Reader {
-        engine: &session.engine,
-        tenant: session.tenant,
-        state: &session.query_results,
-        principal: session.principal.as_ref(),
-        secondary_roles: session.secondary_roles,
-        cancel: &session.cancel,
-    };
-    let published_read_sequence = || session.engine.db.published_read_sequence();
-    let context = EvalContext {
-        database: &session.database,
-        current_role: session.principal.as_ref().map_or(
-            if session.tenant == 0 {
-                "moadmin"
+    super::with_session_eval_context(
+        session,
+        super::password_policy::read(view)?,
+        Some(variables),
+        Some(&evaluation_cache),
+        None,
+        std::time::SystemTime::now(),
+        |context| {
+            // An earlier assignment can change a later subquery's variable bindings.
+            let subqueries = super::subquery::Execution::new(session, view, context);
+            let context = EvalContext {
+                subqueries: Some(&subqueries),
+                ..context
+            };
+            let bound = crate::bind::validate_expr_in(&expression, None, context)?;
+            let kind = if crate::conditional::boolean_expr(&expression) {
+                Kind::Bool
             } else {
-                "accountadmin"
-            },
-            |identity| identity.role.as_str(),
-        ),
-        tenant: session.tenant,
-        last_insert_id: session.last_insert_id,
-        published_read_sequence: Some(&published_read_sequence),
-        autocommit: session.autocommit,
-        transaction_isolation: session.isolation.name(),
-        global_transaction_isolation: session.global_isolation().name(),
-        transaction_read_only: session.session_transaction_read_only,
-        sql_mode: &session.sql_mode,
-        character_set_results: &session.character_set_results,
-        auto_increment_offset: session.auto_increment_offset,
-        max_allowed_packet: session.max_allowed_packet,
-        wait_timeout: session.wait_timeout,
-        interactive_timeout: session.interactive_timeout,
-        lock_wait_timeout: session.lock_wait_timeout,
-        privilege_cache_enabled: session.privilege_cache_enabled,
-        privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
-        remap_hint: session.remap_hint,
-        protected_databases: &session.protected_databases,
-        protected_databases_global: &protected_databases_global,
-        query_results: Some(&query_results),
-        view_security_invoker: session.view_security_invoker,
-        time_zone: &session.time_zone,
-        block_encryption_mode: &session.block_encryption_mode,
-        fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
-        fulltext_bloom_filter_pushdown: session.fulltext_bloom_filter_pushdown,
-        ivf_probe_limit: session.ivf_probe_limit,
-        ivf_preload_entries: session.ivf_preload_entries,
-        fulltext: None,
-        fulltext_filter: false,
-        user_variables: Some(variables),
-        statement_time: std::time::SystemTime::now(),
-        password_policy: super::password_policy::read(view)?,
-        division_by_zero_is_error: false,
-        cancel: &session.cancel,
-        like_patterns: &like_patterns,
-        regexp_patterns: &regexp_patterns,
-        subqueries: None,
-        candidate_primary_in: None,
-        outer: None,
-        scope_columns: None,
-
-        evaluation_cache: Some(&evaluation_cache),
-        validate_in_range_constants: crate::expr::validate_in_range_constants,
-        spill_budget: Some(&spill_budget),
-        bound_slots_only: false,
-        join_reorder_forbidden: false,
-        binding_only: false,
-        group_bindings: None,
-        lock_trace: None,
-    };
-    // An earlier assignment can change a later subquery's variable bindings.
-    let subqueries = super::subquery::Execution::new(session, view, context);
-    let context = EvalContext {
-        subqueries: Some(&subqueries),
-        ..context
-    };
-    let bound = crate::bind::validate_expr_in(&expression, None, context)?;
-    let kind = if crate::conditional::boolean_expr(&expression) {
-        Kind::Bool
-    } else {
-        bound
-    };
-    let value = crate::expr::eval(&expression, None, &[], context)?;
-    Ok(UserVariable::new(value, kind, &session.time_zone))
+                bound
+            };
+            let value = crate::expr::eval(&expression, None, &[], context)?;
+            Ok(UserVariable::new(value, kind, &session.time_zone))
+        },
+    )
 }
 
 fn offset(sql: &str, location: Location) -> Result<usize> {

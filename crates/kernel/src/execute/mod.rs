@@ -13,10 +13,7 @@ mod plan;
 pub(crate) mod route;
 pub(crate) mod scheduler;
 mod set;
-#[cfg(test)]
 pub(crate) mod spill;
-#[cfg(not(test))]
-mod spill;
 mod subquery;
 pub(crate) mod window;
 

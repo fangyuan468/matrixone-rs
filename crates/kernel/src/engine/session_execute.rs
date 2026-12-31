@@ -1006,80 +1006,16 @@ impl Session {
             }
             return Err(error);
         }
-        let like_patterns = crate::like::Patterns::default();
         let load_variables = crate::load::new_variables();
-        let regexp_patterns = crate::regexp::Patterns::default();
-        let spill_budget = crate::context::SpillBudget::default();
-        let protected_databases_global = self.engine.protected_databases_global(self.tenant);
-        let query_results = query_result::Reader {
-            engine: &self.engine,
-            tenant: self.tenant,
-            state: &self.query_results,
-            principal: self.principal.as_ref(),
-            secondary_roles: self.secondary_roles,
-            cancel: &self.cancel,
-        };
-        let published_read_sequence = || self.engine.db.published_read_sequence();
-        let context = EvalContext {
-            database: &self.database,
-            current_role: self.principal.as_ref().map_or(
-                if self.tenant == 0 {
-                    "moadmin"
-                } else {
-                    "accountadmin"
-                },
-                |identity| identity.role.as_str(),
-            ),
-            tenant: self.tenant,
-            last_insert_id: self.last_insert_id,
-            published_read_sequence: Some(&published_read_sequence),
-            autocommit: self.autocommit,
-            transaction_isolation: self.isolation.name(),
-            global_transaction_isolation: self.global_isolation().name(),
-            transaction_read_only: self.session_transaction_read_only,
-            sql_mode: &self.sql_mode,
-            character_set_results: &self.character_set_results,
-            auto_increment_offset: self.auto_increment_offset,
-            max_allowed_packet: self.max_allowed_packet,
-            wait_timeout: self.wait_timeout,
-            interactive_timeout: self.interactive_timeout,
-            lock_wait_timeout: self.lock_wait_timeout,
-            privilege_cache_enabled: self.privilege_cache_enabled,
-            privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
-            remap_hint: self.remap_hint,
-            protected_databases: &self.protected_databases,
-            protected_databases_global: &protected_databases_global,
-            query_results: Some(&query_results),
-            view_security_invoker: self.view_security_invoker,
-            time_zone: &self.time_zone,
-            block_encryption_mode: &self.block_encryption_mode,
-            fulltext_relevancy_algorithm: &self.fulltext_relevancy_algorithm,
-            fulltext_bloom_filter_pushdown: self.fulltext_bloom_filter_pushdown,
-            ivf_probe_limit: self.ivf_probe_limit,
-            ivf_preload_entries: self.ivf_preload_entries,
-            fulltext: None,
-            fulltext_filter: false,
-            user_variables: Some(&self.user_variables),
-            statement_time: std::time::SystemTime::now(),
+        super::session_eval_context!(
+            self,
             password_policy,
-            division_by_zero_is_error: false,
-            cancel: &self.cancel,
-            like_patterns: &like_patterns,
-            regexp_patterns: &regexp_patterns,
-            subqueries: None,
-            candidate_primary_in: None,
-            outer: None,
-            scope_columns: None,
-
-            evaluation_cache: None,
-            validate_in_range_constants: crate::expr::validate_in_range_constants,
-            spill_budget: Some(&spill_budget),
-            bound_slots_only: false,
-            join_reorder_forbidden: false,
-            binding_only: false,
-            group_bindings: Some(&group_bindings),
-            lock_trace: None,
-        };
+            Some(&self.user_variables),
+            None,
+            Some(&group_bindings),
+            std::time::SystemTime::now(),
+            context
+        );
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
         let dropped_database = match &command {

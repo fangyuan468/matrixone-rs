@@ -8,6 +8,190 @@ fn exec(session: &mut crate::engine::Session, sql: &str) -> crate::types::Reply 
         .unwrap_or_else(|err| panic!("{sql}: {} ({})", err.message, err.code))
 }
 
+#[test]
+fn debt_join_or_does_not_duplicate_volatile_prefilters() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-debt-join-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    exec(&mut session, "CREATE TABLE debt_join(id INT PRIMARY KEY)");
+    exec(&mut session, "INSERT INTO debt_join VALUES (1),(2),(3)");
+    for (sql, calls) in [
+        (
+            "SELECT a.id FROM debt_join a JOIN debt_join b ON a.id=b.id WHERE ((a.id+SLEEP(0)=1 AND b.id=1) OR (a.id+SLEEP(0)=2 AND b.id=2)) ORDER BY a.id",
+            6,
+        ),
+        (
+            "SELECT a.id FROM debt_join a JOIN debt_join b ON a.id=b.id AND ((a.id+SLEEP(0)=1 AND b.id=1) OR (a.id+SLEEP(0)=2 AND b.id=2)) ORDER BY a.id",
+            6,
+        ),
+        (
+            "SELECT a.id FROM debt_join a JOIN debt_join b ON a.id=b.id WHERE ((a.id+SLEEP(0)=1 AND b.id=1) OR (a.id+SLEEP(0)=2 AND b.id=2+SLEEP(0)*0)) ORDER BY a.id",
+            9,
+        ),
+    ] {
+        crate::expr::TEST_SLEEP_CALLS.set(0);
+        assert_eq!(
+            exec(&mut session, sql).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+        );
+        assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), calls, "{sql}");
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn debt_or_does_not_absorb_a_volatile_branch_into_a_public_common_term() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-debt-or-absorb-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    exec(
+        &mut session,
+        "CREATE TABLE debt_or_absorb(id INT PRIMARY KEY)",
+    );
+    exec(
+        &mut session,
+        "INSERT INTO debt_or_absorb VALUES (1),(2),(3)",
+    );
+    crate::expr::TEST_SLEEP_CALLS.set(0);
+    let rows = exec(
+        &mut session,
+        "SELECT id FROM debt_or_absorb WHERE (id+SLEEP(0)=1 AND id=1) OR id=1",
+    )
+    .rows;
+    assert_eq!(rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 3);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn debt_secondary_lookup_charges_candidate_keys_and_releases_them() {
+    use crate::batch::lease::Budget;
+    use crate::execute::route::TEST_PARENT_BUDGET;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-debt-index-budget-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    exec(
+        &mut session,
+        "CREATE TABLE debt_index_budget(id VARCHAR(604) PRIMARY KEY, k INT)",
+    );
+    exec(
+        &mut session,
+        "CREATE INDEX debt_index_budget_k ON debt_index_budget(k)",
+    );
+    for id in 0..256 {
+        exec(
+            &mut session,
+            &format!("INSERT INTO debt_index_budget VALUES ('{id:0604}', 1)"),
+        );
+    }
+    exec(
+        &mut session,
+        "CREATE TABLE debt_sorted_budget(id INT PRIMARY KEY, k INT)",
+    );
+    exec(
+        &mut session,
+        "CREATE INDEX debt_sorted_budget_k ON debt_sorted_budget(k)",
+    );
+    for id in 0..256 {
+        exec(
+            &mut session,
+            &format!("INSERT INTO debt_sorted_budget VALUES ({id}, 1)"),
+        );
+    }
+
+    let parent = Budget::new(96 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(parent.clone())));
+    let error = session
+        .execute(
+            "SELECT id FROM debt_index_budget WHERE k=1 LIMIT 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    assert_eq!(parent.used(), 0);
+
+    let sorted_parent = Budget::new(8 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(sorted_parent.clone())));
+    let error = session
+        .execute(
+            "SELECT id FROM debt_sorted_budget WHERE k=1 LIMIT 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    assert_eq!(sorted_parent.used(), 0);
+
+    let ample = Budget::new(2 * 1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(ample.clone())));
+    assert_eq!(
+        exec(
+            &mut session,
+            "SELECT id FROM debt_index_budget WHERE k=1 LIMIT 1",
+        )
+        .rows
+        .len(),
+        1
+    );
+    assert_eq!(
+        exec(
+            &mut session,
+            "SELECT id FROM debt_sorted_budget WHERE k=1 LIMIT 1",
+        )
+        .rows
+        .len(),
+        1
+    );
+    assert_eq!(ample.used(), 0);
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    let cancelled = session
+        .execute(
+            "SELECT id FROM debt_index_budget WHERE k=1 LIMIT 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(cancelled.code, 1317);
+    assert_eq!(ample.used(), 0);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn assert_prepared_parity(session: &mut crate::engine::Session, sql: &str) {
     super::lower::TEST_LOWERED.set(0);
     crate::exec_guard::clear_physical_select_count();

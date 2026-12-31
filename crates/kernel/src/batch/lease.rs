@@ -82,6 +82,10 @@ pub(crate) struct Reservation {
     parent: Option<Box<Reservation>>,
 }
 impl Reservation {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub(super) fn budget(&self) -> Budget {
         self.budget.clone()
     }
