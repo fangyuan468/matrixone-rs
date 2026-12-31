@@ -124,14 +124,15 @@ impl View<'_> {
             };
             read::scan_staged_named_rows_bounded(
                 tx,
-                tenant,
-                table,
+                column_layout::TableRef::new(tenant, table),
                 snapshot,
                 request,
                 None,
                 emit_batch,
-                BATCH_BYTES,
-                &mut emit_wide,
+                read::BoundedWide {
+                    batch_bytes: BATCH_BYTES,
+                    visitor: &mut emit_wide,
+                },
             )?;
             return Ok(());
         }
@@ -141,17 +142,19 @@ impl View<'_> {
         };
         let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
         read::scan_rows_bounded_at(
-            &view,
-            tenant,
-            table,
-            snapshot,
+            read::NamedScanTarget {
+                table: column_layout::TableRead::new(&view, tenant, table),
+                snapshot,
+                stop: None,
+            },
             request,
-            None,
             |_| Ok(true),
             |_| Ok(true),
             emit_batch,
-            BATCH_BYTES,
-            &mut emit_wide,
+            read::BoundedWide {
+                batch_bytes: BATCH_BYTES,
+                visitor: &mut emit_wide,
+            },
         )?;
         Ok(())
     }

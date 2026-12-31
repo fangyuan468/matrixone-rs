@@ -18,6 +18,93 @@ use std::{
 
 type Result<T> = io::Result<T>;
 
+/// Logical tenant/table identity passed across column-engine helpers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TableRef {
+    pub(crate) tenant: u64,
+    pub(crate) table: u64,
+}
+
+impl TableRef {
+    pub(crate) const fn new(tenant: u64, table: u64) -> Self {
+        Self { tenant, table }
+    }
+}
+
+/// Borrowed MVCC read view paired with its target table identity.
+#[derive(Clone, Copy)]
+pub(crate) struct TableRead<'a> {
+    pub(crate) view: &'a mvcc::ReadView<'a>,
+    pub(crate) tenant: u64,
+    pub(crate) table: u64,
+}
+
+impl<'a> TableRead<'a> {
+    pub(crate) const fn new(view: &'a mvcc::ReadView<'a>, tenant: u64, table: u64) -> Self {
+        Self {
+            view,
+            tenant,
+            table,
+        }
+    }
+
+    pub(crate) const fn target(self) -> TableRef {
+        TableRef {
+            tenant: self.tenant,
+            table: self.table,
+        }
+    }
+}
+
+/// Committed row version `(row_id, seq)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowVersion {
+    pub(crate) row_id: u64,
+    pub(crate) seq: u64,
+}
+
+impl RowVersion {
+    pub(crate) const fn new(row_id: u64, seq: u64) -> Self {
+        Self { row_id, seq }
+    }
+}
+
+/// Item and byte limits for bounded index/candidate scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScanBudget {
+    pub(crate) max_items: usize,
+    pub(crate) max_bytes: usize,
+}
+
+impl ScanBudget {
+    pub(crate) const fn new(max_items: usize, max_bytes: usize) -> Self {
+        Self {
+            max_items,
+            max_bytes,
+        }
+    }
+}
+
+/// Parameters for a historical hot-row scan at a pinned sequence/generation.
+#[derive(Clone, Copy)]
+pub(crate) struct HotScanAt<'a> {
+    pub(crate) read_seq: u64,
+    pub(crate) generation: u64,
+    pub(crate) max_bytes: usize,
+    pub(crate) cancel: &'a std::sync::atomic::AtomicBool,
+    pub(crate) stop: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+/// Contiguous restored cold-block row range to register in a new private table.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RestoredColdRange {
+    pub(crate) index: u64,
+    pub(crate) block: u64,
+    pub(crate) first_row: u64,
+    pub(crate) rows: u32,
+    pub(crate) seq: u64,
+}
+
 /// A committed base version, or a transaction-local insertion with no base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RowIdentity {
@@ -303,23 +390,26 @@ fn decode_hot(data: &[u8]) -> Result<HotRow> {
 }
 pub(crate) use catalog::Position;
 
-#[allow(clippy::too_many_arguments)]
 fn stage_position_move(
     tx: &WriteTransaction,
-    tenant: u64,
-    table: u64,
-    row_id: u64,
-    begin_seq: u64,
+    target: TableRef,
+    version: RowVersion,
     next_gen: u64,
     previous: Position,
     next: Position,
 ) -> Result<()> {
-    if catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)? {
-        let key = format::position_before_key(tenant, table, row_id, begin_seq, next_gen);
+    if catalog::has_older_pin_for_version(tx, target.tenant, target.table, version.seq, next_gen)? {
+        let key = format::position_before_key(
+            target.tenant,
+            target.table,
+            version.row_id,
+            version.seq,
+            next_gen,
+        );
         catalog::put_position_before(tx, key, previous)?;
     }
     tx.column_put(
-        format::row_position_key(tenant, table, row_id, begin_seq),
+        format::row_position_key(target.tenant, target.table, version.row_id, version.seq),
         encode_position(&next)?,
     )
 }
@@ -472,19 +562,24 @@ fn position_before_at(
     Ok(selected)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn for_each_hot_at(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    read_seq: u64,
-    generation: u64,
-    max_bytes: usize,
+    target: TableRead<'_>,
+    opts: HotScanAt<'_>,
     used: &mut usize,
-    cancel: &std::sync::atomic::AtomicBool,
-    stop: Option<&std::sync::atomic::AtomicBool>,
     mut emit: impl FnMut(HotRow, &mut usize) -> Result<bool>,
 ) -> Result<()> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
+    let HotScanAt {
+        read_seq,
+        generation,
+        max_bytes,
+        cancel,
+        stop,
+    } = opts;
     if read_seq > view.read_seq {
         return Err(invalid("historical sequence exceeds watermark"));
     }
@@ -573,8 +668,13 @@ pub(crate) fn for_each_hot_at(
                         "historical scan budget exceeded",
                     ))
                 })?;
-                let (row, _) =
-                    read_hot_key_with_expansion(view, tenant, table, id, seq, key, remaining, 64)?;
+                let (row, _) = read_hot_key_with_expansion(
+                    target,
+                    RowVersion::new(id, seq),
+                    key,
+                    remaining,
+                    64,
+                )?;
                 scratch_used -= key_charge;
                 if row.row.is_some() {
                     scratch_used = scratch_used
@@ -615,18 +715,20 @@ pub(crate) use crate::rocks::ColumnRowMutation as RowMutation;
 
 /// Register the per-row locations required by non-indexed restored blocks.
 /// Only a new private table may receive these rows before publication.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn stage_restored_cold_rows(
     tx: &WriteTransaction,
-    tenant: u64,
-    table: u64,
-    index: u64,
-    block: u64,
-    first_row: u64,
-    rows: u32,
-    seq: u64,
+    target: TableRef,
+    range: RestoredColdRange,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> crate::types::Result<()> {
+    let TableRef { tenant, table } = target;
+    let RestoredColdRange {
+        index,
+        block,
+        first_row,
+        rows,
+        seq,
+    } = range;
     if !tx.is_new_column_table(tenant, table)
         || index != u64::MAX
         || block == 0
@@ -1304,17 +1406,16 @@ pub(crate) fn read_and_decode_column(
     Ok((values, cost))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_column_cell(
     snapshot: &ReadTransaction,
-    tenant: u64,
-    table: u64,
+    target: TableRef,
     block: &catalog::BlockMeta,
     column_id: u32,
     kind: &Kind,
     offset: u32,
     remaining_budget: usize,
 ) -> Result<(Cell, usize)> {
+    let TableRef { tenant, table } = target;
     let reference = block
         .columns
         .iter()
@@ -1426,17 +1527,19 @@ fn primary_kinds_for_block(
     Ok(kinds)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn binary_search_block_indexed(
     dense: Option<&mut DenseBlocks>,
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    target: TableRead<'_>,
     catalog: &catalog::CatalogSnapshot<'_>,
     block: &catalog::BlockMeta,
     target_key: &[u8],
     block_budget: usize,
 ) -> Result<Option<(u32, u64, u64)>> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
     let (Some(min_key), Some(max_key)) =
         (block.min_sort_key.as_deref(), block.max_sort_key.as_deref())
     else {
@@ -1558,8 +1661,7 @@ fn binary_search_block_indexed(
     let offset_u32 = u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?;
     let (id_cell, id_cost) = read_column_cell(
         view.snapshot(),
-        tenant,
-        table,
+        target.target(),
         block,
         format::ROW_ID_COLUMN,
         &Kind::Uint64,
@@ -1568,8 +1670,7 @@ fn binary_search_block_indexed(
     )?;
     let (seq_cell, _) = read_column_cell(
         view.snapshot(),
-        tenant,
-        table,
+        target.target(),
         block,
         format::BEGIN_SEQ_COLUMN,
         &Kind::Uint64,
@@ -1604,9 +1705,7 @@ fn locate_block_indexed_row(
     };
     locate_block_indexed_row_in(
         None,
-        view,
-        tenant,
-        table,
+        TableRead::new(view, tenant, table),
         row_id,
         expected_seq,
         max_bytes,
@@ -1614,17 +1713,19 @@ fn locate_block_indexed_row(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn locate_block_indexed_row_in(
     mut dense: Option<&mut DenseBlocks>,
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    target: TableRead<'_>,
     row_id: u64,
     expected_seq: Option<u64>,
     max_bytes: usize,
     cat: &catalog::CatalogSnapshot<'_>,
 ) -> Result<Option<(catalog::BlockMeta, u32, u64)>> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
     if cat.block_indexed_count == 0 {
         return Ok(None);
     }
@@ -1681,8 +1782,7 @@ fn locate_block_indexed_row_in(
             };
             let (seq_cell, _) = read_column_cell(
                 view.snapshot(),
-                tenant,
-                table,
+                target.target(),
                 block,
                 format::BEGIN_SEQ_COLUMN,
                 &Kind::Uint64,
@@ -1733,9 +1833,7 @@ fn synthesize_block_indexed_head(
     }
     let Some((meta, offset, begin_seq)) = locate_block_indexed_row_in(
         Some(dense),
-        &view,
-        tenant,
-        table,
+        TableRead::new(&view, tenant, table),
         row_id,
         Some(expected_seq),
         crate::types::MAX_SCAN,
@@ -1770,8 +1868,7 @@ fn synthesize_block_indexed_head(
                 .ok_or_else(|| invalid("block primary key read budget exceeded"))?;
             let (cell, bytes) = read_column_cell(
                 view.snapshot(),
-                tenant,
-                table,
+                TableRef::new(tenant, table),
                 &meta,
                 col_id,
                 kind,
@@ -1808,28 +1905,30 @@ pub(crate) fn lookup_primary_index_only(
     max_bytes: usize,
 ) -> Result<BTreeMap<u64, (u64, bool)>> {
     lookup_primary_index_only_at(
-        view,
-        tenant,
-        table,
+        TableRead::new(view, tenant, table),
         index,
         key,
-        max_items,
-        max_bytes,
+        ScanBudget::new(max_items, max_bytes),
         view.read_seq,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn lookup_primary_index_only_at(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    target: TableRead<'_>,
     index: u64,
     key: &[u8],
-    max_items: usize,
-    max_bytes: usize,
+    limits: ScanBudget,
     read_seq: u64,
 ) -> Result<BTreeMap<u64, (u64, bool)>> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
+    let ScanBudget {
+        max_items,
+        max_bytes,
+    } = limits;
     let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
     prefix.extend_from_slice(&index.to_be_bytes());
     prefix.extend_from_slice(key);
@@ -1850,29 +1949,31 @@ fn lookup_primary_index_only_at(
 
 /// Lookup using the named root and its frozen private rows. A private result
 /// has no committed begin sequence; its payload belongs to the frozen root.
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn lookup_at(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    target: TableRead<'_>,
     snapshot: u64,
     index: u64,
     key: &[u8],
     primary: &[usize],
-    max_items: usize,
-    max_bytes: usize,
+    limits: ScanBudget,
 ) -> Result<Option<(u64, Option<u64>)>> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
+    let ScanBudget {
+        max_items,
+        max_bytes,
+    } = limits;
     let (read_seq, cat) = catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot)?;
-    let mut latest = lookup_primary_index_only_at(
-        view, tenant, table, index, key, max_items, max_bytes, read_seq,
-    )?;
+    let mut latest = lookup_primary_index_only_at(target, index, key, limits, read_seq)?;
     if cat.block_indexed_count != 0 {
         let indexed = cat.indexed_blocks()?;
         for block in indexed.iter() {
-            let Some((offset, id, seq)) = binary_search_block_indexed(
-                None, view, tenant, table, &cat, block, key, max_bytes,
-            )?
+            let Some((offset, id, seq)) =
+                binary_search_block_indexed(None, target, &cat, block, key, max_bytes)?
             else {
                 continue;
             };
@@ -1977,11 +2078,8 @@ pub(crate) fn lookup_at(
             }
         }
         let Some(row) = read_version_projected_at(
-            view,
-            tenant,
-            table,
-            id,
-            seq,
+            target,
+            RowVersion::new(id, seq),
             max_bytes,
             None,
             Some((read_seq, &cat)),
@@ -2191,9 +2289,7 @@ fn lookup_with_catalog(
         for block in indexed.iter() {
             let Some((offset, row_id, begin_seq)) = binary_search_block_indexed(
                 (repeated || block.hidden_key()).then_some(&mut *dense),
-                view,
-                tenant,
-                table,
+                TableRead::new(view, tenant, table),
                 cat,
                 block,
                 key,
@@ -2337,7 +2433,14 @@ pub(crate) fn hot_row_with_bytes_observed(
     let Position::Hot { key } = position(view, tenant, table, row, seq)? else {
         return Err(invalid("row version is not hot"));
     };
-    read_hot_key_observed(view, tenant, table, row, seq, key, usize::MAX, 1, observed)
+    read_hot_key_observed(
+        TableRead::new(view, tenant, table),
+        RowVersion::new(row, seq),
+        key,
+        usize::MAX,
+        1,
+        observed,
+    )
 }
 
 /// Check one staged, unchanged-key update against its statement snapshot.
@@ -2395,21 +2498,23 @@ fn read_hot_key(
     key: Vec<u8>,
     budget: usize,
 ) -> Result<(HotRow, usize)> {
-    read_hot_key_with_expansion(view, tenant, table, row, seq, key, budget, 1)
+    read_hot_key_with_expansion(
+        TableRead::new(view, tenant, table),
+        RowVersion::new(row, seq),
+        key,
+        budget,
+        1,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_hot_key_with_expansion(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    row: u64,
-    seq: u64,
+    target: TableRead<'_>,
+    version: RowVersion,
     key: Vec<u8>,
     budget: usize,
     expansion: usize,
 ) -> Result<(HotRow, usize)> {
-    read_hot_key_observed(view, tenant, table, row, seq, key, budget, expansion, None)
+    read_hot_key_observed(target, version, key, budget, expansion, None)
 }
 
 #[cfg(test)]
@@ -2417,18 +2522,20 @@ thread_local! {
     static TEST_HOT_PAYLOAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_hot_key_observed(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    row: u64,
-    seq: u64,
+    target: TableRead<'_>,
+    version: RowVersion,
     key: Vec<u8>,
     budget: usize,
     expansion: usize,
     observed: Option<&std::cell::Cell<u64>>,
 ) -> Result<(HotRow, usize)> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
+    let RowVersion { row_id: row, seq } = version;
     // Historical scans hold the decoded logical key while Rocks constructs its
     // physical namespace key. Reserve that allocation before entering Rocks.
     let budget = if expansion > 1 {
@@ -2881,12 +2988,9 @@ pub(crate) fn select_hot_candidates_observed(
     let mut rows = Vec::new();
     let mut bytes = 0;
     let next = visit_hot_candidate_page(
-        view,
-        tenant,
-        table,
+        TableRead::new(view, tenant, table),
         after,
-        max_items,
-        max_bytes,
+        ScanBudget::new(max_items, max_bytes),
         observed,
         |row, size| -> Result<bool> {
             rows.push((row.row_id, row.begin_seq));
@@ -2899,17 +3003,22 @@ pub(crate) fn select_hot_candidates_observed(
 
 /// Validate and deliver each candidate using the same decoded payload. A cursor
 /// is returned only when there are more candidates and the consumer kept reading.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    target: TableRead<'_>,
     after: Option<&[u8]>,
-    max_items: usize,
-    max_bytes: usize,
+    limits: ScanBudget,
     observed: Option<&std::cell::Cell<u64>>,
     mut visit: impl FnMut(HotRow, usize) -> std::result::Result<bool, E>,
 ) -> std::result::Result<Option<Vec<u8>>, E> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
+    let ScanBudget {
+        max_items,
+        max_bytes,
+    } = limits;
     if max_items == 0 || max_bytes == 0 {
         return Err(invalid("invalid hot candidate budget").into());
     }
@@ -2970,7 +3079,12 @@ pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
             if head.begin_seq == seq && !head.deleted {
                 if let Position::Hot { key: hot_key } = pos {
                     let (row, size) = read_hot_key_observed(
-                        view, tenant, table, id, seq, hot_key, max_bytes, 1, observed,
+                        target,
+                        RowVersion::new(id, seq),
+                        hot_key,
+                        max_bytes,
+                        1,
+                        observed,
                     )?;
                     if row.row.is_none() {
                         return Err(invalid("live head references tombstone").into());
@@ -3563,10 +3677,8 @@ impl SealCandidate {
                 .ok_or_else(|| invalid("layout generation exhausted"))?;
             stage_position_move(
                 tx,
-                self.tenant,
-                self.table,
-                row.row_id,
-                row.begin_seq,
+                TableRef::new(self.tenant, self.table),
+                RowVersion::new(row.row_id, row.begin_seq),
                 next_gen,
                 previous,
                 Position::Block {
@@ -4129,10 +4241,8 @@ pub(crate) fn publish_compact(
                 )?;
                 stage_position_move(
                     tx,
-                    candidate.tenant,
-                    candidate.table,
-                    row.row_id,
-                    row.begin_seq,
+                    TableRef::new(candidate.tenant, candidate.table),
+                    RowVersion::new(row.row_id, row.begin_seq),
                     next,
                     previous,
                     Position::Block {
@@ -4305,37 +4415,39 @@ pub(crate) fn read_version_projected(
     budget: usize,
     projection: Option<&[bool]>,
 ) -> Result<Option<Row>> {
-    read_version_projected_at(view, tenant, table, row_id, seq, budget, projection, None)
+    read_version_projected_at(
+        TableRead::new(view, tenant, table),
+        RowVersion::new(row_id, seq),
+        budget,
+        projection,
+        None,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_version_projected_located(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    row_id: u64,
-    seq: u64,
+    target: TableRead<'_>,
+    version: RowVersion,
     budget: usize,
     projection: Option<&[bool]>,
     located: Option<&LocatedBlockRow>,
 ) -> Result<Option<Row>> {
-    read_version_projected_at_with_location(
-        view, tenant, table, row_id, seq, budget, projection, None, located,
-    )
+    read_version_projected_at_with_location(target, version, budget, projection, None, located)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn read_version_projected_named(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    target: TableRead<'_>,
     snapshot: u64,
     row_id: u64,
     seq: Option<u64>,
     budget: usize,
     projection: Option<&[bool]>,
 ) -> Result<Option<Row>> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
     let (read_seq, cat) = catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot)?;
     let mut private = None;
     catalog::visit_frozen_snapshot(
@@ -4379,45 +4491,38 @@ pub(crate) fn read_version_projected_named(
     }
     let seq = seq.ok_or_else(|| invalid("missing committed row sequence"))?;
     read_version_projected_at(
-        view,
-        tenant,
-        table,
-        row_id,
-        seq,
+        target,
+        RowVersion::new(row_id, seq),
         budget,
         projection,
         Some((read_seq, &cat)),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_version_projected_at(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    row_id: u64,
-    seq: u64,
+    target: TableRead<'_>,
+    version: RowVersion,
     budget: usize,
     projection: Option<&[bool]>,
     historical: Option<(u64, &catalog::CatalogSnapshot<'_>)>,
 ) -> Result<Option<Row>> {
-    read_version_projected_at_with_location(
-        view, tenant, table, row_id, seq, budget, projection, historical, None,
-    )
+    read_version_projected_at_with_location(target, version, budget, projection, historical, None)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_version_projected_at_with_location(
-    view: &mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    row_id: u64,
-    seq: u64,
+    target: TableRead<'_>,
+    version: RowVersion,
     budget: usize,
     projection: Option<&[bool]>,
     historical: Option<(u64, &catalog::CatalogSnapshot<'_>)>,
     located: Option<&LocatedBlockRow>,
 ) -> Result<Option<Row>> {
+    let TableRead {
+        view,
+        tenant,
+        table,
+    } = target;
+    let RowVersion { row_id, seq } = version;
     if seq > view.read_seq {
         return Err(invalid("row version not visible to view"));
     }
@@ -4472,7 +4577,7 @@ fn read_version_projected_at_with_location(
         (loc.block.clone(), loc.offset)
     } else {
         let Some((meta, offset, _)) =
-            locate_block_indexed_row_in(None, view, tenant, table, row_id, Some(seq), budget, cat)?
+            locate_block_indexed_row_in(None, target, row_id, Some(seq), budget, cat)?
         else {
             return Err(invalid("missing row position"));
         };

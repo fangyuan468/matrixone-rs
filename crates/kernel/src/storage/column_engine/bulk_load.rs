@@ -1829,13 +1829,14 @@ impl<'a> BulkLoader<&'a WriteTransaction> {
                 if let Some(start) = block.cold_row_start {
                     super::stage_restored_cold_rows(
                         self.tx,
-                        self.tenant,
-                        self.table,
-                        self.primary_index,
-                        block.meta.block_id,
-                        start,
-                        block.meta.rows,
-                        self.expected_commit_seq,
+                        super::TableRef::new(self.tenant, self.table),
+                        super::RestoredColdRange {
+                            index: self.primary_index,
+                            block: block.meta.block_id,
+                            first_row: start,
+                            rows: block.meta.rows,
+                            seq: self.expected_commit_seq,
+                        },
                         cancel,
                     )?;
                 }
@@ -2792,11 +2793,8 @@ mod tests {
         assert!(located.is_some());
         assert_eq!(
             layout::read_version_projected_located(
-                &view,
-                1,
-                2,
-                found_id,
-                found_seq,
+                layout::TableRead::new(&view, 1, 2),
+                layout::RowVersion::new(found_id, found_seq),
                 65536,
                 Some(&[false, true]),
                 located.as_ref(),

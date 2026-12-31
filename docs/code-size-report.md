@@ -213,22 +213,22 @@
 | [crates/kernel/src/sql/relation.rs](../crates/kernel/src/sql/relation.rs) | 502 |
 | [crates/kernel/src/sql/snapshot.rs](../crates/kernel/src/sql/snapshot.rs) | 631 |
 | [crates/kernel/src/sql/tests.rs](../crates/kernel/src/sql/tests.rs) | 444 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 3656 |
-| [crates/kernel/src/storage/column_engine/bulk_load.rs](../crates/kernel/src/storage/column_engine/bulk_load.rs) | 3331 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 3648 |
+| [crates/kernel/src/storage/column_engine/bulk_load.rs](../crates/kernel/src/storage/column_engine/bulk_load.rs) | 3329 |
 | [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 4829 |
 | [crates/kernel/src/storage/column_engine/catalog_tests.rs](../crates/kernel/src/storage/column_engine/catalog_tests.rs) | 3103 |
 | [crates/kernel/src/storage/column_engine/format.rs](../crates/kernel/src/storage/column_engine/format.rs) | 3022 |
-| [crates/kernel/src/storage/column_engine/layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) | 4549 |
-| [crates/kernel/src/storage/column_engine/layout_tests.rs](../crates/kernel/src/storage/column_engine/layout_tests.rs) | 3479 |
+| [crates/kernel/src/storage/column_engine/layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) | 4654 |
+| [crates/kernel/src/storage/column_engine/layout_tests.rs](../crates/kernel/src/storage/column_engine/layout_tests.rs) | 3547 |
 | [crates/kernel/src/storage/column_engine/mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) | 1290 |
 | [crates/kernel/src/storage/column_engine/object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 1504 |
-| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 3670 |
-| [crates/kernel/src/storage/column_engine/read_authoritative_tests.rs](../crates/kernel/src/storage/column_engine/read_authoritative_tests.rs) | 3209 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 3663 |
+| [crates/kernel/src/storage/column_engine/read_authoritative_tests.rs](../crates/kernel/src/storage/column_engine/read_authoritative_tests.rs) | 3213 |
 | [crates/kernel/src/storage/column_engine/read_rocks_scan_tests.rs](../crates/kernel/src/storage/column_engine/read_rocks_scan_tests.rs) | 837 |
 | [crates/kernel/src/storage/column_engine/read_tests.rs](../crates/kernel/src/storage/column_engine/read_tests.rs) | 1751 |
 | [crates/kernel/src/storage/column_engine/row_metadata.rs](../crates/kernel/src/storage/column_engine/row_metadata.rs) | 210 |
 | [crates/kernel/src/storage/column_history.rs](../crates/kernel/src/storage/column_history.rs) | 498 |
-| [crates/kernel/src/storage/snapshot_rows.rs](../crates/kernel/src/storage/snapshot_rows.rs) | 205 |
+| [crates/kernel/src/storage/snapshot_rows.rs](../crates/kernel/src/storage/snapshot_rows.rs) | 208 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 577 |
 | [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 2336 |
@@ -646,6 +646,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 639 个代码文件，365926 行。
+合计 639 个代码文件，366089 行。
 
 边界检查通过。cgo 仅在 internal/kernel，C 导出仅在 bridge。Rust 内核顶层模块及纳入检查的子目录未发现显式依赖环。未发现列出的 benchmark 标识及表名分支。生产 Rust 无模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。

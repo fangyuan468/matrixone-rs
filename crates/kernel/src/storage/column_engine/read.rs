@@ -377,11 +377,8 @@ fn is_fixed_span_kind(kind: &crate::types::Kind) -> bool {
 }
 
 impl<'a> ScanSource<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
-        view: &'a super::column_mvcc::ReadView<'a>,
-        tenant: u64,
-        table: u64,
+        target: super::column_layout::TableRead<'a>,
         schema: &'a crate::types::Schema,
         spec: &ScanSpec,
         budget: &crate::batch::lease::Budget,
@@ -389,6 +386,11 @@ impl<'a> ScanSource<'a> {
         io: Option<&crate::rocks::ScanIo<'_>>,
     ) -> Result<Self> {
         use super::column_catalog as catalog;
+        let super::column_layout::TableRead {
+            view,
+            tenant,
+            table,
+        } = target;
 
         check_cancel(cancel)?;
         if spec.batch_rows == 0 {
@@ -1703,6 +1705,40 @@ pub(crate) struct ScanRowsRequest<'a> {
 /// Read rows with stable identity; `target` restricts to one RowId, using the
 /// same view, coverage, predicate and private overlay as a full scan. Ordering
 /// is block/offset, then hot RowId, then private RowId; it is not SQL order.
+/// Target table, snapshot ID, and optional stop signal for a named-root scan.
+#[derive(Clone, Copy)]
+pub(crate) struct NamedScanTarget<'a> {
+    pub(crate) table: super::column_layout::TableRead<'a>,
+    pub(crate) snapshot: u64,
+    pub(crate) stop: Option<&'a AtomicBool>,
+}
+
+/// Byte cap and wide-row fallback visitor for bounded historical scans.
+pub(crate) struct BoundedWide<'a, 'b> {
+    pub(crate) batch_bytes: usize,
+    pub(crate) visitor: &'a mut WideRowVisitor<'b>,
+}
+
+#[derive(Default)]
+struct ScanRowsExtra<'a> {
+    single_block: Option<&'a super::column_catalog::BlockMeta>,
+    shared_catalog: Option<&'a super::column_catalog::CatalogSnapshot<'a>>,
+    stop: Option<&'a AtomicBool>,
+    #[cfg(test)]
+    cold_predicate: Option<&'a ColdPredicate<'a>>,
+    historical_seq: Option<u64>,
+}
+
+/// Shared read/table/worker context for parallel cold-block scans.
+#[derive(Clone, Copy)]
+pub(crate) struct ColdParallelCtx<'a> {
+    pub(crate) table: super::column_layout::TableRead<'a>,
+    pub(crate) schema: &'a crate::types::Schema,
+    pub(crate) inputs: &'a ScanInputs,
+    pub(crate) cancel: &'a AtomicBool,
+    pub(crate) workers: usize,
+}
+
 pub(crate) fn scan_rows(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -1713,106 +1749,81 @@ pub(crate) fn scan_rows(
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
     scan_rows_impl(
-        view,
-        tenant,
-        table,
+        super::column_layout::TableRead::new(view, tenant, table),
         request,
         may_match,
         predicate,
         emit,
-        None,
-        None,
-        None,
-        #[cfg(test)]
-        None,
-        None,
+        ScanRowsExtra::default(),
         None,
     )
 }
 
 /// Scan one named root using its committed directory and frozen private rows.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_rows_bounded_at(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    snapshot: u64,
+    target: NamedScanTarget<'_>,
     request: ScanRowsRequest<'_>,
-    stop: Option<&AtomicBool>,
     may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
-    batch_bytes: usize,
-    wide: &mut WideRowVisitor<'_>,
+    wide: BoundedWide<'_, '_>,
 ) -> Result<ReadTrace> {
-    scan_named_rows_bounded(
-        view,
-        super::column_catalog::NamedSnapshotRead::Committed(view.snapshot()),
-        tenant,
-        table,
-        snapshot,
-        request,
-        stop,
-        may_match,
-        predicate,
-        emit,
-        batch_bytes,
-        wide,
-    )
+    let reader = super::column_catalog::NamedSnapshotRead::Committed(target.table.view.snapshot());
+    scan_named_rows_bounded(target, reader, request, may_match, predicate, emit, wide)
 }
 
 /// Read a root created by the same SQL writer. Only the freeze records and a
 /// newly created table's empty catalog come from the writer's private state.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_staged_named_rows_bounded(
     writer: &crate::kv::WriteTransaction,
-    tenant: u64,
-    table: u64,
+    table: super::column_layout::TableRef,
     snapshot: u64,
     request: ScanRowsRequest<'_>,
     stop: Option<&AtomicBool>,
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
-    batch_bytes: usize,
-    wide: &mut WideRowVisitor<'_>,
+    wide: BoundedWide<'_, '_>,
 ) -> Result<ReadTrace> {
-    use super::{column_catalog as catalog, column_mvcc as mvcc};
+    use super::{column_catalog as catalog, column_layout as layout, column_mvcc as mvcc};
     check_cancel(request.scan.cancel)?;
-    let reader =
-        catalog::staged_named_snapshot_read(writer, tenant, table).map_err(historical_io_error)?;
+    let reader = catalog::staged_named_snapshot_read(writer, table.tenant, table.table)
+        .map_err(historical_io_error)?;
     let view = mvcc::ReadView::borrow_named_snapshot_baseline(reader.snapshot())
         .map_err(historical_io_error)?;
     scan_named_rows_bounded(
-        &view,
+        NamedScanTarget {
+            table: layout::TableRead::new(&view, table.tenant, table.table),
+            snapshot,
+            stop,
+        },
         reader,
-        tenant,
-        table,
-        snapshot,
         request,
-        stop,
         |_| Ok(true),
         |_| Ok(true),
         emit,
-        batch_bytes,
         wide,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_named_rows_bounded(
-    view: &super::column_mvcc::ReadView<'_>,
+    target: NamedScanTarget<'_>,
     reader: super::column_catalog::NamedSnapshotRead<'_>,
-    tenant: u64,
-    table: u64,
-    snapshot: u64,
     request: ScanRowsRequest<'_>,
-    stop: Option<&AtomicBool>,
     may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
-    batch_bytes: usize,
-    wide: &mut WideRowVisitor<'_>,
+    wide: BoundedWide<'_, '_>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_layout as layout};
+    let NamedScanTarget {
+        table: table_read,
+        snapshot,
+        stop,
+    } = target;
+    let layout::TableRead {
+        view,
+        tenant,
+        table,
+    } = table_read;
     scan_checkpoint(request.scan.cancel, stop)?;
     let check = || {
         if request
@@ -1858,15 +1869,15 @@ fn scan_named_rows_bounded(
     )
     .map_err(historical_io_error)?;
     layout::for_each_hot_at(
-        view,
-        tenant,
-        table,
-        read_seq,
-        pinned.generation,
-        request.scan.budget,
+        layout::TableRead::new(view, tenant, table),
+        layout::HotScanAt {
+            read_seq,
+            generation: pinned.generation,
+            max_bytes: request.scan.budget,
+            cancel: request.scan.cancel,
+            stop,
+        },
         &mut used,
-        request.scan.cancel,
-        stop,
         |row, used| {
             if let Some(cells) = &row.row {
                 *used = used
@@ -1943,20 +1954,20 @@ fn scan_named_rows_bounded(
         target: request.target,
     };
     scan_rows_impl(
-        view,
-        tenant,
-        table,
+        table_read,
         request,
         may_match,
         predicate,
         emit,
-        None,
-        Some(&pinned),
-        stop,
-        #[cfg(test)]
-        None,
-        Some(read_seq),
-        Some((batch_bytes, wide)),
+        ScanRowsExtra {
+            single_block: None,
+            shared_catalog: Some(&pinned),
+            stop,
+            #[cfg(test)]
+            cold_predicate: None,
+            historical_seq: Some(read_seq),
+        },
+        Some(wide),
     )
 }
 
@@ -1964,26 +1975,34 @@ fn add_scan_count(counter: &std::cell::Cell<u64>, amount: u64) {
     counter.set(counter.get().saturating_add(amount));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_rows_impl(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
+    table_read: super::column_layout::TableRead<'_>,
     request: ScanRowsRequest<'_>,
     mut may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     mut predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
     mut emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
-    single_block: Option<&super::column_catalog::BlockMeta>,
-    shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
-    stop: Option<&AtomicBool>,
-    #[cfg(test)] cold_predicate: Option<&ColdPredicate<'_>>,
-    historical_seq: Option<u64>,
-    mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
+    extra: ScanRowsExtra<'_>,
+    bounded: Option<BoundedWide<'_, '_>>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
     use crate::types::{Cell, Kind};
     use std::collections::BTreeMap;
+
+    let super::column_layout::TableRead {
+        view,
+        tenant,
+        table,
+    } = table_read;
+    let ScanRowsExtra {
+        single_block,
+        shared_catalog,
+        stop,
+        #[cfg(test)]
+        cold_predicate,
+        historical_seq,
+    } = extra;
+    let mut bounded = bounded.map(|b| (b.batch_bytes, b.visitor));
 
     let ScanRowsRequest {
         scan,
@@ -2586,58 +2605,32 @@ fn retry_with_fewer_workers<T>(
 
 // Each bounded page is processed once, then reduced in catalog order. No SQL
 // expression or thread-local execution context crosses the worker boundary.
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn parallel_count_cold(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     count_columns: &[Option<usize>],
 ) -> Result<Option<Vec<i64>>> {
     let budget = crate::batch::lease::Budget::new(crate::types::MAX_SCAN);
     // The fixture supplies an explicit number of tasks even when the
     // process-wide CPU cap is one. CPU admission remains process-wide.
     parallel_count_cold_with_budget(
-        &crate::cpu_pool::CpuPool::new(workers),
-        view,
-        tenant,
-        table,
-        schema,
-        inputs,
-        cancel,
-        workers,
+        &crate::cpu_pool::CpuPool::new(ctx.workers),
+        ctx,
         count_columns,
         &budget,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn parallel_count_cold_with_budget(
     pool: &crate::cpu_pool::CpuPool,
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     count_columns: &[Option<usize>],
     budget: &crate::batch::lease::Budget,
 ) -> Result<Option<Vec<i64>>> {
-    retry_with_fewer_workers(workers, |workers, retry| {
+    retry_with_fewer_workers(ctx.workers, |workers, retry| {
         parallel_count_cold_attempt(
             pool,
-            view,
-            tenant,
-            table,
-            schema,
-            inputs,
-            cancel,
-            workers,
+            ColdParallelCtx { workers, ..ctx },
             count_columns,
             budget,
             retry,
@@ -2645,20 +2638,25 @@ pub(crate) fn parallel_count_cold_with_budget(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn parallel_count_cold_attempt(
     pool: &crate::cpu_pool::CpuPool,
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     count_columns: &[Option<usize>],
     budget: &crate::batch::lease::Budget,
     retry: &mut bool,
 ) -> Result<Option<Vec<i64>>> {
+    let ColdParallelCtx {
+        table: table_read,
+        schema,
+        inputs,
+        cancel,
+        workers,
+    } = ctx;
+    let super::column_layout::TableRead {
+        view,
+        tenant,
+        table,
+    } = table_read;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     let catalog =
@@ -2799,9 +2797,7 @@ fn parallel_count_cold_attempt(
                                 #[cfg(test)]
                                 max_active_workers.fetch_max(active, Ordering::AcqRel);
                                 let result = scan_rows_impl(
-                                    view,
-                                    tenant,
-                                    table,
+                                    table_read,
                                     ScanRowsRequest {
                                         scan: ScanRequest {
                                             schema,
@@ -2860,12 +2856,14 @@ fn parallel_count_cold_attempt(
                                         }
                                         Ok(true)
                                     },
-                                    Some(block),
-                                    Some(catalog),
-                                    Some(stop),
-                                    #[cfg(test)]
-                                    None,
-                                    None,
+                                    ScanRowsExtra {
+                                        single_block: Some(block),
+                                        shared_catalog: Some(catalog),
+                                        stop: Some(stop),
+                                        #[cfg(test)]
+                                        cold_predicate: None,
+                                        historical_seq: None,
+                                    },
                                     None,
                                 )
                                 .map(|trace| (counts, batches, trace, std::thread::current().id()));
@@ -2950,42 +2948,44 @@ fn parallel_count_cold_attempt(
 
 // One partial state per block; both the pending states and the final state
 // have fixed, separate budgets, independent of the number of catalog pages.
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn parallel_group_count_cold<R: super::ParallelBlockReducer>(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     groups: &[usize],
     columns: &[Option<usize>],
     reducer: &R,
 ) -> Result<Option<R::State>> {
-    retry_with_fewer_workers(workers, |workers, retry| {
+    retry_with_fewer_workers(ctx.workers, |workers, retry| {
         parallel_group_count_cold_attempt(
-            view, tenant, table, schema, inputs, cancel, workers, groups, columns, reducer, retry,
+            ColdParallelCtx { workers, ..ctx },
+            groups,
+            columns,
+            reducer,
+            retry,
         )
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     groups: &[usize],
     columns: &[Option<usize>],
     reducer: &R,
     retry: &mut bool,
 ) -> Result<Option<R::State>> {
+    let ColdParallelCtx {
+        table: table_read,
+        schema,
+        inputs,
+        cancel,
+        workers,
+    } = ctx;
+    let super::column_layout::TableRead {
+        view,
+        tenant,
+        table,
+    } = table_read;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let catalog =
         super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
@@ -3084,9 +3084,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                         let mut batches = 0usize;
                         let result = parallel_budget.reserve(worker_budget).and_then(|_ticket| {
                             crate::cpu_pool::CpuPool::shared().with_permit(cancel, || scan_rows_impl(
-                            view,
-                            tenant,
-                            table,
+                            table_read,
                             ScanRowsRequest {
                                 scan: ScanRequest {
                                     schema,
@@ -3119,11 +3117,14 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                                 }
                                 Ok(true)
                             },
-                            Some(block),
-                            Some(catalog),
-                            Some(stop),
-                            None,
-                            None,
+                            ScanRowsExtra {
+                                single_block: Some(block),
+                                shared_catalog: Some(catalog),
+                                stop: Some(stop),
+                                #[cfg(test)]
+                                cold_predicate: None,
+                                historical_seq: None,
+                            },
                             None,
 ))
                             .map(|_| state)
@@ -3202,32 +3203,19 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
     Ok(Some(total))
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) fn parallel_aggregate_cold<
     P: super::ParallelScanPredicate,
     R: super::ParallelBlockReducer,
 >(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     projection_columns: &[usize],
     reducer: &R,
     predicate: Option<&P>,
 ) -> Result<Option<R::State>> {
-    retry_with_fewer_workers(workers, |workers, retry| {
+    retry_with_fewer_workers(ctx.workers, |workers, retry| {
         parallel_aggregate_cold_attempt(
-            view,
-            tenant,
-            table,
-            schema,
-            inputs,
-            cancel,
-            workers,
+            ColdParallelCtx { workers, ..ctx },
             projection_columns,
             reducer,
             predicate,
@@ -3236,24 +3224,29 @@ pub(crate) fn parallel_aggregate_cold<
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 fn parallel_aggregate_cold_attempt<
     P: super::ParallelScanPredicate,
     R: super::ParallelBlockReducer,
 >(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    schema: &crate::types::Schema,
-    inputs: &ScanInputs,
-    cancel: &AtomicBool,
-    workers: usize,
+    ctx: ColdParallelCtx<'_>,
     projection_columns: &[usize],
     reducer: &R,
     predicate: Option<&P>,
     retry: &mut bool,
 ) -> Result<Option<R::State>> {
+    let ColdParallelCtx {
+        table: table_read,
+        schema,
+        inputs,
+        cancel,
+        workers,
+    } = ctx;
+    let super::column_layout::TableRead {
+        view,
+        tenant,
+        table,
+    } = table_read;
     #[cfg(test)]
     use std::sync::atomic::AtomicUsize;
     use std::sync::{atomic::Ordering, mpsc};
@@ -3387,9 +3380,7 @@ fn parallel_aggregate_cold_attempt<
                     let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
                         let cold_filter = |row: &ScanRow<'_>| predicate.unwrap().matches_cold(row);
                         scan_rows_impl(
-                            view,
-                            tenant,
-                            table,
+                            table_read,
                             ScanRowsRequest {
                                 scan: ScanRequest {
                                     schema,
@@ -3431,11 +3422,13 @@ fn parallel_aggregate_cold_attempt<
                                     Ok(true)
                                 })()
                             },
-                            Some(&block),
-                            Some(catalog),
-                            Some(stop),
-                            predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
-                            None,
+                            ScanRowsExtra {
+                                single_block: Some(&block),
+                                shared_catalog: Some(catalog),
+                                stop: Some(stop),
+                                cold_predicate: predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
+                                historical_seq: None,
+                            },
                             None,
 )
                     };

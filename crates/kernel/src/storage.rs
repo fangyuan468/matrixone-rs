@@ -167,12 +167,9 @@ fn for_each_column_hot_pages(
     loop {
         check_cancel(cancel)?;
         let next = column_layout::visit_hot_candidate_page(
-            view,
-            tenant,
-            table,
+            column_layout::TableRead::new(view, tenant, table),
             cursor.as_deref(),
-            1024,
-            budget,
+            column_layout::ScanBudget::new(1024, budget),
             observed.map(|(candidate, _)| candidate),
             |hot, encoded_bytes| {
                 check_cancel(cancel).map_err(HotScanError)?;
@@ -1084,9 +1081,7 @@ impl View<'_> {
             return Err(storage("scan spec batch_rows must be positive"));
         }
         let source = column_engine_read::ScanSource::open(
-            &view,
-            tenant,
-            table,
+            column_layout::TableRead::new(&view, tenant, table),
             &schema.schema,
             spec,
             budget,
@@ -1386,11 +1381,8 @@ impl View<'_> {
                 column_layout::lookup_located(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
                     .map_err(storage)?
                 && let Some(row) = column_layout::read_version_projected_located(
-                    &view,
-                    tenant,
-                    table,
-                    id,
-                    seq,
+                    column_layout::TableRead::new(&view, tenant, table),
+                    column_layout::RowVersion::new(id, seq),
                     MAX_SCAN,
                     Some(&scan_projection),
                     located.as_ref(),
@@ -2379,13 +2371,13 @@ impl View<'_> {
         };
         let Some(mut counts) = column_engine_read::parallel_count_cold_with_budget(
             crate::cpu_pool::CpuPool::shared(),
-            &view,
-            tenant,
-            table,
-            schema,
-            &inputs,
-            cancel,
-            workers,
+            column_engine_read::ColdParallelCtx {
+                table: column_layout::TableRead::new(&view, tenant, table),
+                schema,
+                inputs: &inputs,
+                cancel,
+                workers,
+            },
             columns,
             budget,
         )?
@@ -2468,13 +2460,13 @@ impl View<'_> {
         #[cfg(test)]
         column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 1));
         let Some(mut state) = column_engine_read::parallel_aggregate_cold(
-            &view,
-            tenant,
-            table,
-            schema,
-            &inputs,
-            cancel,
-            workers,
+            column_engine_read::ColdParallelCtx {
+                table: column_layout::TableRead::new(&view, tenant, table),
+                schema,
+                inputs: &inputs,
+                cancel,
+                workers,
+            },
             projection_columns,
             reducer,
             predicate,

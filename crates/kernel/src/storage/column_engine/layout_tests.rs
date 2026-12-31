@@ -1162,15 +1162,15 @@ fn historical_wide_hot_key_reserves_decode_and_physical_key() {
         let mut used = 0;
         crate::rocks::column_copy_trace(true);
         let error = for_each_hot_at(
-            &view,
-            1,
-            2,
-            read_seq,
-            generation,
-            POSITION_KEY_SCRATCH + 4 * raw.len() - 1,
+            TableRead::new(&view, 1, 2),
+            HotScanAt {
+                read_seq,
+                generation,
+                max_bytes: POSITION_KEY_SCRATCH + 4 * raw.len() - 1,
+                cancel: &cancel,
+                stop: None,
+            },
             &mut used,
-            &cancel,
-            None,
             |_, _| panic!("unexpected row"),
         )
         .unwrap_err();
@@ -1183,9 +1183,14 @@ fn historical_wide_hot_key_reserves_decode_and_physical_key() {
         assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
         let physical = crate::rocks::ReadTransaction::column_physical_key_bytes(&logical).unwrap();
         crate::rocks::column_hot_key_trace(true);
-        let error =
-            read_hot_key_with_expansion(&view, 1, 2, 1, seq, logical.clone(), physical - 1, 64)
-                .unwrap_err();
+        let error = read_hot_key_with_expansion(
+            TableRead::new(&view, 1, 2),
+            RowVersion::new(1, seq),
+            logical.clone(),
+            physical - 1,
+            64,
+        )
+        .unwrap_err();
         assert!(
             error
                 .get_ref()
@@ -1195,15 +1200,15 @@ fn historical_wide_hot_key_reserves_decode_and_physical_key() {
         assert_eq!(crate::rocks::column_hot_key_trace(true), 0);
         let mut seen = 0;
         for_each_hot_at(
-            &view,
-            1,
-            2,
-            read_seq,
-            generation,
-            16 * 1024 * 1024,
+            TableRead::new(&view, 1, 2),
+            HotScanAt {
+                read_seq,
+                generation,
+                max_bytes: 16 * 1024 * 1024,
+                cancel: &cancel,
+                stop: None,
+            },
             &mut used,
-            &cancel,
-            None,
             |row, scratch| {
                 assert_eq!(*scratch, POSITION_KEY_SCRATCH + row.sort_key.capacity());
                 assert_eq!(row.row, Some(vec![cell.clone()]));
@@ -1264,15 +1269,15 @@ fn historical_wide_hot_key_reserves_decode_and_physical_key() {
         assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
         let mut seen = 0;
         for_each_hot_at(
-            &view,
-            1,
-            2,
-            read_seq,
-            generation,
-            16 * 1024 * 1024,
+            TableRead::new(&view, 1, 2),
+            HotScanAt {
+                read_seq,
+                generation,
+                max_bytes: 16 * 1024 * 1024,
+                cancel: &cancel,
+                stop: None,
+            },
             &mut used,
-            &cancel,
-            None,
             |row, scratch| {
                 assert_eq!(*scratch, POSITION_KEY_SCRATCH + row.sort_key.capacity());
                 assert_eq!(row.row, Some(vec![cell.clone()]));
@@ -1315,15 +1320,15 @@ fn historical_position_copy_reserves_keys_and_decode_before_read() {
         let budget = 34 + position_value.len();
         assert!(budget < POSITION_KEY_SCRATCH);
         let error = for_each_hot_at(
-            &view,
-            1,
-            2,
-            view.read_seq,
-            0,
-            budget,
+            TableRead::new(&view, 1, 2),
+            HotScanAt {
+                read_seq: view.read_seq,
+                generation: 0,
+                max_bytes: budget,
+                cancel: &cancel,
+                stop: None,
+            },
             &mut used,
-            &cancel,
-            None,
             |_, _| panic!("unexpected row"),
         )
         .unwrap_err();
@@ -1337,15 +1342,15 @@ fn historical_position_copy_reserves_keys_and_decode_before_read() {
 
         let budget = POSITION_KEY_SCRATCH + 2 * position_value.len() - 1;
         let error = for_each_hot_at(
-            &view,
-            1,
-            2,
-            view.read_seq,
-            0,
-            budget,
+            TableRead::new(&view, 1, 2),
+            HotScanAt {
+                read_seq: view.read_seq,
+                generation: 0,
+                max_bytes: budget,
+                cancel: &cancel,
+                stop: None,
+            },
             &mut used,
-            &cancel,
-            None,
             |_, _| panic!("unexpected row"),
         )
         .unwrap_err();
@@ -1359,15 +1364,15 @@ fn historical_position_copy_reserves_keys_and_decode_before_read() {
 
         let cancelled = AtomicBool::new(true);
         let error = for_each_hot_at(
-            &view,
-            1,
-            2,
-            view.read_seq,
-            0,
-            0,
+            TableRead::new(&view, 1, 2),
+            HotScanAt {
+                read_seq: view.read_seq,
+                generation: 0,
+                max_bytes: 0,
+                cancel: &cancelled,
+                stop: None,
+            },
             &mut used,
-            &cancelled,
-            None,
             |_, _| panic!("unexpected row"),
         )
         .unwrap_err();
@@ -1645,8 +1650,7 @@ fn staged_history_reads_frozen_values_without_a_published_table() {
         let mut rows = Vec::new();
         read::scan_staged_named_rows_bounded(
             &tx,
-            1,
-            2,
+            TableRef::new(1, 2),
             77,
             read::ScanRowsRequest {
                 scan: read::ScanRequest {
@@ -1667,8 +1671,10 @@ fn staged_history_reads_frozen_values_without_a_published_table() {
                 rows.push(batch.row(0).value(1)?.into_cell());
                 Ok(true)
             },
-            65536,
-            &mut |_, _| panic!("unexpected wide row"),
+            read::BoundedWide {
+                batch_bytes: 65536,
+                visitor: &mut |_, _| panic!("unexpected wide row"),
+            },
         )
         .unwrap();
         assert_eq!(rows, [Cell::Int(10)]);
@@ -1754,10 +1760,11 @@ fn named_history_checks_signals_after_cold_window_emit() {
             let stop = AtomicBool::new(false);
             let mut emitted = Vec::new();
             let trace = read::scan_rows_bounded_at(
-                &view,
-                1,
-                2,
-                77,
+                read::NamedScanTarget {
+                    table: TableRead::new(&view, 1, 2),
+                    snapshot: 77,
+                    stop: Some(&stop),
+                },
                 read::ScanRowsRequest {
                     scan: read::ScanRequest {
                         schema: &schema,
@@ -1770,7 +1777,6 @@ fn named_history_checks_signals_after_cold_window_emit() {
                     private: &[],
                     target: None,
                 },
-                Some(&stop),
                 |_| Ok(true),
                 |row| Ok(row[0] == Cell::Int(1) || row[0] == Cell::Int(last as i64)),
                 |_, ids| {
@@ -1783,8 +1789,10 @@ fn named_history_checks_signals_after_cold_window_emit() {
                     }
                     Ok(keep_going)
                 },
-                usize::MAX,
-                &mut |_, _| panic!("unexpected wide row"),
+                read::BoundedWide {
+                    batch_bytes: usize::MAX,
+                    visitor: &mut |_, _| panic!("unexpected wide row"),
+                },
             );
             if signal == Some(true) {
                 assert_eq!(trace.unwrap_err().code, 1317);
@@ -1927,7 +1935,15 @@ fn named_history_survives_moves_gc_and_reopen() {
             })
         );
         assert_eq!(
-            read_version_projected_named(&view, 1, 2, 78, 5, Some(hot5), 65536, None).unwrap(),
+            read_version_projected_named(
+                TableRead::new(&view, 1, 2),
+                78,
+                5,
+                Some(hot5),
+                65536,
+                None,
+            )
+            .unwrap(),
             Some(vec![Cell::Int(5), Cell::Int(50)])
         );
         assert_eq!(
@@ -1955,38 +1971,59 @@ fn named_history_survives_moves_gc_and_reopen() {
             })
         );
         assert_eq!(
-            read_version_projected_named(&view, 1, 2, 77, 1, None, 65536, Some(&[false, true]))
-                .unwrap(),
+            read_version_projected_named(
+                TableRead::new(&view, 1, 2),
+                77,
+                1,
+                None,
+                65536,
+                Some(&[false, true]),
+            )
+            .unwrap(),
             Some(vec![Cell::Null, Cell::Int(111)])
         );
         for (row_id, seq, expected) in [(1, None, 111), (2, Some(cold[1]), 20), (5, Some(hot5), 50)]
         {
             assert_eq!(
-                read_version_projected_named(&view, 1, 2, 77, row_id, seq, 65536, Some(&[false]))
-                    .unwrap(),
+                read_version_projected_named(
+                    TableRead::new(&view, 1, 2),
+                    77,
+                    row_id,
+                    seq,
+                    65536,
+                    Some(&[false]),
+                )
+                .unwrap(),
                 Some(vec![Cell::Null, Cell::Int(expected)])
             );
         }
         assert_eq!(
-            read_version_projected_named(&view, 1, 2, 77, 4, None, 65536, None).unwrap(),
+            read_version_projected_named(TableRead::new(&view, 1, 2), 77, 4, None, 65536, None)
+                .unwrap(),
             None
         );
         assert_eq!(
             read_version_projected_named(
-                &view,
-                1,
-                2,
+                TableRead::new(&view, 1, 2),
                 77,
                 5,
                 Some(hot5),
                 65536,
-                Some(&[false, true])
+                Some(&[false, true]),
             )
             .unwrap(),
             Some(vec![Cell::Null, Cell::Int(50)])
         );
         assert_eq!(
-            read_version_projected_named(&view, 1, 2, 77, 2, Some(cold[1]), 65536, None).unwrap(),
+            read_version_projected_named(
+                TableRead::new(&view, 1, 2),
+                77,
+                2,
+                Some(cold[1]),
+                65536,
+                None,
+            )
+            .unwrap(),
             Some(vec![Cell::Int(2), Cell::Int(20)])
         );
         let (schema, _) = schema();
@@ -1994,10 +2031,11 @@ fn named_history_survives_moves_gc_and_reopen() {
         let cancel = AtomicBool::new(false);
         let check_budget = |budget, cancel: &AtomicBool, stop: Option<&AtomicBool>| {
             read::scan_rows_bounded_at(
-                &view,
-                1,
-                2,
-                77,
+                read::NamedScanTarget {
+                    table: TableRead::new(&view, 1, 2),
+                    snapshot: 77,
+                    stop,
+                },
                 read::ScanRowsRequest {
                     scan: read::ScanRequest {
                         schema: &schema,
@@ -2010,12 +2048,13 @@ fn named_history_survives_moves_gc_and_reopen() {
                     private: &[],
                     target: None,
                 },
-                stop,
                 |_| Ok(true),
                 |_| Ok(true),
                 |_, _| Ok(true),
-                usize::MAX,
-                &mut |_, _| panic!("unexpected wide row"),
+                read::BoundedWide {
+                    batch_bytes: usize::MAX,
+                    visitor: &mut |_, _| panic!("unexpected wide row"),
+                },
             )
         };
         let stopped = AtomicBool::new(true);
@@ -2030,10 +2069,11 @@ fn named_history_survives_moves_gc_and_reopen() {
         let reaches_cold = |budget: usize| {
             let reached = std::cell::Cell::new(false);
             let result = read::scan_rows_bounded_at(
-                &view,
-                1,
-                2,
-                77,
+                read::NamedScanTarget {
+                    table: TableRead::new(&view, 1, 2),
+                    snapshot: 77,
+                    stop: None,
+                },
                 read::ScanRowsRequest {
                     scan: read::ScanRequest {
                         schema: &schema,
@@ -2046,15 +2086,16 @@ fn named_history_survives_moves_gc_and_reopen() {
                     private: &[],
                     target: None,
                 },
-                None,
                 |_| {
                     reached.set(true);
                     Ok(true)
                 },
                 |_| Ok(true),
                 |_, _| Ok(true),
-                usize::MAX,
-                &mut |_, _| Ok(true),
+                read::BoundedWide {
+                    batch_bytes: usize::MAX,
+                    visitor: &mut |_, _| Ok(true),
+                },
             );
             (reached.get(), result)
         };
@@ -2100,10 +2141,11 @@ fn named_history_survives_moves_gc_and_reopen() {
             let mut called = 0;
             let mut emitted = 0;
             let result = read::scan_rows_bounded_at(
-                &view,
-                1,
-                2,
-                77,
+                read::NamedScanTarget {
+                    table: TableRead::new(&view, 1, 2),
+                    snapshot: 77,
+                    stop: Some(&stop),
+                },
                 read::ScanRowsRequest {
                     scan: read::ScanRequest {
                         schema: &schema,
@@ -2116,7 +2158,6 @@ fn named_history_survives_moves_gc_and_reopen() {
                     private: &[],
                     target: Some(target),
                 },
-                Some(&stop),
                 |_| Ok(true),
                 |_| {
                     called += 1;
@@ -2127,8 +2168,10 @@ fn named_history_survives_moves_gc_and_reopen() {
                     emitted += 1;
                     Ok(true)
                 },
-                usize::MAX,
-                &mut |_, _| panic!("unexpected wide row"),
+                read::BoundedWide {
+                    batch_bytes: usize::MAX,
+                    visitor: &mut |_, _| panic!("unexpected wide row"),
+                },
             );
             let error = result.unwrap_err();
             assert_eq!(error.code, 1037);
@@ -2140,10 +2183,11 @@ fn named_history_survives_moves_gc_and_reopen() {
             let mut reached = false;
             let mut after_stop = 0;
             let result = read::scan_rows_bounded_at(
-                &view,
-                1,
-                2,
-                77,
+                read::NamedScanTarget {
+                    table: TableRead::new(&view, 1, 2),
+                    snapshot: 77,
+                    stop: Some(&stop),
+                },
                 read::ScanRowsRequest {
                     scan: read::ScanRequest {
                         schema: &schema,
@@ -2156,7 +2200,6 @@ fn named_history_survives_moves_gc_and_reopen() {
                     private: &[],
                     target: None,
                 },
-                Some(&stop),
                 |_| Ok(true),
                 |row| {
                     if stop.load(std::sync::atomic::Ordering::Acquire) {
@@ -2169,8 +2212,10 @@ fn named_history_survives_moves_gc_and_reopen() {
                     Ok(true)
                 },
                 |_, _| Ok(true),
-                usize::MAX,
-                &mut |_, _| panic!("unexpected wide row"),
+                read::BoundedWide {
+                    batch_bytes: usize::MAX,
+                    visitor: &mut |_, _| panic!("unexpected wide row"),
+                },
             );
             assert_eq!(result.unwrap_err().code, 1037);
             assert!(reached, "trigger {trigger} was not reached");
@@ -2178,10 +2223,11 @@ fn named_history_survives_moves_gc_and_reopen() {
         }
         let mut actual = Vec::new();
         read::scan_rows_bounded_at(
-            &view,
-            1,
-            2,
-            77,
+            read::NamedScanTarget {
+                table: TableRead::new(&view, 1, 2),
+                snapshot: 77,
+                stop: None,
+            },
             read::ScanRowsRequest {
                 scan: read::ScanRequest {
                     schema: &schema,
@@ -2194,7 +2240,6 @@ fn named_history_survives_moves_gc_and_reopen() {
                 private: &[],
                 target: None,
             },
-            None,
             |_| Ok(true),
             |_| Ok(true),
             |batch, _| {
@@ -2207,8 +2252,10 @@ fn named_history_survives_moves_gc_and_reopen() {
                 }
                 Ok(true)
             },
-            usize::MAX,
-            &mut |_, _| panic!("unexpected wide row"),
+            read::BoundedWide {
+                batch_bytes: usize::MAX,
+                visitor: &mut |_, _| panic!("unexpected wide row"),
+            },
         )
         .unwrap();
         actual.sort_by_key(|row| match row[0] {
@@ -2228,22 +2275,43 @@ fn named_history_survives_moves_gc_and_reopen() {
         );
         for expected in &actual {
             let Cell::Int(id) = expected[0] else { panic!() };
-            let (row_id, seq) = lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
-                .unwrap()
-                .unwrap();
+            let (row_id, seq) = lookup_at(
+                TableRead::new(&view, 1, 2),
+                77,
+                7,
+                &key(id),
+                &[0],
+                ScanBudget::new(100, 1024 * 1024),
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(row_id, id as u64);
             assert_eq!(
-                read_version_projected_named(&view, 1, 2, 77, row_id, seq, 1024 * 1024, None)
-                    .unwrap()
-                    .as_ref(),
+                read_version_projected_named(
+                    TableRead::new(&view, 1, 2),
+                    77,
+                    row_id,
+                    seq,
+                    1024 * 1024,
+                    None,
+                )
+                .unwrap()
+                .as_ref(),
                 Some(expected)
             );
         }
         for id in [4, 7, 22] {
             assert!(
-                lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
-                    .unwrap()
-                    .is_none()
+                lookup_at(
+                    TableRead::new(&view, 1, 2),
+                    77,
+                    7,
+                    &key(id),
+                    &[0],
+                    ScanBudget::new(100, 1024 * 1024),
+                )
+                .unwrap()
+                .is_none()
             );
         }
         assert_eq!(

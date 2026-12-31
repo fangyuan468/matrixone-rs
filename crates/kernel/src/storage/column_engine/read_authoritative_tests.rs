@@ -839,13 +839,17 @@ fn q15_parallel_attempt_and_fallback() {
         } else {
             assert!(
                 parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
-                    &read,
-                    0,
-                    schema.id.unwrap(),
-                    &schema,
-                    &inputs,
-                    &session.cancel,
-                    expected_aggregate_workers,
+                    ColdParallelCtx {
+                        table: crate::storage::column_layout::TableRead::new(
+                            &read,
+                            0,
+                            schema.id.unwrap(),
+                        ),
+                        schema: &schema,
+                        inputs: &inputs,
+                        cancel: &session.cancel,
+                        workers: expected_aggregate_workers,
+                    },
                     &[],
                     &FailAt(stage),
                     None,
@@ -1107,13 +1111,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         .unwrap();
     PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
     let state = parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &schema,
-        &inputs,
-        &cancel,
-        worker_count,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &schema,
+            inputs: &inputs,
+            cancel: &cancel,
+            workers: worker_count,
+        },
         &[],
         &super::rocks_scan_tests::TestReducer,
         None,
@@ -1134,13 +1138,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
     PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
     let cancelled = parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &schema,
-        &inputs,
-        &cancel,
-        2,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &schema,
+            inputs: &inputs,
+            cancel: &cancel,
+            workers: 2,
+        },
         &[],
         &super::rocks_scan_tests::TestReducer,
         None,
@@ -1156,13 +1160,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     cancel.store(false, Ordering::Release);
     PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
     let cancelled = parallel_count_cold(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &schema,
-        &inputs,
-        &cancel,
-        4,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &schema,
+            inputs: &inputs,
+            cancel: &cancel,
+            workers: 4,
+        },
         &[None],
     )
     .unwrap_err();
@@ -1192,13 +1196,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
     assert!(
         parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
-            &read,
-            0,
-            schema.id.unwrap(),
-            &schema,
-            &damaged,
-            &cancel,
-            2,
+            ColdParallelCtx {
+                table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+                schema: &schema,
+                inputs: &damaged,
+                cancel: &cancel,
+                workers: 2,
+            },
             &[],
             &super::rocks_scan_tests::TestReducer,
             None,
@@ -1216,13 +1220,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     // The serial scan must still expose the earlier block's different error.
     PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.set(true));
     let fallback = parallel_count_cold(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &schema,
-        &damaged,
-        &cancel,
-        2,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &schema,
+            inputs: &damaged,
+            cancel: &cancel,
+            workers: 2,
+        },
         &[None],
     )
     .unwrap();
@@ -1266,13 +1270,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     );
     assert!(
         parallel_group_count_cold(
-            &read,
-            0,
-            schema.id.unwrap(),
-            &schema,
-            &damaged,
-            &cancel,
-            2,
+            ColdParallelCtx {
+                table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+                schema: &schema,
+                inputs: &damaged,
+                cancel: &cancel,
+                workers: 2,
+            },
             &[1, 2],
             &[None],
             &super::rocks_scan_tests::TestReducer,
@@ -1284,13 +1288,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     damaged.coverage.remove(&first_blocks[0].block_id);
     assert!(
         parallel_count_cold(
-            &read,
-            0,
-            schema.id.unwrap(),
-            &schema,
-            &damaged,
-            &cancel,
-            2,
+            ColdParallelCtx {
+                table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+                schema: &schema,
+                inputs: &damaged,
+                cancel: &cancel,
+                workers: 2,
+            },
             &[None],
         )
         .unwrap()
@@ -1300,13 +1304,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     let mut wrong_schema = schema.clone();
     wrong_schema.fields[0].name.push_str("_wrong");
     let fallback = parallel_count_cold(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &wrong_schema,
-        &inputs,
-        &cancel,
-        4,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &wrong_schema,
+            inputs: &inputs,
+            cancel: &cancel,
+            workers: 4,
+        },
         &[None],
     )
     .unwrap();
@@ -1338,13 +1342,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     assert!(PARALLEL_COUNT_STARTED.with(|slot| slot.get()) > 0);
     PARALLEL_COUNT_BUDGET.with(|slot| slot.set(Some(512)));
     let exhausted = parallel_count_cold(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &schema,
-        &inputs,
-        &cancel,
-        4,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &schema,
+            inputs: &inputs,
+            cancel: &cancel,
+            workers: 4,
+        },
         &[None],
     )
     .unwrap();
@@ -1354,13 +1358,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     PARALLEL_GROUP_BUDGET.with(|slot| slot.set(Some(1)));
     assert!(
         parallel_group_count_cold(
-            &read,
-            0,
-            schema.id.unwrap(),
-            &schema,
-            &inputs,
-            &cancel,
-            4,
+            ColdParallelCtx {
+                table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+                schema: &schema,
+                inputs: &inputs,
+                cancel: &cancel,
+                workers: 4,
+            },
             &[1, 2],
             &[None, Some(3)],
             &super::rocks_scan_tests::TestReducer,
@@ -1371,13 +1375,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     PARALLEL_GROUP_BUDGET.with(|slot| slot.set(None));
     assert!(
         parallel_group_count_cold(
-            &read,
-            0,
-            schema.id.unwrap(),
-            &wrong_schema,
-            &inputs,
-            &cancel,
-            4,
+            ColdParallelCtx {
+                table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+                schema: &wrong_schema,
+                inputs: &inputs,
+                cancel: &cancel,
+                workers: 4,
+            },
             &[1, 2],
             &[None],
             &super::rocks_scan_tests::TestReducer,
@@ -1388,13 +1392,13 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     assert!(!cancel.load(Ordering::Acquire));
     PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
     let error = match parallel_group_count_cold(
-        &read,
-        0,
-        schema.id.unwrap(),
-        &schema,
-        &inputs,
-        &cancel,
-        4,
+        ColdParallelCtx {
+            table: crate::storage::column_layout::TableRead::new(&read, 0, schema.id.unwrap()),
+            schema: &schema,
+            inputs: &inputs,
+            cancel: &cancel,
+            workers: 4,
+        },
         &[1, 2],
         &[None],
         &super::rocks_scan_tests::TestReducer,
@@ -2983,9 +2987,7 @@ fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
                 let mut emits = 0;
                 let mut wide_calls = 0;
                 let result = scan_rows_impl(
-                    &view,
-                    1,
-                    2,
+                    crate::storage::column_layout::TableRead::new(&view, 1, 2),
                     ScanRowsRequest {
                         scan: ScanRequest {
                             schema: &schema,
@@ -3009,15 +3011,17 @@ fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
                         }
                         Ok(true)
                     },
-                    None,
-                    None,
-                    Some(&stop),
-                    None,
-                    None,
-                    Some((512, &mut |_, _| {
-                        wide_calls += 1;
-                        Ok(true)
-                    })),
+                    ScanRowsExtra {
+                        stop: Some(&stop),
+                        ..ScanRowsExtra::default()
+                    },
+                    Some(BoundedWide {
+                        batch_bytes: 512,
+                        visitor: &mut |_, _| {
+                            wide_calls += 1;
+                            Ok(true)
+                        },
+                    }),
                 );
                 if cancel_mode {
                     assert_eq!(result.unwrap_err().code, 1317);

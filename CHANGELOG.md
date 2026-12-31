@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-31 — 列存 `layout.rs` 与 `read.rs` 提炼上下文结构体消除参数爆炸
+
+- 在 `storage/column_engine/layout.rs` 提炼 `TableRef`、`TableRead`、`RowVersion`、`ScanBudget`、`HotScanAt`、`RestoredColdRange` 零开销 `Copy` 上下文结构体，清零 `layout.rs` 全部 15 处 `#[allow(clippy::too_many_arguments)]`。
+- 在 `storage/column_engine/read.rs` 提炼 `NamedScanTarget`、`BoundedWide`、`ScanRowsExtra`、`ColdParallelCtx`，清零 `read.rs` 全部 12 处 `#[allow(clippy::too_many_arguments)]`，同步更新 `storage.rs`、`storage/snapshot_rows.rs`、`bulk_load.rs` 及测试调用方。
+- 验证范围为 Linux 容器内 `cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`storage::column_layout` 与 `storage::column_engine_read` 全量单测以及 `scripts/code_inventory.py`，均退出码 0；纯接口结构重构，行为零变化，未运行全量门禁。
+
 ### 2026-12-30 — 加固 bridge 流式线程池锁序与清理高危生产 unwrap
 
 - 将 bridge typed batch 流式执行从每次查询 `std::thread::spawn` 改为最多 16 个常驻线程的懒初始化复用线程池（`TypedWorkerPool`），并将线程池与 `StreamQueue` 纳入 `OrderedMutex` 锁序检查（新增 `BridgeTypedWorkers`、`BridgeStreamQueue`）。
