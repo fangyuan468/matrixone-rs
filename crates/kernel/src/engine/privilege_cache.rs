@@ -6,12 +6,99 @@ const PREFIX: &str = "privilege_cache/";
 const END: &str = "privilege_cache0";
 
 #[derive(PartialEq, Eq)]
-pub(super) struct CachedSelect {
-    pub epoch: u64,
-    pub role: u64,
-    pub secondary: bool,
-    pub database: String,
-    pub query: String,
+struct CachedSelect {
+    epoch: u64,
+    role: u64,
+    secondary: bool,
+    database: String,
+    query: String,
+}
+
+pub(super) struct SessionCache {
+    enabled: bool,
+    entry: RefCell<Option<CachedSelect>>,
+    #[cfg(test)]
+    hits: std::cell::Cell<u64>,
+}
+
+impl SessionCache {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            entry: RefCell::new(None),
+            #[cfg(test)]
+            hits: std::cell::Cell::new(0),
+        }
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.entry.get_mut().take();
+    }
+}
+
+impl Session {
+    pub(super) fn authorize_single_source_select(
+        &self,
+        view: &View<'_>,
+        command: &crate::sql::Command,
+        prepare: bool,
+        epoch: Option<u64>,
+    ) -> Result<()> {
+        let crate::sql::Command::Select(query, _, _) = command else {
+            return Err(storage("SELECT authorization requires a SELECT command"));
+        };
+        let target = crate::table_privileges::target(command, &self.database)?;
+        if let Some((name, _)) = &target {
+            view.check_system_table_visibility(name)?;
+        }
+        let Some(principal) = &self.principal else {
+            return Ok(());
+        };
+        let cache = &self.privilege_cache;
+        let key = epoch
+            .filter(|_| !prepare && cache.enabled && target.is_some())
+            .and_then(|epoch| {
+                let text = query.to_string();
+                (text.len() <= 4096).then(|| CachedSelect {
+                    epoch,
+                    role: principal.role_id,
+                    secondary: self.secondary_roles,
+                    database: self.database.clone(),
+                    query: text,
+                })
+            });
+        if key
+            .as_ref()
+            .is_some_and(|key| cache.entry.borrow().as_ref() == Some(key))
+        {
+            #[cfg(test)]
+            cache.hits.set(cache.hits.get() + 1);
+            return Ok(());
+        }
+        roles::authorize(
+            view,
+            principal,
+            command,
+            &self.database,
+            self.secondary_roles,
+            &self.cancel,
+        )?;
+        if let Some(key) = key {
+            *cache.entry.borrow_mut() = Some(key);
+        }
+        Ok(())
+    }
 }
 
 fn key(tenant: u64) -> String {
@@ -158,10 +245,22 @@ mod tests {
             .unwrap()
             .session;
         let mut user = engine.session_for_user(identity).unwrap();
+        user.execute("SELECT a FROM d.t", &[], true).unwrap();
+        assert!(user.privilege_cache.entry.borrow().is_none());
         sql(&mut user, "SELECT a FROM d.t");
-        assert!(user.privilege_cache.borrow().is_some());
+        assert!(user.privilege_cache.entry.borrow().is_some());
+        user.execute("SELECT a FROM d.t", &[], true).unwrap();
+        assert_eq!(user.privilege_cache.hits.get(), 0, "prepare must not hit");
         sql(&mut user, "SELECT a FROM d.t");
-        assert_eq!(user.privilege_cache_hits.get(), 1);
+        assert_eq!(user.privilege_cache.hits.get(), 1);
+        sql(&mut user, "BEGIN");
+        sql(&mut user, "SELECT a FROM d.t");
+        sql(&mut user, "ROLLBACK");
+        assert_eq!(
+            user.privilege_cache.hits.get(),
+            1,
+            "transaction must not hit"
+        );
         sql(&mut user, "SET ROLE s");
         assert_eq!(
             user.execute("SELECT a FROM d.t", &[], false)
@@ -171,16 +270,16 @@ mod tests {
         );
         sql(&mut user, "SET ROLE r");
         sql(&mut user, "SET SESSION enable_privilege_cache = off");
-        assert!(user.privilege_cache.borrow().is_none());
+        assert!(user.privilege_cache.entry.borrow().is_none());
         sql(&mut user, "SELECT a FROM d.t");
         sql(&mut user, "SELECT a FROM d.t");
-        assert_eq!(user.privilege_cache_hits.get(), 1);
+        assert_eq!(user.privilege_cache.hits.get(), 1);
         sql(&mut user, "SET SESSION enable_privilege_cache = on");
         sql(&mut user, "SELECT a FROM d.t");
         let (tx, permit) = engine.write().unwrap();
         sql(&mut user, "SELECT a FROM d.t");
         assert_eq!(
-            user.privilege_cache_hits.get(),
+            user.privilege_cache.hits.get(),
             1,
             "a concurrent writer must bypass cache"
         );
@@ -188,7 +287,7 @@ mod tests {
         drop(permit);
         sql(&mut user, "SELECT a FROM d.t");
         sql(&mut user, "SELECT a FROM d.t");
-        assert_eq!(user.privilege_cache_hits.get(), 2);
+        assert_eq!(user.privilege_cache.hits.get(), 2);
         sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM r");
         assert_eq!(
             user.execute("SELECT a FROM d.t", &[], false)
@@ -196,6 +295,17 @@ mod tests {
                 .code,
             20101
         );
+        sql(&mut user, "SET SESSION enable_privilege_cache = off");
+        sql(&mut user, "SET SESSION enable_privilege_cache = on");
+        for _ in 0..2 {
+            assert_eq!(
+                user.execute("SELECT a FROM d.t", &[], false)
+                    .unwrap_err()
+                    .code,
+                20101
+            );
+            assert!(user.privilege_cache.entry.borrow().is_none());
+        }
         drop((user, admin, engine));
         fs::remove_dir_all(path).unwrap();
     }

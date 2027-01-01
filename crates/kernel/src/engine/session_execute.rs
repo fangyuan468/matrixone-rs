@@ -1683,50 +1683,7 @@ impl Session {
                     .map(|(reply, _)| reply);
                 }
                 let command = Command::Select(query.clone(), parameters, meta.clone());
-                if let Some((name, _)) = crate::table_privileges::target(&command, &self.database)?
-                {
-                    view.check_system_table_visibility(&name)?;
-                }
-                if let Some(principal) = &self.principal {
-                    let cache_key = if !prepare
-                        && self.privilege_cache_enabled
-                        && crate::table_privileges::target(&command, &self.database)?.is_some()
-                    {
-                        let text = query.to_string();
-                        epoch.filter(|_| text.len() <= 4096).map(|epoch| {
-                            privilege_cache::CachedSelect {
-                                epoch,
-                                role: principal.role_id,
-                                secondary: self.secondary_roles,
-                                database: self.database.clone(),
-                                query: text,
-                            }
-                        })
-                    } else {
-                        None
-                    };
-                    let hit = cache_key
-                        .as_ref()
-                        .is_some_and(|key| self.privilege_cache.borrow().as_ref() == Some(key));
-                    #[cfg(test)]
-                    if hit {
-                        self.privilege_cache_hits
-                            .set(self.privilege_cache_hits.get() + 1);
-                    }
-                    if !hit {
-                        roles::authorize(
-                            &view,
-                            principal,
-                            &command,
-                            &self.database,
-                            self.secondary_roles,
-                            &self.cancel,
-                        )?;
-                        if let Some(key) = cache_key {
-                            *self.privilege_cache.borrow_mut() = Some(key);
-                        }
-                    }
-                }
+                self.authorize_single_source_select(&view, &command, prepare, epoch)?;
                 if self.principal.is_some() && crate::bind::has_subquery(query) {
                     authorize_query_relations(self, query, &view)?;
                 }

@@ -236,13 +236,12 @@ impl Engine {
             fulltext_bloom_filter_pushdown: false,
             ivf_probe_limit: 5,
             ivf_preload_entries: false,
-            privilege_cache_enabled: self.privilege_cache_global(tenant),
             remap_hint: false,
             protected_databases: self.protected_databases_global(tenant),
             query_results: query_result::SessionState::new(self.query_results.global(tenant)),
-            privilege_cache: RefCell::new(None),
-            #[cfg(test)]
-            privilege_cache_hits: std::cell::Cell::new(0),
+            privilege_cache: privilege_cache::SessionCache::new(
+                self.privilege_cache_global(tenant),
+            ),
             database: "default".into(),
             transaction: None,
             column_copy: RefCell::new(None),

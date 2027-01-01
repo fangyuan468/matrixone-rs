@@ -1034,11 +1034,11 @@ pub(super) fn execute(
         session
             .engine
             .set_privilege_cache_global(session.tenant, enabled)?;
+        if !enabled {
+            session.privilege_cache.invalidate();
+        }
     } else {
-        session.privilege_cache_enabled = enabled;
-    }
-    if !enabled {
-        session.privilege_cache.borrow_mut().take();
+        session.privilege_cache.set_enabled(enabled);
     }
     Ok(Some(Reply {
         in_transaction: session.transaction.is_some(),
