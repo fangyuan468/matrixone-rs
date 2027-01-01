@@ -1036,6 +1036,7 @@ thread_local! {
     pub(crate) static TEST_WRITER_ADMISSION_ENTERED: RefCell<Option<std::sync::mpsc::SyncSender<bool>>> = const { RefCell::new(None) };
     pub(crate) static TEST_COMMIT_BARRIER: RefCell<Option<TestCommitBarrier>> = const { RefCell::new(None) };
     pub(crate) static FAIL_SQL_AFTER_NATIVE_COMMIT: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static FAIL_SQL_NATIVE_ABORT: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TEST_UNKNOWN_RETAINED: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TEST_SNAPSHOT_ENTERED: RefCell<Option<std::sync::mpsc::Sender<()>>> = const { RefCell::new(None) };
     pub(crate) static TEST_RECORD_COLUMN_LOCKS: Cell<bool> = const { Cell::new(false) };
@@ -2938,6 +2939,10 @@ impl WriteTransaction {
         self.with_commit_lock(Self::commit_locked)?
     }
     pub(crate) fn abort(self) -> Result<()> {
+        #[cfg(test)]
+        if FAIL_SQL_NATIVE_ABORT.with(|armed| armed.replace(false)) {
+            return Err(io::Error::other("injected native abort failure"));
+        }
         self.tx.rollback().map_err(io::Error::other)
     }
 

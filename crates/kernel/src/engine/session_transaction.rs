@@ -663,6 +663,16 @@ impl Session {
             .map_err(storage)
     }
 
+    pub(super) fn abort_native_write(&mut self, tx: WriteTransaction) -> Result<()> {
+        self.pending_restore.clear();
+        tx.abort().map_err(storage)?;
+        if let Some(permit) = &mut self.permit {
+            // A confirmed abort leaves the write epoch valid for existing snapshots.
+            permit.may_publish = false;
+        }
+        Ok(())
+    }
+
     pub(super) fn finish_transaction(&mut self, commit: bool) -> Result<()> {
         if commit
             && let Some(Transaction::Staged(staged)) = &self.transaction
@@ -764,8 +774,7 @@ impl Session {
                         crate::ownership::checkpoint("transaction_after_commit")?;
                         Ok(())
                     } else {
-                        self.pending_restore.clear();
-                        tx.abort().map_err(storage)
+                        self.abort_native_write(*tx)
                     }
                 }
                 Some(Transaction::Staged(_)) => Ok(()),
@@ -777,13 +786,6 @@ impl Session {
         self.statement_logical_checkpoint = None;
         if result.as_ref().is_err_and(|error| error.fatal) {
             self.engine.stop();
-        }
-        if !commit
-            && result.is_ok()
-            && let Some(permit) = &mut self.permit
-        {
-            // A successful native abort cannot have published the write set.
-            permit.may_publish = false;
         }
         self.permit.take();
         self.logical.take();

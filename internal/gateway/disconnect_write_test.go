@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -247,5 +249,130 @@ func TestWatchQueryConnectionBoundsPipelinedBytes(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(time.Second):
 		t.Fatal("unbounded pipelined input")
+	}
+}
+
+func TestDisconnectedNativeWriterPreservesRepeatableRead(t *testing.T) {
+	for _, end := range []string{"disconnect", "ROLLBACK", "COMMIT"} {
+		for _, mode := range []string{"text", "named", "binary"} {
+			t.Run(end+"/"+mode, func(t *testing.T) {
+				engine, err := kernel.OpenService(t.TempDir(), "REPEATABLE-READ", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				address := startFixtureGateway(t, engine)
+				connect := func() *client.Conn {
+					t.Helper()
+					conn, err := client.Connect(address, "fixture", "fixture-only", "default")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = conn.Close() })
+					if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					return conn
+				}
+				writer, reader, observer := connect(), connect(), connect()
+				exec := func(conn *client.Conn, query string) {
+					t.Helper()
+					result, err := conn.Execute(query)
+					if err != nil {
+						t.Fatalf("%s: %v", query, err)
+					}
+					result.Close()
+				}
+				run := func(conn *client.Conn, query string) (*mysql.Result, error) {
+					t.Helper()
+					switch mode {
+					case "named":
+						exec(conn, "PREPARE p FROM '"+query+"'")
+						defer exec(conn, "DEALLOCATE PREPARE p")
+						return conn.Execute("EXECUTE p")
+					case "binary":
+						stmt, err := conn.Prepare(query)
+						if err != nil {
+							t.Fatalf("prepare %s: %v", query, err)
+						}
+						defer stmt.Close()
+						fields, err := stmt.GetColumnFields()
+						if err != nil || stmt.ParamNum() != 0 || len(fields) != stmt.ColumnNum() {
+							t.Fatalf("prepare %s: fields=%v err=%v", query, fields, err)
+						}
+						if strings.HasPrefix(query, "SELECT") {
+							if len(fields) != 1 || string(fields[0].Name) != "v" || fields[0].Type != mysql.MYSQL_TYPE_LONG {
+								t.Fatalf("prepare %s: unexpected fields %v", query, fields)
+							}
+						} else if len(fields) != 0 {
+							t.Fatalf("prepare %s: expected no result columns", query)
+						}
+						return stmt.Execute()
+					default:
+						return conn.Execute(query)
+					}
+				}
+				check := func(conn *client.Conn, id, want int64) {
+					t.Helper()
+					query := fmt.Sprintf("SELECT v FROM epoch_probe WHERE id=%d", id)
+					result, err := run(conn, query)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer result.Close()
+					got, err := result.GetInt(0, 0)
+					if err != nil || got != want || result.RowNumber() != 1 ||
+						len(result.Fields) != 1 || string(result.Fields[0].Name) != "v" ||
+						result.Fields[0].Type != mysql.MYSQL_TYPE_LONG {
+						t.Fatalf("%s: got %d (%v), want %d and one INT column", query, got, err, want)
+					}
+				}
+				// Updates without a primary key use a native transaction
+				// once an explicit RR transaction needs to write.
+				exec(observer, "CREATE TABLE epoch_probe(id INT, v INT)")
+				exec(observer, "INSERT INTO epoch_probe VALUES (1,10),(2,20)")
+				exec(reader, "BEGIN")
+				check(reader, 2, 20)
+				exec(writer, "BEGIN")
+				exec(writer, "UPDATE epoch_probe SET v=11 WHERE id=1")
+				check(writer, 1, 11)
+				check(observer, 1, 10)
+				if end == "disconnect" {
+					if err := writer.Conn.Conn.Close(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					exec(writer, end)
+				}
+
+				const update = "UPDATE epoch_probe SET v=21 WHERE id=2"
+				result, err := run(reader, update)
+				if end == "COMMIT" {
+					var wire *mysql.MyError
+					if !errors.As(err, &wire) || wire.Code != 1235 || wire.State != "0A000" ||
+						!strings.Contains(wire.Message, "current REPEATABLE READ snapshot") {
+						t.Fatalf("execute after real commit: %v", err)
+					}
+					check(reader, 2, 20)
+				} else {
+					if err != nil {
+						t.Fatalf("execute after %s: %v", end, err)
+					}
+					if result.AffectedRows != 1 || result.HasResultset() ||
+						result.Status&mysql.SERVER_STATUS_IN_TRANS == 0 {
+						t.Errorf("update: affected=%d status=%d", result.AffectedRows, result.Status)
+					}
+					result.Close()
+					check(reader, 2, 21)
+				}
+				check(observer, 2, 20)
+				exec(reader, "ROLLBACK")
+				check(reader, 2, 20)
+				wantWriter := int64(10)
+				if end == "COMMIT" {
+					wantWriter = 11
+				}
+				check(observer, 1, wantWriter)
+			})
+		}
 	}
 }

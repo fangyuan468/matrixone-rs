@@ -782,8 +782,15 @@ impl Drop for Session {
                 admins.remove(&self.tenant);
             }
         }
-        self.pending_restore.clear();
-        self.transaction.take();
+        match self.transaction.take() {
+            Some(Transaction::Write(tx)) => {
+                let _ = self.abort_native_write(*tx);
+            }
+            transaction => {
+                self.pending_restore.clear();
+                drop(transaction);
+            }
+        }
         self.column_copy.get_mut().take();
         self.permit.take();
         self.logical.take();
