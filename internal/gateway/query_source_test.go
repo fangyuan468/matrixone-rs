@@ -336,6 +336,75 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		}
 		execute(t, "SELECT 1 INTERSECT ALL SELECT 1", nil, [][]any{{1}})
 	})
+	t.Run("parenthesized IN sets", func(t *testing.T) {
+		setup(t, "CREATE TABLE t1(a INT)", "INSERT INTO t1 VALUES (1),(2)")
+		cols := []string{"a"}
+		want := [][]any{{1}}
+		for _, tc := range []struct {
+			name  string
+			query string
+		}{
+			{"MO right parenthesis", "SELECT * FROM t1 WHERE a IN    ( SELECT 1 UNION ( SELECT 1 UNION SELECT 1 ) );"},
+			{"MO left parenthesis", "SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  UNION SELECT 1 );"},
+			{"MO unparenthesized arms", "SELECT * FROM t1 WHERE a IN    ( SELECT 1 UNION SELECT 1 UNION SELECT 1 );"},
+			{"unparenthesized INTERSECT", "SELECT * FROM t1 WHERE a IN (SELECT 1 INTERSECT SELECT 1)"},
+			{"INTERSECT", "SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  INTERSECT SELECT 1 );"},
+			{"EXCEPT", "SELECT * FROM t1 WHERE a IN ((SELECT 1) EXCEPT SELECT 2)"},
+			{"MINUS", "SELECT * FROM t1 WHERE a IN ((SELECT 1) MINUS SELECT 2)"},
+			{"IN list", "SELECT * FROM t1 WHERE a IN ((SELECT 1 AS `EXCEPT`), (3))"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Run("ordinary", func(t *testing.T) { execute(t, tc.query, cols, want) })
+				t.Run("SQL PREPARE", func(t *testing.T) {
+					joinExec(t, c, "PREPARE in_set FROM '"+tc.query+"'")
+					defer joinExec(t, c, "DEALLOCATE PREPARE in_set")
+					execute(t, "EXECUTE in_set", cols, want)
+				})
+				t.Run("binary", func(t *testing.T) {
+					stmt, err := c.Prepare(tc.query)
+					if err != nil {
+						t.Fatalf("binary prepare: %v", err)
+					}
+					defer stmt.Close()
+					fields, err := stmt.GetColumnFields()
+					if err != nil {
+						t.Fatal(err)
+					}
+					checkFields(t, fields, cols)
+					r, err := stmt.Execute()
+					check(t, tc.query, r, err, cols, want)
+				})
+			})
+		}
+		t.Run("parameter and escaped text", func(t *testing.T) {
+			q := "SELECT * FROM t1 WHERE a IN ((SELECT a FROM t1 WHERE a=?) /* UNION */ INTERSECT SELECT 1) " +
+				`AND 'a\'b' = 'a''b'`
+			execute(t, strings.Replace(q, "?", "1", 1), cols, want)
+			stmt, err := c.Prepare(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			fields, err := stmt.GetColumnFields()
+			if err != nil || stmt.ParamNum() != 1 {
+				t.Fatalf("binary prepare: %d parameters, fields %v, error %v", stmt.ParamNum(), fields, err)
+			}
+			checkFields(t, fields, cols)
+			r, err := stmt.Execute(1)
+			check(t, q, r, err, cols, want)
+			source := strings.NewReplacer("\\", "\\\\", "'", "''").Replace(q)
+			joinExec(t, c, "PREPARE in_set FROM '"+source+"'")
+			defer joinExec(t, c, "DEALLOCATE PREPARE in_set")
+			joinExec(t, c, "SET @in_set_arg=1")
+			execute(t, "EXECUTE in_set USING @in_set_arg", cols, want)
+		})
+		rejected(t, "SELECT * FROM t1 WHERE a IN ((SELECT 1) INTERSECT)", 1064, "HY000")
+		rejected(t, "SELECT * FROM t1 WHERE a IN ((SELECT 1) EXCEPT (SELECT 2),3)", 1064, "HY000")
+		rejected(t, "SELECT * FROM t1 WHERE a IN (SELECT 1 EXCEPT ALL SELECT 2)", 1235, "0A000")
+		t.Run("parenthesized EXCEPT ALL", func(t *testing.T) {
+			rejected(t, "SELECT * FROM t1 WHERE a IN ((SELECT 1) EXCEPT ALL SELECT 2)", 1235, "0A000")
+		})
+	})
 }
 
 func TestSingleAndMarkOverPreparedMySQL(t *testing.T) {

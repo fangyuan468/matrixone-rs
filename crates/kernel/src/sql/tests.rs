@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn parenthesized_in_set_builds_subquery_and_rejects_trailing_items() {
+    for (operator, expected) in [
+        ("INTERSECT", SetOperator::Intersect),
+        ("EXCEPT", SetOperator::Except),
+        ("MINUS", SetOperator::Except),
+    ] {
+        let sql = format!("SELECT 1 WHERE 1 NOT IN ((SELECT 1) {operator} SELECT 2)");
+        let Statement::Query(query) = parse(&sql).unwrap() else {
+            panic!("expected query: {sql}");
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            panic!("expected SELECT: {sql}");
+        };
+        let Some(Expr::InSubquery {
+            negated: true,
+            subquery,
+            ..
+        }) = &select.selection
+        else {
+            panic!("expected NOT IN subquery: {sql}");
+        };
+        assert!(
+            matches!(subquery.body.as_ref(), SetExpr::SetOperation { op, .. } if *op == expected)
+        );
+        let canonical = query.to_string();
+        assert!(!canonical.contains(dialect::PARENTHESIZED_IN_SET_MARKER));
+        assert_eq!(
+            parse::parse_with_dialect(&canonical, true)
+                .unwrap()
+                .to_string(),
+            canonical
+        );
+    }
+    let sql = "SELECT 1 WHERE 1 IN ((SELECT 1) EXCEPT (SELECT 2),3)";
+    let error = parse(sql).unwrap_err();
+    assert_eq!((error.code, error.state), (1064, "HY000"));
+}
+
 #[cfg(test)]
 #[test]
 fn view_dual_matches_select_without_losing_qualified_sources() {

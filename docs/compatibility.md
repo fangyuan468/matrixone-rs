@@ -347,6 +347,10 @@ SELECT id, round(l2_distance(v,'[0]'),1) AS d FROM vt ORDER BY d LIMIT 3;
 
 **阶段 A 第 3b 刀。** 集合、表函数、派生查询、非递归 CTE 和视图进入物理计划。与固定 MO 一致拒绝 EXCEPT ALL 和 MINUS ALL（1235 / 0A000）。INTERSECT ALL 保留重复度，集合键按 NULL 等值比较。含 IVFFlat 索引的来源支持普通扫描和符合条件的向量近邻检索。视图外层支持相关标量、IN 及多列 IN。派生、集合和 CTE 绑定保留缺对象的错误码及 SQLSTATE。第二轮补修恢复相关子查询的缺列、缺别名及 GROUP BY 错误，以及标量子查询列数、无 FROM 分支和 ORDER BY 位置错误。用文本查询、SQL PREPARE 和二进制 PREPARE 对照 3a，IN 的列数规则保持独立。第三轮补修恢复嵌在标量表达式和 ORDER BY 中的本层聚合，统一分组、WHERE 聚合、函数参数、CAST 与元组宽度诊断。写入和持久视图沿用同一绑定；分组后引用原始输入行的关联求值仍显式受限。沿用现有递归 CTE 限制。集合键超出预算时显式报资源错误。见 [ADR 0196](adr/0196-unify-vector-executor-p3b.md)。
 
+<a id="parenthesized-in-sets"></a>
+
+**IN 子查询的括号集合分支。** 基于 `e888dba0` 修复 `IN ((SELECT …) INTERSECT/EXCEPT/MINUS SELECT …)`。三种 MySQL 入口核对了结果和列定义，固定 MO 的 `subquery/subquery-with-in.sql` 第 552–554 行仍返回同一结果。缺少右分支或集合查询后混入列表项时返回 `1064/HY000`，`EXCEPT ALL` 仍拒绝并返回 `1235/0A000`。受测范围为活跃只读查询，未回放完整原例文件。参考[固定 MO 语法](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/dialect/mysql/mysql_sql.y#L6093-L6257)。
+
 **阶段 A 第 3a 刀（Implemented）。** 普通多表 SELECT 和多表 UPDATE、DELETE 的连接读取统一使用向量化物理树。派生表、视图和子查询调用同一 JOIN 入口，主体按第 3b/3c 刀演进。已实现范围见 [ADR 0195](adr/0195-unify-vector-executor-p3a.md)。
 
 **3a 补修的边界。** 以下反例保留主线 `65c1e8ba` 的预期。另用固定源码 `f964de9b` 的本机构建、独立空库和 REPEATABLE READ 做二进制协议及文本 SQL 对照。两边四条 JOIN 均在 PREPARE 返回一列可空 INT，列名 k、字符集 63、宽度 32、小数位 0。固定 MO 的 flags 为 0，本项目为 32896。下列差异仍未对齐。

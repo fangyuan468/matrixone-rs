@@ -730,7 +730,16 @@ impl Dialect for MoDialect {
                 if word.value == PARENTHESIZED_IN_SET_MARKER && word.quote_style == Some('[')
         ) {
             parser.next_token();
-            return Some(parser.parse_query().map(Expr::Subquery));
+            return Some((|| {
+                let query = parser.parse_query()?;
+                // The marker introduces the entire IN subquery. A trailing
+                // comma must not turn it into a scalar item in an IN list.
+                let next = parser.peek_token();
+                if next.token != Token::RParen {
+                    return parser.expected("closing parenthesis for IN subquery", next);
+                }
+                Ok(Expr::Subquery(query))
+            })());
         }
         // MO's substr_option gives MID and SUBSTR the same FROM/FOR grammar
         // as SUBSTRING. Keep the spelling for projection headings.

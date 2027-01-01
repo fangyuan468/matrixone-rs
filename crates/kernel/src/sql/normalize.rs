@@ -355,20 +355,27 @@ pub(super) fn normalize_parenthesized_in_set_tokens(tokens: &mut Vec<TokenWithSp
             continue;
         }
         let mut depth = 1usize;
-        let mut parenthesized_union = false;
+        let mut parenthesized_set = false;
         for &index in &positions[n + 2..] {
             match tokens[index].token {
                 Token::LParen => depth += 1,
                 Token::RParen if depth == 1 => break,
                 Token::RParen => depth -= 1,
-                _ if depth == 1 && word(index, "union") => {
-                    parenthesized_union = true;
+                Token::Word(ref word)
+                    if depth == 1
+                        && word.quote_style.is_none()
+                        && matches!(
+                            word.keyword,
+                            Keyword::UNION | Keyword::INTERSECT | Keyword::EXCEPT
+                        ) =>
+                {
+                    parenthesized_set = true;
                     break;
                 }
                 _ => {}
             }
         }
-        if parenthesized_union {
+        if parenthesized_set {
             markers.push(nested);
         }
     }
