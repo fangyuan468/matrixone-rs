@@ -4,7 +4,9 @@
 
 查询绑定 `INSTR(文本列, 文本列)` 为列批表达式。执行器从选中行借用两个列槽的字节，与逐行求值共用字符串搜索函数。文本列的绑定结果为 BIGINT，保留 NULL、非 ASCII 匹配规则和按字符计的位置。小写映射可能超过 4 MiB，因而 INSTR 不属于可安全提前到 JOIN 输入的表达式。
 
-字面量、复合参数及非文本列的搜索沿用原标量转换。默认值和写入值仍由标量入口求值。固定 MO 同样以两个字符串向量生成 int64 向量，内部使用小写映射和字符位置搜索。mors 复用现有映射及资源错误规则。[MO 的向量入口](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_binary.go#L6538) · [MO 的搜索规则](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vectorize/instr/instr.go#L57)
+对直接绑定的文本列，搜索词也可绑定为字符串或 NULL 字面量，包括括号包裹的字面量。执行时借用绑定期保存的原始字节，在选中行上调用同一搜索函数。大小写映射和 4 MiB 检查仍发生在实际求值时。复合参数及非文本列沿用标量转换。默认值和写入值仍由标量入口求值。
+
+固定 MO 从两个字符串向量生成 int64 向量，模板在搜索词为常量时复用该输入，搜索使用小写映射和字符位置。DuckDB 同样通过二元向量执行器接收搜索词，默认搜索直接比较字节并将命中位置转为字符位置。mors 沿用现有搜索规则，只复用常量输入的绑定和借用方式。[MO 向量入口](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_binary.go#L6538) · [MO 常量输入](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/baseTemplate.go#L2249) · [MO 搜索规则](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vectorize/instr/instr.go#L57) · [DuckDB INSTR](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/extension/core_functions/scalar/string/instr.cpp)
 
 ## 2026-12-12 的 64 位有符号与无符号混合运算
 

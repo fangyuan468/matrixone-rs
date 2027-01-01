@@ -2222,16 +2222,24 @@ fn compile_extra_native_func(
             kind.is_text().then_some(BoundExpr::Slot { slot, kind })
         };
         let source_slot = bind_text_slot(source)?;
-        let needle_slot = bind_text_slot(needle)?;
+        let needle_arg = match crate::bind::unparenthesized(needle) {
+            Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) => {
+                BoundExpr::Const(TypedScalar::new(Kind::Text, Cell::Text(text.clone())).ok()?)
+            }
+            Expr::Value(Value::Null) => {
+                BoundExpr::Const(TypedScalar::new(Kind::Text, Cell::Null).ok()?)
+            }
+            _ => bind_text_slot(needle)?,
+        };
         let kind = crate::string_functions::validate(
             name,
             &[source, needle],
-            &[source_slot.kind().clone(), needle_slot.kind().clone()],
+            &[source_slot.kind().clone(), needle_arg.kind().clone()],
         )
         .ok()?;
         Some(BoundExpr::ScalarFunc {
             func: NativeScalarFunc::Instr,
-            args: vec![source_slot, needle_slot],
+            args: vec![source_slot, needle_arg],
             kind,
         })
     } else if matches!(name, "nullif" | "ifnull") && args.len() == 2 {

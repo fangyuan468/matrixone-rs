@@ -1,5 +1,10 @@
 # Changelog
 
+### 2027-01-01 — 文本列 INSTR 的字面量搜索词走列批求值
+
+- 文本列的字符串与 NULL 搜索词绑定为常量，执行时借用字节并复用原有 INSTR 搜索。保留 BIGINT 结果、Unicode 字符位置和执行期映射错误。复合参数继续沿用原标量路径。[ADR 0119](docs/adr/0119-string-expansion.md#双文本列-instr)
+- 定向验证覆盖执行计数、三种 MySQL 入口、短路、JOIN 重复行及资源释放。MO 与 DuckDB 对照限于固定源码和已有 MO 原例。
+
 ### 2027-01-01 — 会话退出时清理未消费的结果续批
 
 - Go 会话统一管理列批与 JSON 结果的取消观察器和续批清理。消费回调发生 panic 时也会释放 Rust 待取结果，并继续传播原 panic。[ADR 0223](docs/adr/0223-result-continuation.md#go-会话清理)

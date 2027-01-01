@@ -1407,6 +1407,8 @@ fn signed_abs_paths_and_guards() {
 
 #[test]
 fn instr_text_columns_and_guards() {
+    use std::sync::atomic::Ordering;
+
     use super::expression::{expr_eval_counters, reset_expr_eval_counters};
     use crate::expr::TEST_SLEEP_CALLS;
 
@@ -1515,16 +1517,114 @@ fn instr_text_columns_and_guards() {
     assert_eq!(error.message, "string expression exceeds 4 MiB");
     check_instr("Unicode mapping budget error", 1);
 
+    let check_literal = |label, calls| check(label, calls, 0);
+    for (label, query, values, calls) in [
+        (
+            "literal projection",
+            "SELECT INSTR(body,'a') AS pos FROM searches WHERE id < 9 ORDER BY id",
+            vec![Some(2), Some(1), Some(2), Some(0), None, Some(1)],
+            6,
+        ),
+        (
+            "multibyte literal",
+            "SELECT INSTR(body,('K')) AS pos FROM searches WHERE id < 9 ORDER BY id",
+            vec![Some(0), Some(0), Some(1), Some(0), None, Some(0)],
+            6,
+        ),
+        (
+            "empty literal",
+            "SELECT INSTR(body,\"\") AS pos FROM searches WHERE id < 9 ORDER BY id",
+            vec![Some(1), Some(1), Some(1), Some(1), None, Some(1)],
+            6,
+        ),
+        (
+            "NULL literal skips mapping",
+            "SELECT INSTR(body,NULL) AS pos FROM searches WHERE id IN (1,5,9) ORDER BY id",
+            vec![None, None, None],
+            3,
+        ),
+        (
+            "derived predicate",
+            "SELECT id AS pos FROM (SELECT id,body FROM searches WHERE id < 9 LIMIT 6) q WHERE INSTR(body,'a')=2 ORDER BY id",
+            vec![Some(1), Some(3)],
+            6,
+        ),
+        (
+            "join excludes mapping error",
+            "SELECT s.id AS pos FROM kept k JOIN searches s ON k.id=s.id WHERE INSTR(s.body,'a')=2",
+            vec![Some(1)],
+            1,
+        ),
+        (
+            "literal short circuit",
+            "SELECT CASE WHEN id=9 THEN 42 ELSE INSTR(body,'a') END AS pos FROM searches WHERE id IN (1,9) ORDER BY id",
+            vec![Some(2), Some(42)],
+            1,
+        ),
+        (
+            "literal LIMIT stops before mapping error",
+            "SELECT INSTR(body,'a') AS pos FROM searches WHERE id IN (1,9) LIMIT 1",
+            vec![Some(2)],
+            1,
+        ),
+    ] {
+        reset_expr_eval_counters();
+        let reply = session.execute(query, &[], false).unwrap();
+        assert_eq!(reply.columns[0].name, "pos");
+        let rows: Vec<_> = values
+            .into_iter()
+            .map(|value| vec![value.map_or(Cell::Null, Cell::Int)])
+            .collect();
+        assert_eq!(reply.rows, rows, "{label}");
+        check_literal(label, calls);
+    }
+    let query = "SELECT INSTR(body,'a') AS pos FROM searches WHERE id=9";
     reset_expr_eval_counters();
-    let reply = session
-        .execute(
-            "SELECT INSTR(body,'a') FROM searches WHERE id=1",
-            &[],
-            false,
-        )
-        .unwrap();
-    assert_eq!(reply.rows, vec![vec![Cell::Int(2)]]);
-    check("literal fallback control", 0, 1);
+    let error = session.execute(query, &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(error.message, "string expression exceeds 4 MiB");
+    check_literal("literal execution error", 1);
+
+    let small = Budget::new(48 * 1024);
+    route::TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(small.clone())));
+    let short = session.execute(
+        "SELECT INSTR(body,'a') AS pos FROM searches WHERE id=1",
+        &[],
+        false,
+    );
+    assert_eq!(small.used(), 0);
+    let wide = session.execute(query, &[], false);
+    route::TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+    let short = short.unwrap();
+    assert_eq!(short.rows, [vec![Cell::Int(2)]]);
+    assert_eq!(short.columns[0].kind, "int");
+    let error = wide.unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(error.message, "execution memory budget exceeded");
+    assert_eq!(small.used(), 0);
+    eprintln!("48 KiB budget: small query passed, wide query returned 1037/HY001, budget released");
+
+    let parent = Budget::new(16 * 1024 * 1024);
+    route::TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(parent.clone())));
+    let cancel = session.cancel.clone();
+    let cancel_on_read = cancel.clone();
+    let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+    let read = reached.clone();
+    route::TEST_READ_HOOK.with(|slot| {
+        slot.replace(Some(Box::new(move |_| {
+            read.set(true);
+            cancel_on_read.store(true, Ordering::Release);
+        })));
+    });
+    let cancelled = session.execute(query, &[], false);
+    route::TEST_READ_HOOK.with(|slot| slot.replace(None));
+    route::TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+    cancel.store(false, Ordering::Release);
+    assert!(reached.get());
+    let error = cancelled.unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    assert_eq!(parent.used(), 0);
+    eprintln!("scan cancellation: 1317/70100, budget released");
 
     TEST_SLEEP_CALLS.set(0);
     reset_expr_eval_counters();
@@ -1539,6 +1639,23 @@ fn instr_text_columns_and_guards() {
     check("volatile fallback control", 0, 1);
     assert_eq!(TEST_SLEEP_CALLS.get(), 1);
     eprintln!("NULL body, SLEEP calls={}", TEST_SLEEP_CALLS.get());
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let error = session
+        .execute(
+            "SELECT INSTR(body,CAST(SLEEP(seconds-1) AS CHAR)) FROM searches WHERE id=5",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    assert_eq!(
+        error.message,
+        "invalid argument sleep, bad value input contains negative"
+    );
+    check("volatile error fallback", 0, 1);
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
 
     drop(session);
     drop(engine);

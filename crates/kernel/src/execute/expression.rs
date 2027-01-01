@@ -1299,23 +1299,24 @@ impl BoundExpr {
                 })
             }
             NativeScalarFunc::Instr => {
-                let text_slot = |arg: &Self| {
-                    let Self::Slot { slot, .. } = arg else {
-                        return Err(bad("INSTR requires a text slot"));
+                let text_arg = |index: usize| {
+                    let value = match &args[index] {
+                        Self::Slot { slot, .. } => chunk
+                            .columns()
+                            .get(slot.0 as usize)
+                            .ok_or_else(|| bad("invalid slot"))?
+                            .value(physical)?,
+                        Self::Const(scalar) => scalar.batch_value(),
+                        _ => return Err(bad("INSTR requires a text slot or literal")),
                     };
-                    match chunk
-                        .columns()
-                        .get(slot.0 as usize)
-                        .ok_or_else(|| bad("invalid slot"))?
-                        .value(physical)?
-                    {
+                    match value {
                         BatchValue::Text(text) => Ok(Some(text.as_bytes())),
                         BatchValue::Binary(bytes) => Ok(Some(bytes)),
                         BatchValue::Null => Ok(None),
                         _ => Err(Error::unsupported("expression value outside fixed domain")),
                     }
                 };
-                match (text_slot(&args[0])?, text_slot(&args[1])?) {
+                match (text_arg(0)?, text_arg(1)?) {
                     (Some(source), Some(needle)) => {
                         crate::string_functions::instr(source, needle).map(Cell::Int)
                     }
