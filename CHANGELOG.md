@@ -1,5 +1,10 @@
 # Changelog
 
+### 2027-01-01 — LOCAL INFILE 输入流随语句释放
+
+- 客户端 reader 由当前语句持有，绑定 LOCAL 文本源时移入命令。绑定前发生栈展开时，reader 随语句释放。原生入口为命名 EXECUTE 显式提供的流仍可交给保存的 LOAD。[ADR 0177](docs/adr/0177-local-infile-stream.md#输入流的语句所有权)
+- 定向验证覆盖绑定前的析构、取消和命名执行，以及真实 MySQL 协议的事务读回、失败回滚、上传中断和预处理阶段。对照限于 mors 两版与固定 MO 源码。
+
 ### 2027-01-01 — 双文本列 INSTR 走列批求值
 
 - 双文本列投影及受测比较谓词直接读取绑定列槽，与逐行路径共用字符串搜索。保留 Unicode 字符位置、NULL 和执行期的 4 MiB 映射错误。字面量和复合参数继续经标量入口。[ADR 0119](docs/adr/0119-string-expansion.md#双文本列-instr)

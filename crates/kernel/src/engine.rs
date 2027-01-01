@@ -745,7 +745,6 @@ pub struct Session {
     sql_prepared: BTreeMap<String, (Arc<session_prepare::Source>, usize)>,
     binary_prepared: BTreeMap<u64, Arc<session_prepare::Source>>,
     user_variables: crate::user_variable::UserVariables,
-    local_input: RefCell<Option<Box<dyn std::io::Read + Send>>>,
 }
 
 #[cfg(test)]

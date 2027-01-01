@@ -18,3 +18,14 @@ LOCAL INFILE 由 MySQL 会话请求客户端发送文件，文件名仅作为协
 固定 MO 的变量映射源码将变量字段标记为跳过，本实现的会话赋值来自本轮
 明确要求，不能据此声称已验证 MO 的赋值行为。LOCAL 根据 MO external reader
 使用非严格字段数规则，服务端文件仍采用会话严格模式。
+
+## 输入流的语句所有权
+
+原生 LOCAL 执行入口把 reader 交给当前语句。绑定 LOCAL 文本源时移入命令，
+准备阶段保留空文本源以校验目标。原生调用若为命名 EXECUTE 显式提供 reader，
+同一语句将其交给保存的命令。绑定前返回或栈展开时，语句直接释放未使用的
+reader，Session 无需代管。网关的请求协商、取消、正常 EOF 和提交规则沿用上文。
+
+固定 MO 在单条 LOAD 运行期间管理输入任务，执行失败时关闭管道读端并等待任务；
+请求取消时也关闭读端。mors 通过语句及文本源的析构释放原有通道接收端。
+[固定 MO 的执行与清理](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/status_stmt.go#L130-L169)

@@ -679,3 +679,76 @@ fn ivfflat_checkpoint_refunds_workspace() {
     );
     drop(engine);
 }
+
+#[test]
+fn local_input_drops_before_binding_on_unwind() {
+    use std::{
+        io::{self, Read},
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::atomic::AtomicUsize,
+    };
+
+    struct UnusedInput(Arc<AtomicUsize>);
+    impl Read for UnusedInput {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("input must not be read before binding")
+        }
+    }
+    impl Drop for UnusedInput {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!("mors-local-input-unwind-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let statement = "LOAD DATA LOCAL INFILE 'client.csv' INTO TABLE local_t";
+    let drops = Arc::new(AtomicUsize::new(0));
+    TEST_SESSION_EXECUTE_HOOK.with(|slot| {
+        slot.replace(Some(Box::new(|| {
+            panic!("injected before statement binding")
+        })));
+    });
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        session.execute_local(statement, Box::new(UnusedInput(Arc::clone(&drops))))
+    }));
+    let panic = result.unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"injected before statement binding")
+    );
+    assert_eq!(
+        drops.load(Ordering::Relaxed),
+        1,
+        "reader retained by live session"
+    );
+
+    let error = session.execute(statement, &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    assert!(error.message.contains("requires a client stream"));
+
+    session.cancel.store(true, Ordering::Release);
+    let error = session
+        .execute_local(statement, Box::new(UnusedInput(Arc::clone(&drops))))
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+    session.cancel.store(false, Ordering::Release);
+
+    sql(&mut session, "CREATE TABLE local_t (id INT PRIMARY KEY)");
+    sql(
+        &mut session,
+        &format!("PREPARE load_local FROM \"{statement}\""),
+    );
+    let reply = session
+        .execute_local("EXECUTE load_local", Box::new(io::Cursor::new(b"1\n")))
+        .unwrap();
+    assert_eq!(reply.affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM local_t").rows,
+        [[Cell::Int(1)]]
+    );
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}

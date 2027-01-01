@@ -12,6 +12,14 @@ struct BoundStatement {
     cte_checks: Vec<Query>,
 }
 
+type LocalInput = Box<dyn std::io::Read + Send>;
+
+#[derive(Default)]
+struct StatementIo<'a> {
+    local_input: Option<LocalInput>,
+    column_sink: Option<&'a mut dyn ColumnResultSink>,
+}
+
 struct WriteAdmission {
     temporary: bool,
     filtered: Option<row_lock_sql::Candidate>,
@@ -87,10 +95,7 @@ impl Session {
         sql: &str,
         input: Box<dyn std::io::Read + Send>,
     ) -> Result<Reply> {
-        *self.local_input.borrow_mut() = Some(input);
-        let result = self.execute(sql, &[], false);
-        self.local_input.borrow_mut().take();
-        result
+        self.execute_text(sql, &[], false, Some(input))
     }
 
     /// Start an authenticated client without an implicitly selected database.
@@ -172,17 +177,36 @@ impl Session {
     }
 
     pub fn execute(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
+        self.execute_text(sql, params, prepare, None)
+    }
+
+    fn execute_text(
+        &mut self,
+        sql: &str,
+        params: &[Cell],
+        prepare: bool,
+        local_input: Option<LocalInput>,
+    ) -> Result<Reply> {
         #[cfg(test)]
         let test_execute_hook = TEST_SESSION_EXECUTE_HOOK.with(|slot| slot.borrow_mut().take());
         #[cfg(test)]
         if let Some(hook) = test_execute_hook {
             hook();
         }
-        self.execute_statement(sql, params, prepare, sql, None)
+        self.execute_statement(
+            sql,
+            params,
+            prepare,
+            sql,
+            StatementIo {
+                local_input,
+                column_sink: None,
+            },
+        )
     }
 
     pub fn execute_prepared(&mut self, sql: &str, params: &[Cell]) -> Result<Reply> {
-        self.execute_statement(sql, params, false, "", None)
+        self.execute_statement(sql, params, false, "", StatementIo::default())
     }
 
     pub fn execute_with_sink(
@@ -192,7 +216,16 @@ impl Session {
         prepare: bool,
         column_sink: Option<&mut dyn ColumnResultSink>,
     ) -> Result<Reply> {
-        self.execute_statement(sql, params, prepare, sql, column_sink)
+        self.execute_statement(
+            sql,
+            params,
+            prepare,
+            sql,
+            StatementIo {
+                local_input: None,
+                column_sink,
+            },
+        )
     }
 
     pub fn execute_prepared_with_sink(
@@ -201,7 +234,16 @@ impl Session {
         params: &[Cell],
         column_sink: Option<&mut dyn ColumnResultSink>,
     ) -> Result<Reply> {
-        self.execute_statement(sql, params, false, "", column_sink)
+        self.execute_statement(
+            sql,
+            params,
+            false,
+            "",
+            StatementIo {
+                local_input: None,
+                column_sink,
+            },
+        )
     }
 
     /// Classify a typed-result request before execution using the same compiler
@@ -220,7 +262,7 @@ impl Session {
         params: &[Cell],
         prepare: bool,
         catalog_source: &str,
-        column_sink: Option<&mut dyn ColumnResultSink>,
+        mut io: StatementIo<'_>,
     ) -> Result<Reply> {
         if self.engine.stopped.load(Ordering::Acquire) {
             return Err(storage(
@@ -250,15 +292,17 @@ impl Session {
             if statement.len() != normalized.len() && sql.len() > crate::types::MAX_SQL_REQUEST {
                 return Err(Error::resource("SQL exceeds 4 MiB"));
             }
-            let column_sink =
-                column_sink.filter(|_| !prepare && !self.query_results.saving(&save_decision));
+            io.column_sink = io
+                .column_sink
+                .take()
+                .filter(|_| !prepare && !self.query_results.saving(&save_decision));
             let mut reply = self.execute_inner(
                 statement,
                 params,
                 prepare,
                 &save_decision,
                 catalog_source,
-                column_sink,
+                &mut io,
             )?;
             if !prepare {
                 if !reply.columns.is_empty() && matches!(normalized, std::borrow::Cow::Owned(_)) {
@@ -809,7 +853,7 @@ impl Session {
         prepare: bool,
         save_decision: &query_result::SaveDecision<'_>,
         catalog_source: &str,
-        column_sink: Option<&mut dyn ColumnResultSink>,
+        io: &mut StatementIo<'_>,
     ) -> Result<Reply> {
         let (mut preparsed, reply) = self.begin_command(sql, params, prepare, catalog_source)?;
         if let Some(reply) = reply {
@@ -823,21 +867,22 @@ impl Session {
             )
             && let Some(action) = session_prepare::resolve(self, &mut preparsed)?
         {
-            let reply = self.execute_sql_action(action, save_decision, column_sink)?;
+            let reply = self.execute_sql_action(action, save_decision, io)?;
             return Ok(Reply {
                 in_transaction: self.transaction.is_some(),
                 ..reply
             });
         }
-        let bound = self.bind_statement(sql, params, prepare, catalog_source)?;
-        self.execute_bound(sql, prepare, save_decision, column_sink, bound)
+        let bound =
+            self.bind_statement(sql, params, prepare, catalog_source, &mut io.local_input)?;
+        self.execute_bound(sql, prepare, save_decision, io.column_sink.take(), bound)
     }
 
     fn execute_sql_action(
         &mut self,
         action: session_prepare::Action,
         save_decision: &query_result::SaveDecision<'_>,
-        column_sink: Option<&mut dyn ColumnResultSink>,
+        io: &mut StatementIo<'_>,
     ) -> Result<Reply> {
         match action {
             session_prepare::Action::Complete => Ok(Reply::default()),
@@ -848,14 +893,20 @@ impl Session {
                         info
                     } else {
                         crate::sql::compile(&source, &[], true)?;
-                        self.execute_saved_source(&source, &[], true, save_decision, None)?
+                        self.execute_saved_source(
+                            &source,
+                            &[],
+                            true,
+                            save_decision,
+                            &mut StatementIo::default(),
+                        )?
                     };
                 session_prepare::register(self, name, source, info.parameters)?;
                 Ok(Reply::default())
             }
             session_prepare::Action::Execute { source, values } => {
                 self.with_prepared_database(&source, |session, source| {
-                    session.execute_saved_source(source, &values, false, save_decision, column_sink)
+                    session.execute_saved_source(source, &values, false, save_decision, io)
                 })
             }
         }
@@ -867,15 +918,15 @@ impl Session {
         params: &[Cell],
         prepare: bool,
         save_decision: &query_result::SaveDecision<'_>,
-        column_sink: Option<&mut dyn ColumnResultSink>,
+        io: &mut StatementIo<'_>,
     ) -> Result<Reply> {
         if let (_, Some(reply)) = self.begin_command(sql, params, prepare, "")? {
             return Ok(reply);
         }
         // Only a template accepted by the ordinary compiler is stored. SQL
         // PREPARE, EXECUTE and DEALLOCATE cannot themselves be templates.
-        let bound = self.bind_statement(sql, params, prepare, "")?;
-        self.execute_bound(sql, prepare, save_decision, column_sink, bound)
+        let bound = self.bind_statement(sql, params, prepare, "", &mut io.local_input)?;
+        self.execute_bound(sql, prepare, save_decision, io.column_sink.take(), bound)
     }
 
     fn bind_statement(
@@ -884,6 +935,7 @@ impl Session {
         params: &[Cell],
         prepare: bool,
         catalog_source: &str,
+        local_input: &mut Option<LocalInput>,
     ) -> Result<BoundStatement> {
         let (mut command, read_ctes, mut group_bindings) =
             if self.remap_hint && self.principal.is_some() {
@@ -910,10 +962,9 @@ impl Session {
             && source.local
             && !prepare
         {
-            let reader =
-                self.local_input.borrow_mut().take().ok_or_else(|| {
-                    Error::unsupported("LOAD DATA LOCAL requires a client stream")
-                })?;
+            let reader = local_input
+                .take()
+                .ok_or_else(|| Error::unsupported("LOAD DATA LOCAL requires a client stream"))?;
             source.input = Some(crate::lock_order::OrderedMutex::new(
                 crate::lock_order::LockLevel::LoadInput,
                 reader,
