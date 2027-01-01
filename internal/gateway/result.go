@@ -294,19 +294,32 @@ func encodeResultRow(columns []kernel.Column, values []kernel.Cell, binaryRows b
 		row = make([]byte, 1+(len(values)+9)/8)
 	}
 	for i, value := range values {
-		if value.Type == "null" {
+		column := columns[i]
+		switch value.Type {
+		case "null":
 			if binaryRows {
 				row[1+(i+2)/8] |= 1 << ((i + 2) % 8)
 			} else {
 				row = append(row, 0xfb)
 			}
-			continue
+		case "text":
+			switch column.Kind {
+			case "text", "manual_text", "show_variable", "char", "varchar", "catalog", "catalog_collation":
+			default:
+				return nil, fmt.Errorf("text/schema mismatch")
+			}
+			var text string
+			if err := json.Unmarshal(value.Value, &text); err != nil {
+				return nil, err
+			}
+			row = appendLengthEncodedBytes(row, []byte(text))
+		default:
+			data, err := encodeCell(value, column, binaryRows)
+			if err != nil {
+				return nil, err
+			}
+			row = append(row, data...)
 		}
-		data, err := encodeCell(value, columns[i], binaryRows)
-		if err != nil {
-			return nil, err
-		}
-		row = append(row, data...)
 	}
 	return row, nil
 }
@@ -413,15 +426,6 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 			return binary.LittleEndian.AppendUint64(nil, math.Float64bits(n)), nil
 		}
 		text = strconv.AppendFloat(nil, n, 'f', -1, 64)
-	case "text":
-		if kind != "text" && kind != "manual_text" && kind != "show_variable" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
-			return nil, fmt.Errorf("text/schema mismatch")
-		}
-		var value string
-		if err := json.Unmarshal(cell.Value, &value); err != nil {
-			return nil, err
-		}
-		text = []byte(value)
 	case "json":
 		if kind != "json" {
 			return nil, fmt.Errorf("JSON/schema mismatch")

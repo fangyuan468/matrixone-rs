@@ -499,7 +499,8 @@ func TestJSONContinuationClient(t *testing.T) {
 		}
 		return r
 	}
-	const sql = jsonContinuationSQL
+	sql := strings.Replace(jsonContinuationSQL, "body,f",
+		"body,f,CASE WHEN result=150 THEN NULL WHEN result=151 THEN '' ELSE '你好\"' END AS note", 1)
 	query(jsonFixtureCreate)
 	query(jsonFixtureInsert)
 	query("PREPARE j FROM '" + strings.ReplaceAll(sql, "'", "''") + "'")
@@ -512,9 +513,23 @@ func TestJSONContinuationClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, r := range []*mysql.Result{query(sql), query("EXECUTE j"), binary} {
-		if r.RowNumber() != 300 || r.ColumnNumber() != 3 {
+	direct := query(sql)
+	preparedFields, err := p.GetColumnFields()
+	if err != nil || len(preparedFields) != len(direct.Fields) {
+		t.Fatalf("binary prepare metadata: %d fields, %v", len(preparedFields), err)
+	}
+	wantBody := strings.Repeat("x", 60000)
+	for i, r := range []*mysql.Result{direct, query("EXECUTE j"), binary} {
+		if r.RowNumber() != 300 || r.ColumnNumber() != 4 {
 			t.Fatalf("entry %d: %d rows, %d columns", i, r.RowNumber(), r.ColumnNumber())
+		}
+		for j, f := range r.Fields {
+			if !bytes.Equal(f.Dump(), direct.Fields[j].Dump()) || !bytes.Equal(f.Dump(), preparedFields[j].Dump()) {
+				t.Fatalf("entry %d field %d: %+v, direct=%+v prepared=%+v", i, j, f, direct.Fields[j], preparedFields[j])
+			}
+		}
+		if f := r.Fields[2]; string(f.Name) != "f" || f.Type != mysql.MYSQL_TYPE_FLOAT || f.ColumnLength != 6 || f.Decimal != 2 {
+			t.Fatalf("entry %d FLOAT(6,2) metadata: %+v", i, f)
 		}
 		for j := range 300 {
 			id, err := r.GetInt(j, 0)
@@ -522,25 +537,66 @@ func TestJSONContinuationClient(t *testing.T) {
 				t.Fatalf("entry %d row %d: %d %v", i, j, id, err)
 			}
 			payload, err := r.GetString(j, 1)
-			if err != nil || payload != strings.Repeat("x", 60000) {
+			if err != nil || payload != wantBody {
 				t.Fatalf("entry %d row %d: %d payload bytes, %v", i, j, len(payload), err)
 			}
 			value, err := r.GetFloat(j, 2)
 			if err != nil || value != 1.25 {
 				t.Fatalf("entry %d row %d: %v %v", i, j, value, err)
 			}
+			null, err := r.IsNull(j, 3)
+			if err != nil || null != (id == 150) {
+				t.Fatalf("entry %d row %d: note NULL=%v, %v", i, j, null, err)
+			}
+			if !null {
+				want := "你好\""
+				if id == 151 {
+					want = ""
+				}
+				note, err := r.GetString(j, 3)
+				if err != nil || note != want {
+					t.Fatalf("entry %d row %d: note=%q, %v", i, j, note, err)
+				}
+			}
 		}
 		t.Logf("entry %d: %d ordered rows, all payloads verified", i, r.RowNumber())
 	}
 	const held = jsonResultSpillLimit - 1
-	jsonResultSpillBytes.Add(held)
-	defer jsonResultSpillBytes.Add(-held)
-	_, err = c.Execute(sql)
+	err = func() error {
+		jsonResultSpillBytes.Add(held)
+		defer jsonResultSpillBytes.Add(-held)
+		_, err := c.Execute(sql)
+		return err
+	}()
 	var limit *mysql.MyError
 	if !errors.As(err, &limit) || limit.Code != 1037 || limit.State != "HY001" || limit.Message != "JSON result spill budget exceeded" {
 		t.Fatalf("expected pre-frame JSON staging limit: %v", err)
 	}
 	query("SELECT 9")
+
+	oversizedFields := strings.Repeat(",CASE WHEN result=2 THEN repeat('a',60000) ELSE 'ok' END", 140)
+	lateSQL := "SELECT f" + oversizedFields + " FROM generate_series(1,2) g CROSS JOIN json_fixture"
+	query("PREPARE too_wide FROM '" + strings.ReplaceAll(lateSQL, "'", "''") + "'")
+	late, err := c.Prepare(lateSQL)
+	if err != nil {
+		t.Fatalf("binary prepare of late oversized row: %v", err)
+	}
+	defer late.Close()
+	checkLateError := func(r *mysql.Result, err error) {
+		t.Helper()
+		var native *mysql.MyError
+		if r != nil || !errors.As(err, &native) || native.Code != 1037 || native.State != "HY001" ||
+			native.Message != "serialized result exceeds 8 MiB" {
+			t.Fatalf("expected execution error before result, got result=%v err=%v", r != nil, err)
+		}
+		if used := jsonResultSpillBytes.Load(); used != 0 {
+			t.Fatalf("failed execution retained %d bytes of staging", used)
+		}
+		query("SELECT 9")
+	}
+	checkLateError(c.Execute(lateSQL))
+	checkLateError(c.Execute("EXECUTE too_wide"))
+	checkLateError(late.Execute())
 }
 
 func TestJSONContinuationCallbackAndReuse(t *testing.T) {
