@@ -2,6 +2,8 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
+**字符串搜索函数的 NULL 参数（2027-01-01，基线 `ad2fb767`，实施自测）。** REPLACE、STARTSWITH、ENDSWITH 和 STRCMP 在列批路径中先按顺序求值选中行的参数，再传播 NULL。受测 NULL 后的负值 SLEEP 在三种客户端入口统一于执行期返回 `20203/HY000`。固定 MO 对照依据为参数执行器源码和相关原例。[ADR 0119](adr/0119-string-expansion.md#字符串搜索函数的-null-参数)
+
 <a id="instr-columns-9cb691d9"></a>
 
 **双文本列 INSTR（2027-01-01，基线 `9cb691d9`，实施自测）。** 受测投影及比较谓词改用列批输入，复用现有的 Unicode 字符位置、NULL 和资源错误规则。普通查询、SQL PREPARE 与二进制预处理的受测值、列定义和错误阶段与基线一致。此项为 mors 执行路径收敛，固定 MO 原例未在本候选上重跑。[ADR 0119](adr/0119-string-expansion.md#双文本列-instr)

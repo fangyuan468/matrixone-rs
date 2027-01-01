@@ -1357,78 +1357,65 @@ impl BoundExpr {
                 }
                 Ok(Cell::Text(out))
             }
-            NativeScalarFunc::Replace => {
-                let target = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("REPLACE requires text")),
+            NativeScalarFunc::Replace
+            | NativeScalarFunc::StartsWith
+            | NativeScalarFunc::EndsWith
+            | NativeScalarFunc::Strcmp => {
+                let invalid = match func {
+                    NativeScalarFunc::Replace => "REPLACE requires text",
+                    NativeScalarFunc::StartsWith => "STARTSWITH requires text",
+                    NativeScalarFunc::EndsWith => "ENDSWITH requires text",
+                    NativeScalarFunc::Strcmp => "STRCMP requires text",
+                    _ => unreachable!(),
                 };
-                let from = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("REPLACE requires text")),
+                // Evaluate later arguments for their errors and side effects even
+                // if NULL has already made their returned values irrelevant.
+                let mut saw_null = false;
+                let mut text_arg = |index: usize| match args[index]
+                    .row_with_env(chunk, physical, env, cancel, patterns)?
+                {
+                    Cell::Null => {
+                        saw_null = true;
+                        Ok(None)
+                    }
+                    _ if saw_null => Ok(None),
+                    Cell::Text(text) => Ok(Some(text)),
+                    _ => Err(bad(invalid)),
                 };
-                let to = match args[2].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("REPLACE requires text")),
-                };
-                if from.is_empty() {
-                    return Ok(Cell::Text(target));
+                let first = text_arg(0)?;
+                let second = text_arg(1)?;
+                if matches!(func, NativeScalarFunc::Replace) {
+                    let third = text_arg(2)?;
+                    let (Some(target), Some(from), Some(to)) = (first, second, third) else {
+                        return Ok(Cell::Null);
+                    };
+                    if from.is_empty() {
+                        return Ok(Cell::Text(target));
+                    }
+                    let mut out = String::new();
+                    let mut rest = target.as_str();
+                    while let Some(pos) = rest.find(&from) {
+                        crate::string_functions::append(&mut out, &rest[..pos])?;
+                        crate::string_functions::append(&mut out, &to)?;
+                        rest = &rest[pos + from.len()..];
+                    }
+                    crate::string_functions::append(&mut out, rest)?;
+                    return Ok(Cell::Text(out));
                 }
-                let mut out = String::new();
-                let mut rest = target.as_str();
-                while let Some(pos) = rest.find(&from) {
-                    crate::string_functions::append(&mut out, &rest[..pos])?;
-                    crate::string_functions::append(&mut out, &to)?;
-                    rest = &rest[pos + from.len()..];
-                }
-                crate::string_functions::append(&mut out, rest)?;
-                Ok(Cell::Text(out))
-            }
-            NativeScalarFunc::StartsWith => {
-                let s = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("STARTSWITH requires text")),
+                let (Some(first), Some(second)) = (first, second) else {
+                    return Ok(Cell::Null);
                 };
-                let prefix = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("STARTSWITH requires text")),
+                let value = match func {
+                    NativeScalarFunc::StartsWith => i64::from(first.starts_with(&second)),
+                    NativeScalarFunc::EndsWith => i64::from(first.ends_with(&second)),
+                    NativeScalarFunc::Strcmp => match first.as_bytes().cmp(second.as_bytes()) {
+                        Ordering::Less => -1,
+                        Ordering::Equal => 0,
+                        Ordering::Greater => 1,
+                    },
+                    _ => unreachable!(),
                 };
-                Ok(Cell::Int(i64::from(s.starts_with(&prefix))))
-            }
-            NativeScalarFunc::EndsWith => {
-                let s = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("ENDSWITH requires text")),
-                };
-                let suffix = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("ENDSWITH requires text")),
-                };
-                Ok(Cell::Int(i64::from(s.ends_with(&suffix))))
-            }
-            NativeScalarFunc::Strcmp => {
-                let a = match args[0].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("STRCMP requires text")),
-                };
-                let b = match args[1].row_with_env(chunk, physical, env, cancel, patterns)? {
-                    Cell::Null => return Ok(Cell::Null),
-                    Cell::Text(s) => s,
-                    _ => return Err(bad("STRCMP requires text")),
-                };
-                let ord = match a.as_bytes().cmp(b.as_bytes()) {
-                    Ordering::Less => -1,
-                    Ordering::Equal => 0,
-                    Ordering::Greater => 1,
-                };
-                Ok(Cell::Int(ord))
+                Ok(Cell::Int(value))
             }
             NativeScalarFunc::Text(f) => {
                 if let BoundExpr::Slot { slot, .. } = &args[0] {

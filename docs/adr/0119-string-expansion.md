@@ -641,3 +641,8 @@ Confirmed：最终同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e78
 sqlparser 0.53 的专用 CEIL/FLOOR AST 在绑定前限制刻度形状，因此解析出口只把无引号 CEIL/FLOOR 函数调用 token 归一为普通 Function AST，让正数、负数、NULL、占位符及列刻度统一进入 MO 常量刻度检查。标量 SQRT 与向量 SQRT 分开绑定，新增标量数学持久视图继续由旧 reader 防护拒绝。CEIL/FLOOR 的文本直接按 Go ParseFloat 语义解析，数字分隔符及十六进制浮点复用向量路径已有的归一器和锁定 fhex；普通数值 CAST 的错误转零规则不混入。非有限文本仍明确拒绝，本块不扩通用文本 CAST。
 
 EXP/SINH 溢出诊断按 Go `%v` 的最短浮点格式显示转换后的输入；SINH 在 `abs(x)>21` 保留固定 Go 便携实现的 `exp(abs(x))/2` 中间溢出边界。参数错误包含完整实参类型列表和 DECIMAL64/128/256 标签。UINT64 写 FLOAT/FLOAT32 复用 `numeric_cast`，不改变存储表示。没有新增依赖、ABI、wire、spill 或格式变化；最终官方结果与门禁记录见兼容性文档。
+
+
+## 字符串搜索函数的 NULL 参数
+
+固定 MO 的普通函数执行器按顺序计算参数，首个错误即返回。REPLACE、STARTSWITH、ENDSWITH 和 STRCMP 的函数体随后用实参的 NULL 位确定输出。mors 的标量搜索路径已有同样的顺序。列批路径也在选中行上按此顺序求值，并保留 CASE、过滤和 LIMIT 的行选择。固定 DuckDB 的默认 NULL 处理允许跳过部分参数，不能用于这些调用。[MO 参数执行](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/evalExpression.go#L579-L641) · [DuckDB 函数执行](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/execution/expression_executor/execute_function.cpp#L232-L274)

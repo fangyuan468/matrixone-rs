@@ -1661,3 +1661,112 @@ fn instr_text_columns_and_guards() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn null_search_arguments_keep_order_and_selection() {
+    use crate::execute::expression::{expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!("mors-null-search-{}", std::process::id()));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE DATABASE fixture",
+        "USE fixture",
+        "CREATE TEMPORARY TABLE search_args(id INT PRIMARY KEY, a VARCHAR(20), b VARCHAR(20), seconds INT)",
+        "INSERT INTO search_args VALUES (1,'aba','a',0),(2,NULL,'a',0),(3,'aba',NULL,0)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+
+    let mut execute = |expr: &str, tail: &str, counts, sleeps| {
+        reset_expr_eval_counters();
+        TEST_SLEEP_CALLS.set(0);
+        let sql = format!("SELECT {expr} AS v FROM search_args {tail}");
+        let reply = session.execute(&sql, &[], false);
+        assert_eq!(expr_eval_counters(), counts, "{sql}");
+        assert_eq!(TEST_SLEEP_CALLS.get(), sleeps, "{sql}");
+        reply
+    };
+    for (function, suffix, kind, value) in [
+        ("REPLACE", ",'x'", "varchar", Cell::Text("xbx".into())),
+        ("STARTSWITH", "", "boolean", Cell::Int(1)),
+        ("ENDSWITH", "", "boolean", Cell::Int(1)),
+        ("STRCMP", "", "int8", Cell::Int(1)),
+    ] {
+        let regular = format!("{function}(a,b{suffix})");
+        let reply = execute(&regular, "WHERE id=1", (1, 0), 0).unwrap();
+        assert_eq!(reply.columns[0].kind, kind);
+        assert_eq!(reply.rows, [vec![value]]);
+
+        let later_error = format!("{function}(a,CAST(SLEEP(seconds-1) AS CHAR){suffix})");
+        let fallback =
+            format!("{function}(CAST(a AS BINARY),CAST(SLEEP(seconds-1) AS CHAR){suffix})");
+        let earlier_error = format!(
+            "{function}(CAST(SLEEP(seconds-1) AS CHAR),CAST(SLEEP(seconds) AS CHAR){suffix})"
+        );
+        for (expr, counts) in [
+            (&later_error, (1, 1)),
+            (&fallback, (0, 1)),
+            (&earlier_error, (1, 1)),
+        ] {
+            let error = execute(expr, "WHERE id=2", counts, 1).unwrap_err();
+            assert_eq!((error.code, error.state), (20203, "HY000"));
+            assert_eq!(
+                error.message,
+                "invalid argument sleep, bad value input contains negative"
+            );
+        }
+
+        let later_success = format!("{function}(a,CAST(SLEEP(seconds) AS CHAR){suffix})");
+        let reply = execute(&later_success, "WHERE id=2", (1, 1), 1).unwrap();
+        assert_eq!(reply.rows, [vec![Cell::Null]]);
+        let raw_bytes = format!("{function}(a,INSERT(X'ff',seconds,1,'x'){suffix})");
+        let reply = execute(&raw_bytes, "WHERE id=2", (1, 1), 0).unwrap();
+        assert_eq!(reply.rows, [vec![Cell::Null]]);
+        let guarded = format!("CASE WHEN id=2 THEN NULL ELSE {later_error} END");
+        let reply = execute(&guarded, "WHERE id=2", (0, 0), 0).unwrap();
+        assert_eq!(reply.rows, [vec![Cell::Null]]);
+        for tail in ["WHERE id=99", "WHERE id=2 LIMIT 0"] {
+            assert!(
+                execute(&later_error, tail, (0, 0), 0)
+                    .unwrap()
+                    .rows
+                    .is_empty()
+            );
+        }
+    }
+    for id in [2, 3] {
+        let tail = format!("WHERE id={id}");
+        let error = execute(
+            "REPLACE(a,b,CAST(SLEEP(seconds-1) AS CHAR))",
+            &tail,
+            (1, 1),
+            1,
+        )
+        .unwrap_err();
+        assert_eq!((error.code, error.state), (20203, "HY000"));
+        let reply = execute(
+            "REPLACE(a,b,CAST(SLEEP(seconds) AS CHAR))",
+            &tail,
+            (1, 1),
+            1,
+        )
+        .unwrap();
+        assert_eq!(reply.rows, [vec![Cell::Null]]);
+        let reply = execute("REPLACE(a,b,INSERT(X'ff',seconds,1,'x'))", &tail, (1, 1), 0).unwrap();
+        assert_eq!(reply.rows, [vec![Cell::Null]]);
+    }
+    let reply = execute(
+        "REPLACE(a,b,CASE WHEN id=1 THEN 'x' ELSE CAST(SLEEP(seconds-1) AS CHAR) END)",
+        "WHERE id IN (1,2) LIMIT 1",
+        (1, 0),
+        0,
+    )
+    .unwrap();
+    assert_eq!(reply.rows, [vec![Cell::Text("xbx".into())]]);
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2027-01-01 — 字符串搜索函数保留 NULL 后的参数求值
+
+- 列批路径中的 REPLACE、STARTSWITH、ENDSWITH 和 STRCMP 按顺序求值选中行的参数，在处理 NULL 前保留后续参数的执行错误和易变函数调用。[ADR 0119](docs/adr/0119-string-expansion.md#字符串搜索函数的-null-参数)
+- 定向自测涵盖普通查询、SQL PREPARE、二进制预处理及选行保护。MO 依据为固定源码和相关原例。
+
 ### 2027-01-01 — 文本列 INSTR 的字面量搜索词走列批求值
 
 - 文本列的字符串与 NULL 搜索词绑定为常量，执行时借用字节并复用原有 INSTR 搜索。保留 BIGINT 结果、Unicode 字符位置和执行期映射错误。复合参数继续沿用原标量路径。[ADR 0119](docs/adr/0119-string-expansion.md#双文本列-instr)
