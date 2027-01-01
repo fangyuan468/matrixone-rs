@@ -897,8 +897,9 @@ fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
     assert_eq!(fallback, 0);
     assert!(native > 0);
     super::expression::reset_expr_eval_counters();
+    // A row-dependent count still needs the scalar fallback.
     let ctrl = session
-        .execute("SELECT REPEAT(s, 2) FROM t WHERE id = 1", &[], false)
+        .execute("SELECT REPEAT(s, id + 1) FROM t WHERE id = 1", &[], false)
         .unwrap();
     assert_eq!(ctrl.rows, vec![vec![Cell::Text("AbCAbC".into())]]);
     let (_, ctrl_fallback) = super::expression::expr_eval_counters();
@@ -1278,7 +1279,7 @@ fn text_integer_repeat_path_and_guards() {
         .execute("SELECT REPEAT(s,2) FROM repeats WHERE id=1", &[], false)
         .unwrap();
     assert_eq!(reply.rows, vec![vec![Cell::Text("猫猫".into())]]);
-    check("literal count control", 0, 1);
+    check("literal count", 1, 0);
 
     let budget = Budget::new(48 * 1024);
     let (short, wide) = route::TEST_PARENT_BUDGET.with(|parent| {
@@ -1766,6 +1767,82 @@ fn null_search_arguments_keep_order_and_selection() {
     .unwrap();
     assert_eq!(reply.rows, [vec![Cell::Text("xbx".into())]]);
 
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn repeat_instr_exact_leaves() {
+    use super::expression::{expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!("mors-exact-leaves-{}", std::process::id()));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TEMPORARY TABLE leaves (id INT PRIMARY KEY, s VARCHAR(20), n INT, needle TEXT, u BIGINT UNSIGNED, seconds INT)",
+        "INSERT INTO leaves VALUES (1,'猫',2,'er',2,0),(2,NULL,-1,NULL,18446744073709551615,0)",
+        "CREATE TEMPORARY TABLE kept (k INT PRIMARY KEY, id INT)",
+        "INSERT INTO kept VALUES (1,1),(2,1)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+
+    let mut check = |sql: &str, kind, values: Vec<Cell>, counts| {
+        reset_expr_eval_counters();
+        let result = session.execute(sql, &[], false).unwrap();
+        assert_eq!(result.columns[0].kind, kind, "{sql}");
+        let rows: Vec<_> = values.into_iter().map(|value| vec![value]).collect();
+        assert_eq!(result.rows, rows, "{sql}");
+        assert_eq!(expr_eval_counters(), counts, "{sql}");
+    };
+    let cats = || Cell::Text("猫猫".into());
+    check(
+        "SELECT REPEAT(s,2) FROM leaves ORDER BY id",
+        "varchar",
+        vec![cats(), Cell::Null],
+        (2, 0),
+    );
+    check(
+        "SELECT REPEAT('猫',n) FROM leaves ORDER BY id",
+        "varchar",
+        vec![cats(), Cell::Text(String::new())],
+        (2, 0),
+    );
+    check(
+        "SELECT INSTR('qwer',d.needle) FROM (SELECT id,needle FROM leaves LIMIT 2) AS d ORDER BY id",
+        "int",
+        vec![Cell::Int(3), Cell::Null],
+        (2, 0),
+    );
+    check(
+        "SELECT k.k FROM kept k JOIN leaves l ON k.id=l.id WHERE REPEAT(NULL,l.u) IS NULL ORDER BY k.k",
+        "int32",
+        vec![Cell::Int(1), Cell::Int(2)],
+        (2, 0),
+    );
+    check(
+        "SELECT REPEAT(s,2.0) FROM leaves WHERE id=1",
+        "varchar",
+        vec![cats()],
+        (0, 1),
+    );
+    TEST_SLEEP_CALLS.set(0);
+    check(
+        "SELECT INSTR(NULL,CAST(SLEEP(seconds) AS CHAR)) FROM leaves WHERE id=1",
+        "int",
+        vec![Cell::Null],
+        (0, 1),
+    );
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
+
+    reset_expr_eval_counters();
+    let error = session
+        .execute("SELECT REPEAT(NULL,u) FROM leaves WHERE id=2", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1690, "22001"));
+    assert_eq!(expr_eval_counters(), (1, 0));
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

@@ -497,3 +497,66 @@ func TestStringScalarSubqueriesOrdinaryPreparedAndCardinality(t *testing.T) {
 		t.Fatalf("cardinality: %v", err)
 	}
 }
+
+func TestStringExactLeavesPrepared(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir())
+	defer stop()
+	db.SetMaxOpenConns(1)
+	execSQL(t, db, "CREATE TEMPORARY TABLE leaves(id INT PRIMARY KEY, s VARCHAR(20), n INT, needle TEXT, u BIGINT UNSIGNED)")
+	execSQL(t, db, "INSERT INTO leaves VALUES(1,'猫',2,'er',2),(2,NULL,-1,NULL,18446744073709551615)")
+
+	const projection = "SELECT REPEAT(s,2) AS a, REPEAT('猫',n) AS b, INSTR('qwer',needle) AS p FROM leaves WHERE id=1"
+	const guarded = "SELECT REPEAT(NULL,u) AS v FROM leaves WHERE id=?"
+	check := func(rows *sql.Rows, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		types, err := rows.ColumnTypes()
+		if err != nil || len(types) != 3 {
+			t.Fatalf("metadata: %v, %v", types, err)
+		}
+		for i, want := range []string{"VARCHAR", "VARCHAR", "BIGINT"} {
+			if got := types[i].DatabaseTypeName(); got != want {
+				t.Fatalf("column %d: got %s, want %s", i, got, want)
+			}
+		}
+		var a, b string
+		var p int64
+		if !rows.Next() {
+			t.Fatalf("missing row: %v", rows.Err())
+		}
+		if err := rows.Scan(&a, &b, &p); err != nil || a != "猫猫" || b != a || p != 3 {
+			t.Fatalf("values: %q, %q, %d, %v", a, b, p, err)
+		}
+		if rows.Next() || rows.Err() != nil {
+			t.Fatalf("trailing rows: %v", rows.Err())
+		}
+	}
+	check(db.Query(projection))
+	execSQL(t, db, "PREPARE leaf FROM '"+strings.ReplaceAll(projection, "'", "''")+"'")
+	check(db.Query("EXECUTE leaf"))
+	execSQL(t, db, "DEALLOCATE PREPARE leaf")
+
+	stmt, err := db.Prepare(projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	check(stmt.Query())
+
+	guard, err := db.Prepare(guarded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	var value sql.NullString
+	var wire *driver.MySQLError
+	if err := guard.QueryRow(2).Scan(&value); !errors.As(err, &wire) || wire.Number != 1690 || string(wire.SQLState[:]) != "22001" {
+		t.Fatalf("execute overflow: %v", err)
+	}
+	if err := guard.QueryRow(1).Scan(&value); err != nil || value.Valid {
+		t.Fatalf("reuse after overflow: %+v, %v", value, err)
+	}
+}

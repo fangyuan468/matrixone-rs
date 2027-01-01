@@ -1,5 +1,10 @@
 # Changelog
 
+### 2027-01-01 — REPEAT 与 INSTR 共用列槽和精确字面量绑定
+
+- REPEAT 与 INSTR 在至少一个实参为直接列槽时可绑定精确字面量，直接借用选中行的文本字节。保留计数转换的执行时点、NULL、越界及复合参数的标量求值。[ADR 0119](docs/adr/0119-string-expansion.md#repeat-与-instr-共用实参绑定)
+- 定向自测对照三种 MySQL 入口、列定义、执行路径、选行和资源释放。兼容依据限于固定 MO 源码与适用原例。
+
 ### 2027-01-01 — 字符串搜索函数保留 NULL 后的参数求值
 
 - 列批路径中的 REPLACE、STARTSWITH、ENDSWITH 和 STRCMP 按顺序求值选中行的参数，在处理 NULL 前保留后续参数的执行错误和易变函数调用。[ADR 0119](docs/adr/0119-string-expansion.md#字符串搜索函数的-null-参数)

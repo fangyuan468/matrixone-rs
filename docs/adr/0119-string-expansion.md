@@ -1,5 +1,13 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## REPEAT 与 INSTR 共用实参绑定
+
+REPEAT 和 INSTR 共用直接列槽与精确字面量绑定，每次调用至少有一个直接槽。文本实参支持文本槽、引号字符串及 NULL。REPEAT 的计数实参支持整数槽、有符号十进制 i64 字面量及 NULL。复合表达式、需要转换的字面量及其他类型继续使用现有标量路径。双常量仍由既有常量折叠或标量路径处理。
+
+两个函数在选中行借用文本槽或常量的原始字节。REPEAT 读取文本后转换计数，即使文本为 NULL，超出 i64 范围的无符号计数仍在执行期报错。INSTR 读取两侧后检查 NULL，再做大小写映射。两者继续受原有谓词移动限制。
+
+固定 MO REPEAT 从文本与 int64 向量读取参数，INSTR 模板支持任一文本参数为常量。DuckDB 的 REPEAT 也在二元向量执行器中读取文本和计数，使用自己的结果长度规则。mors 复用输入绑定方式，沿用现有长度和 NULL 求值契约。[MO REPEAT](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_builtin.go#L1430-L1456) · [MO INSTR 模板](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/baseTemplate.go#L2249-L2334) · [DuckDB REPEAT](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/extension/core_functions/scalar/string/repeat.cpp#L34-L59)
+
 ## 双文本列 INSTR
 
 查询绑定 `INSTR(文本列, 文本列)` 为列批表达式。执行器从选中行借用两个列槽的字节，与逐行求值共用字符串搜索函数。文本列的绑定结果为 BIGINT，保留 NULL、非 ASCII 匹配规则和按字符计的位置。小写映射可能超过 4 MiB，因而 INSTR 不属于可安全提前到 JOIN 输入的表达式。

@@ -1220,6 +1220,23 @@ impl BoundExpr {
     ) -> Result<Cell> {
         #[cfg(test)]
         TEST_NATIVE_FUNC_EVALS.set(TEST_NATIVE_FUNC_EVALS.get() + 1);
+        let text_arg = |index: usize| {
+            let value = match &args[index] {
+                Self::Slot { slot, .. } => chunk
+                    .columns()
+                    .get(slot.0 as usize)
+                    .ok_or_else(|| bad("invalid slot"))?
+                    .value(physical)?,
+                Self::Const(scalar) => scalar.batch_value(),
+                _ => return Err(bad("string argument requires a text slot or literal")),
+            };
+            match value {
+                BatchValue::Text(text) => Ok(Some(text.as_bytes())),
+                BatchValue::Binary(bytes) => Ok(Some(bytes)),
+                BatchValue::Null => Ok(None),
+                _ => Err(Error::unsupported("expression value outside fixed domain")),
+            }
+        };
         match func {
             NativeScalarFunc::VectorMetric { metric, wide } => {
                 Self::metric_at(metric, wide, args, chunk, physical)
@@ -1271,20 +1288,7 @@ impl BoundExpr {
                 crate::string_functions::space(count)
             }
             NativeScalarFunc::Repeat => {
-                let Self::Slot { slot, .. } = &args[0] else {
-                    return Err(bad("REPEAT requires a text slot"));
-                };
-                let source = chunk
-                    .columns()
-                    .get(slot.0 as usize)
-                    .ok_or_else(|| bad("invalid slot"))?
-                    .value(physical)?;
-                let bytes = match source {
-                    BatchValue::Text(text) => Some(text.as_bytes()),
-                    BatchValue::Binary(bytes) => Some(bytes),
-                    BatchValue::Null => None,
-                    _ => return Err(Error::unsupported("expression value outside fixed domain")),
-                };
+                let bytes = text_arg(0)?;
                 let count = args[1].row_with_env(chunk, physical, env, cancel, patterns)?;
                 // The unsigned conversion can fail even when the source is NULL.
                 let count = match count {
@@ -1298,31 +1302,12 @@ impl BoundExpr {
                     _ => Cell::Null,
                 })
             }
-            NativeScalarFunc::Instr => {
-                let text_arg = |index: usize| {
-                    let value = match &args[index] {
-                        Self::Slot { slot, .. } => chunk
-                            .columns()
-                            .get(slot.0 as usize)
-                            .ok_or_else(|| bad("invalid slot"))?
-                            .value(physical)?,
-                        Self::Const(scalar) => scalar.batch_value(),
-                        _ => return Err(bad("INSTR requires a text slot or literal")),
-                    };
-                    match value {
-                        BatchValue::Text(text) => Ok(Some(text.as_bytes())),
-                        BatchValue::Binary(bytes) => Ok(Some(bytes)),
-                        BatchValue::Null => Ok(None),
-                        _ => Err(Error::unsupported("expression value outside fixed domain")),
-                    }
-                };
-                match (text_arg(0)?, text_arg(1)?) {
-                    (Some(source), Some(needle)) => {
-                        crate::string_functions::instr(source, needle).map(Cell::Int)
-                    }
-                    _ => Ok(Cell::Null),
+            NativeScalarFunc::Instr => match (text_arg(0)?, text_arg(1)?) {
+                (Some(source), Some(needle)) => {
+                    crate::string_functions::instr(source, needle).map(Cell::Int)
                 }
-            }
+                _ => Ok(Cell::Null),
+            },
             NativeScalarFunc::Concat => {
                 let mut out = String::new();
                 for arg in args {

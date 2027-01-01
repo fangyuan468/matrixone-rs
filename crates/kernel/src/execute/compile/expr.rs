@@ -2166,80 +2166,76 @@ fn compile_extra_native_func(
             }],
             kind,
         })
-    } else if name == "repeat" {
+    } else if matches!(name, "repeat" | "instr") {
         let [
             FunctionArg::Unnamed(FunctionArgExpr::Expr(source)),
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(count)),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(other)),
         ] = args
         else {
             return None;
         };
-        // Other argument shapes may need literal handling or scalar coercion.
-        let bind_slot = |expr| {
-            let index = slot_index(expr)?;
-            custom
-                .and_then(|lookup| lookup(expr))
-                .or_else(|| slot_lookup(index))
+        let bind_leaf = |expr: &Expr, literal_kind: Kind| {
+            if let Some(index) = slot_index(expr) {
+                let (slot, kind) = custom
+                    .and_then(|lookup| lookup(expr))
+                    .or_else(|| slot_lookup(index))?;
+                let exact = if literal_kind == Kind::Text {
+                    kind.is_text()
+                } else {
+                    kind.is_integer()
+                };
+                return exact.then_some(BoundExpr::Slot { slot, kind });
+            }
+            let literal = crate::bind::unparenthesized(expr);
+            let value = match (literal, &literal_kind) {
+                (Expr::Value(Value::Null), _) => Cell::Null,
+                (
+                    Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)),
+                    Kind::Text,
+                ) => Cell::Text(text.clone()),
+                (Expr::Value(Value::Number(_, false)), Kind::Int) => {
+                    Cell::Int(crate::decimal::literal(literal)?.parse().ok()?)
+                }
+                (
+                    Expr::UnaryOp {
+                        op: UnaryOperator::Plus | UnaryOperator::Minus,
+                        expr: inner,
+                    },
+                    Kind::Int,
+                ) if matches!(
+                    crate::bind::unparenthesized(inner),
+                    Expr::Value(Value::Number(_, false))
+                ) =>
+                {
+                    Cell::Int(crate::decimal::literal(literal)?.parse().ok()?)
+                }
+                _ => return None,
+            };
+            Some(BoundExpr::Const(
+                TypedScalar::new(literal_kind, value).ok()?,
+            ))
         };
-        let (source_slot, source_kind) = bind_slot(source)?;
-        let (count_slot, count_kind) = bind_slot(count)?;
-        if !source_kind.is_text() || !count_kind.is_integer() {
+        let (func, other_kind) = if name == "repeat" {
+            (NativeScalarFunc::Repeat, Kind::Int)
+        } else {
+            (NativeScalarFunc::Instr, Kind::Text)
+        };
+        let source_arg = bind_leaf(source, Kind::Text)?;
+        let other_arg = bind_leaf(other, other_kind)?;
+        if !matches!(source_arg, BoundExpr::Slot { .. })
+            && !matches!(other_arg, BoundExpr::Slot { .. })
+        {
             return None;
         }
         let kind = crate::string_functions::validate(
             name,
-            &[source, count],
-            &[source_kind.clone(), count_kind.clone()],
+            &[source, other],
+            &[source_arg.kind().clone(), other_arg.kind().clone()],
         )
         .ok()?;
         Some(BoundExpr::ScalarFunc {
-            func: NativeScalarFunc::Repeat,
-            args: vec![
-                BoundExpr::Slot {
-                    slot: source_slot,
-                    kind: source_kind,
-                },
-                BoundExpr::Slot {
-                    slot: count_slot,
-                    kind: count_kind,
-                },
-            ],
-            kind,
-        })
-    } else if name == "instr" {
-        let [
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(source)),
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(needle)),
-        ] = args
-        else {
-            return None;
-        };
-        let bind_text_slot = |expr| {
-            let index = slot_index(expr)?;
-            let (slot, kind) = custom
-                .and_then(|lookup| lookup(expr))
-                .or_else(|| slot_lookup(index))?;
-            kind.is_text().then_some(BoundExpr::Slot { slot, kind })
-        };
-        let source_slot = bind_text_slot(source)?;
-        let needle_arg = match crate::bind::unparenthesized(needle) {
-            Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) => {
-                BoundExpr::Const(TypedScalar::new(Kind::Text, Cell::Text(text.clone())).ok()?)
-            }
-            Expr::Value(Value::Null) => {
-                BoundExpr::Const(TypedScalar::new(Kind::Text, Cell::Null).ok()?)
-            }
-            _ => bind_text_slot(needle)?,
-        };
-        let kind = crate::string_functions::validate(
-            name,
-            &[source, needle],
-            &[source_slot.kind().clone(), needle_arg.kind().clone()],
-        )
-        .ok()?;
-        Some(BoundExpr::ScalarFunc {
-            func: NativeScalarFunc::Instr,
-            args: vec![source_slot, needle_arg],
+            func,
+            args: vec![source_arg, other_arg],
             kind,
         })
     } else if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
