@@ -14,6 +14,8 @@
 
 ### 最近已验收范围
 
+- [临时表与保存点生命周期](compatibility.md#temp-savepoint-ff95c098)已通过连接池、跨连接删库和回滚复验。删除最后一张临时表并提交后，连接可以继续建立保存点。
+
 - [多窗口 FIRST_VALUE 求值](compatibility.md#first-value-a61d928c)已通过三入口复验。首行出错仍报告错误，其他行不再提前计算。
 
 - [预处理会话命令准入](compatibility.md#prepared-scope-80a2f96c)在基线 `80a2f96c` 上完成独立验收。命名和二进制准备均拒绝切库及删库，普通命令与原句柄的准备库读写保持有效。

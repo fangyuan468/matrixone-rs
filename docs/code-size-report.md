@@ -95,7 +95,7 @@
 | [crates/kernel/src/engine/select_source.rs](../crates/kernel/src/engine/select_source.rs) | 189 |
 | [crates/kernel/src/engine/select_source_tests.rs](../crates/kernel/src/engine/select_source_tests.rs) | 563 |
 | [crates/kernel/src/engine/service_initialization_tests.rs](../crates/kernel/src/engine/service_initialization_tests.rs) | 1176 |
-| [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2591 |
+| [crates/kernel/src/engine/session_execute.rs](../crates/kernel/src/engine/session_execute.rs) | 2598 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 346 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 81 |
 | [crates/kernel/src/engine/session_transaction.rs](../crates/kernel/src/engine/session_transaction.rs) | 795 |
@@ -106,7 +106,7 @@
 | [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 2803 |
 | [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 706 |
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 299 |
-| [crates/kernel/src/engine/temporary.rs](../crates/kernel/src/engine/temporary.rs) | 386 |
+| [crates/kernel/src/engine/temporary.rs](../crates/kernel/src/engine/temporary.rs) | 399 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 129 |
 | [crates/kernel/src/engine/view_binding.rs](../crates/kernel/src/engine/view_binding.rs) | 1273 |
 | [crates/kernel/src/engine/write_checkpoint_failure_tests.rs](../crates/kernel/src/engine/write_checkpoint_failure_tests.rs) | 112 |
@@ -418,7 +418,7 @@
 | [crates/kernel/tests/integration/table_grant_options.rs](../crates/kernel/tests/integration/table_grant_options.rs) | 263 |
 | [crates/kernel/tests/integration/table_grants.rs](../crates/kernel/tests/integration/table_grants.rs) | 366 |
 | [crates/kernel/tests/integration/temporal_components.rs](../crates/kernel/tests/integration/temporal_components.rs) | 154 |
-| [crates/kernel/tests/integration/temporary_tables.rs](../crates/kernel/tests/integration/temporary_tables.rs) | 622 |
+| [crates/kernel/tests/integration/temporary_tables.rs](../crates/kernel/tests/integration/temporary_tables.rs) | 763 |
 | [crates/kernel/tests/integration/tenant_namespaces.rs](../crates/kernel/tests/integration/tenant_namespaces.rs) | 262 |
 | [crates/kernel/tests/integration/time_columns.rs](../crates/kernel/tests/integration/time_columns.rs) | 176 |
 | [crates/kernel/tests/integration/timestamp_columns.rs](../crates/kernel/tests/integration/timestamp_columns.rs) | 170 |
@@ -651,6 +651,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 644 个代码文件，368660 行。
+合计 644 个代码文件，368821 行。
 
 边界检查通过。cgo 仅在 internal/kernel，C 导出仅在 bridge。Rust 内核顶层模块及纳入检查的子目录未发现显式依赖环。未发现列出的 benchmark 标识及表名分支。生产 Rust 无模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。

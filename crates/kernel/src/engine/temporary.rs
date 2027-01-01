@@ -23,6 +23,7 @@ pub(super) struct Temporary {
     db: Database,
     sequences: Sequences,
     rollback: Option<Savepoint>,
+    pending_changes: std::cell::Cell<bool>,
 }
 
 impl Temporary {
@@ -43,11 +44,18 @@ impl Temporary {
             db,
             sequences: Sequences::memory(),
             rollback: None,
+            pending_changes: std::cell::Cell::new(false),
         })
     }
 
     pub(super) fn read(&self) -> Result<ReadTransaction> {
         self.db.begin_read().map_err(storage)
+    }
+
+    pub(super) fn blocks_column_savepoint(&self) -> Result<bool> {
+        let tx = self.read()?;
+        let catalog = tx.open_table(CATALOG).map_err(storage)?;
+        Ok(catalog.len().map_err(storage)? != 0 || self.pending_changes.get())
     }
 
     pub(super) fn clone_starts(
@@ -118,6 +126,7 @@ impl Temporary {
     pub(super) fn begin(&mut self) -> Result<()> {
         let tx = self.db.begin_write().map_err(storage)?;
         self.rollback = Some(tx.ephemeral_savepoint().map_err(storage)?);
+        self.pending_changes.set(false);
         Ok(())
     }
 
@@ -129,6 +138,7 @@ impl Temporary {
             tx.restore_savepoint(&savepoint).map_err(storage)?;
             tx.commit().map_err(storage)?;
         }
+        self.pending_changes.set(false);
         Ok(())
     }
 
@@ -195,6 +205,9 @@ impl Temporary {
         }
         check_cancel(context.cancel)?;
         commit_temporary(tx, context.cancel)?;
+        if self.rollback.is_some() {
+            self.pending_changes.set(true);
+        }
         Ok(reply)
     }
 }

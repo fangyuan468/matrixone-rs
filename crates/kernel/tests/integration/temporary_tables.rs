@@ -593,6 +593,147 @@ fn temporary_table_and_page_limits_abort_the_rejected_statement() {
 }
 
 #[test]
+fn dropping_last_temporary_table_allows_persistent_savepoints() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE durable(id INT PRIMARY KEY)");
+    sql(&mut s, "CREATE TEMPORARY TABLE once_t(i INT)");
+    sql(&mut s, "DROP TABLE once_t");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "SAVEPOINT b");
+    sql(&mut s, "INSERT INTO durable VALUES(1)");
+    sql(&mut s, "ROLLBACK TO SAVEPOINT b");
+    sql(&mut s, "COMMIT");
+    assert!(sql(&mut s, "SELECT * FROM durable").rows.is_empty());
+}
+
+#[test]
+fn temporary_savepoint_guards_track_tables_and_uncommitted_changes() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TEMPORARY TABLE live_t(i INT)");
+    sql(&mut s, "BEGIN");
+    let error = s.execute("SAVEPOINT live", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut s, "ROLLBACK");
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "DROP TABLE live_t");
+    let error = s.execute("SAVEPOINT pending_drop", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut s, "ROLLBACK");
+    assert!(sql(&mut s, "SELECT * FROM live_t").rows.is_empty());
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "DROP TABLE live_t");
+    sql(&mut s, "COMMIT");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "SAVEPOINT after_commit");
+    sql(&mut s, "ROLLBACK");
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "SAVEPOINT before_create");
+    let error = s
+        .execute("CREATE TEMPORARY TABLE blocked(i INT)", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut s, "ROLLBACK");
+
+    sql(&mut s, "BEGIN");
+    assert!(
+        s.execute("CREATE TEMPORARY TABLE bad(i UNKNOWN_TYPE)", &[], false)
+            .is_err()
+    );
+    sql(&mut s, "SAVEPOINT after_failed_create");
+    sql(&mut s, "ROLLBACK");
+
+    sql(&mut s, "CREATE TEMPORARY TABLE first_t(i INT)");
+    sql(&mut s, "CREATE TEMPORARY TABLE second_t(i INT)");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "DROP TABLE first_t");
+    let error = s.execute("SAVEPOINT multiple", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut s, "ROLLBACK");
+}
+
+#[test]
+fn savepoint_prepare_rejection_does_not_open_or_close_transactions() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let error = s
+        .execute("SAVEPOINT direct_prepare", &[], true)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    assert!(!s.execute("SELECT 1", &[], false).unwrap().in_transaction);
+    let error = s
+        .execute(
+            "PREPARE sql_prepare FROM 'SAVEPOINT sql_prepare'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    assert!(!s.execute("SELECT 1", &[], false).unwrap().in_transaction);
+    sql(&mut s, "BEGIN");
+    let error = s
+        .execute(
+            "PREPARE sql_prepare_txn FROM 'SAVEPOINT sql_prepare_txn'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut s, "ROLLBACK");
+}
+
+#[test]
+fn savepoint_refreshes_cross_session_temporary_database_invalidation() {
+    let f = Fixture::new();
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE DATABASE qdrop");
+    sql(&mut a, "CREATE TEMPORARY TABLE qdrop.t(i INT)");
+    sql(&mut b, "DROP DATABASE qdrop");
+
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SAVEPOINT invalidated");
+    sql(&mut a, "ROLLBACK");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SAVEPOINT invalidated_again");
+    sql(&mut a, "ROLLBACK");
+    assert_eq!(
+        a.execute("SELECT * FROM qdrop.t", &[], false)
+            .unwrap_err()
+            .code,
+        1049
+    );
+
+    sql(&mut a, "CREATE DATABASE qdrop");
+    sql(&mut a, "CREATE TEMPORARY TABLE qdrop.t(i INT)");
+    sql(&mut a, "CREATE TEMPORARY TABLE other_t(i INT)");
+    sql(&mut b, "DROP DATABASE qdrop");
+    sql(&mut a, "BEGIN");
+    let error = a.execute("SAVEPOINT partial", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut a, "ROLLBACK");
+    sql(&mut a, "DROP TABLE other_t");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SAVEPOINT after_partial");
+    sql(&mut a, "ROLLBACK");
+
+    sql(&mut a, "CREATE DATABASE qdrop_pending");
+    sql(&mut a, "CREATE TEMPORARY TABLE qdrop_pending.t(i INT)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO qdrop_pending.t VALUES(1)");
+    sql(&mut b, "DROP DATABASE qdrop_pending");
+    let error = a
+        .execute("SAVEPOINT pending_invalidated", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1235, "0A000"));
+    sql(&mut a, "ROLLBACK");
+}
+
+#[test]
 fn temporary_types_leave_the_durable_reader_version_and_catalog_unchanged() {
     let mut f = Fixture::new();
     let mut s = f.session();

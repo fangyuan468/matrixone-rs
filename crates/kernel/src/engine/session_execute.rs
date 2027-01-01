@@ -458,8 +458,15 @@ impl Session {
                         "SAVEPOINT is not supported while a column snapshot restore is pending",
                     ));
                 }
+                self.invalidate_temporary()?;
                 if self.transaction.is_some() {
-                    if self.temporary.is_some() || !self.dropped_databases.is_empty() {
+                    let temporary_savepoint_blocked = self
+                        .temporary
+                        .as_ref()
+                        .map(temporary::Temporary::blocks_column_savepoint)
+                        .transpose()?
+                        .unwrap_or(false);
+                    if temporary_savepoint_blocked || !self.dropped_databases.is_empty() {
                         return Err(Error::unsupported(
                             "column savepoints do not support temporary tables or database drops",
                         ));
