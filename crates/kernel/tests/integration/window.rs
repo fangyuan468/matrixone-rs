@@ -361,3 +361,96 @@ fn window_aggregates_include_order_peers_and_ignore_null_operands() {
         ]
     );
 }
+
+#[test]
+fn window_sum_reuses_numeric_overflow_and_value_rules() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE sums(id INT, g INT, signed_value BIGINT, unsigned_value BIGINT UNSIGNED, decimal_value DECIMAL(38,0), float_value DOUBLE, flag BOOL)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO sums VALUES
+         (1,1,9223372036854775807,18446744073709551615,99999999999999999999999999999999999999,1e308,TRUE),
+         (2,1,1,1,1,1e308,NULL),
+         (3,2,NULL,NULL,NULL,NULL,FALSE)",
+    );
+
+    for (query, expected) in [
+        (
+            "SELECT SUM(signed_value) OVER () FROM sums",
+            (1264, "22003"),
+        ),
+        (
+            "SELECT SUM(unsigned_value) OVER () FROM sums",
+            (1264, "22003"),
+        ),
+        ("SELECT SUM(float_value) OVER () FROM sums", (1264, "22003")),
+        (
+            "SELECT SUM(decimal_value) OVER () FROM sums",
+            (20301, "HY000"),
+        ),
+    ] {
+        let prepared = session.execute(query, &[], true).unwrap();
+        assert_eq!(prepared.columns.len(), 1, "{query}");
+        let error = session.execute(query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), expected, "{query}");
+        assert_eq!(
+            session
+                .execute("SELECT COUNT(*) OVER () FROM sums WHERE id=3", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+
+    let ordinary_decimal = "SELECT SUM(decimal_value) FROM sums";
+    let ordinary_decimal_prepared = session.execute(ordinary_decimal, &[], true).unwrap();
+    assert_eq!(ordinary_decimal_prepared.columns.len(), 1);
+    let ordinary_decimal_error = session.execute(ordinary_decimal, &[], false).unwrap_err();
+    assert_eq!(
+        (ordinary_decimal_error.code, ordinary_decimal_error.state),
+        (20301, "HY000")
+    );
+
+    let bool_window = session
+        .execute(
+            "SELECT id,SUM(flag) OVER () FROM sums ORDER BY id",
+            &[],
+            true,
+        )
+        .unwrap();
+    assert_eq!(bool_window.columns[1].kind, "int");
+    assert_eq!(
+        session
+            .execute(
+                "SELECT id,SUM(flag) OVER () FROM sums ORDER BY id",
+                &[],
+                false,
+            )
+            .unwrap()
+            .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(1)],
+        ]
+    );
+
+    let bool_error = session
+        .execute("SELECT SUM(flag) FROM sums", &[], true)
+        .unwrap_err();
+    assert_eq!((bool_error.code, bool_error.state), (20203, "HY000"));
+
+    let rows = sql(
+        &mut session,
+        "SELECT id,
+                SUM(signed_value) OVER (PARTITION BY g ORDER BY id),
+                SUM(decimal_value) OVER (PARTITION BY g ORDER BY id)
+         FROM sums WHERE id=3",
+    )
+    .rows;
+    assert_eq!(rows, vec![vec![Cell::Int(3), Cell::Null, Cell::Null]]);
+}

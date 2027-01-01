@@ -14,6 +14,8 @@
 
 ### 最近已验收范围
 
+- [窗口 SUM 累加与溢出](compatibility.md#sum-checks-31a41dd6)已通过三入口和强制溢写复验。整数与浮点溢出返回数值越界错误，原预处理句柄可继续使用。固定窗口原例保留 304 条既有差异。
+
 - [临时表与保存点生命周期](compatibility.md#temp-savepoint-ff95c098)已通过连接池、跨连接删库和回滚复验。删除最后一张临时表并提交后，连接可以继续建立保存点。
 
 - [多窗口 FIRST_VALUE 求值](compatibility.md#first-value-a61d928c)已通过三入口复验。首行出错仍报告错误，其他行不再提前计算。

@@ -19,6 +19,10 @@ MatrixOne 可见的 SQL 行为、NULL/空集语义、溢出、错误码、SQLSTA
    - `execute/route.rs` 中的 `DecimalSum` 并行双扫特化路径（`select_candidate` + `dual_scan::Scan`）暂留，承担冷块并行双扫与 morsel 并发验证。
    - 将 `has_subquery` 迁至 `bind.rs`、`secondary_lookup` 迁至 `expr.rs`，解除 `write.rs`、`ivfflat.rs`、`engine/select_lock.rs` 对老执行器壳的依赖；`query.rs` 与 `aggregate.rs` 仅保留供第 3 刀（`join.rs`、`derived_query.rs`、`view_query.rs`、`subquery.rs`、`views.rs` 与历史快照）调用的 `pub(crate)` 最小入口并标注 `TODO(cut-3a/3b/3c)`。
 
+4. **窗口 SUM 复用数值累加器**（2027-01-01）
+   - 窗口负责分区、顺序、并列行和 NULL 处理。非空实参按绑定后的 SUM 输出类型传给 `aggregate/core.rs::numeric_add`。窄整数已扩宽，DECIMAL 保留标度，精度已扩展至 38 或 65。窗口 BOOL 沿用 BIGINT 输出，普通 SUM 对 BOOL 的绑定限制不变。
+   - 固定 MO `f964de9b` 的 `pkg/sql/colexec/window/window.go` 通过 `aggexec.MakeAgg` 构造聚合器。DuckDB `c3bea7d6` 的 `src/function/window/window_aggregate_function.cpp` 从绑定窗口取得聚合函数。这两处用于对照职责划分。错误码和边界条件按 [mors 三入口实测](../compatibility.md#sum-checks-31a41dd6) 登记。
+
 ## 后续演进
 
 阶段 A 第 3–4 刀将把多表 JOIN（含外连接与半/反连接全形态）、派生表、视图展开、集合运算（`UNION`/`INTERSECT`/`EXCEPT`）与相关子查询全量收拢到 `execute/`，随后整块删除老执行器（`query.rs` / `aggregate.rs` / `join.rs` / `derived_query.rs` / `view_query.rs`）。

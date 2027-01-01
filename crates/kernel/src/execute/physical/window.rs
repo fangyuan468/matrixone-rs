@@ -49,68 +49,7 @@ fn sum_add(acc: &mut Cell, arg: Cell, out_kind: &Kind) -> Result<()> {
     if matches!(arg, Cell::Null) {
         return Ok(());
     }
-    match out_kind {
-        Kind::Int => {
-            let add = match arg {
-                Cell::Int(v) => i128::from(v),
-                Cell::UInt(v) => i128::from(v),
-                Cell::Float(v) => v as i128,
-                _ => return Err(bad("invalid SUM window operand")),
-            };
-            let cur = match *acc {
-                Cell::Null => 0i128,
-                Cell::Int(v) => i128::from(v),
-                _ => unreachable!(),
-            };
-            let next = cur
-                .checked_add(add)
-                .and_then(|v| i64::try_from(v).ok())
-                .ok_or_else(|| bad("integer SUM overflow"))?;
-            *acc = Cell::Int(next);
-        }
-        Kind::Uint64 => {
-            let add = match arg {
-                Cell::UInt(v) => v,
-                Cell::Int(v) if v >= 0 => v as u64,
-                _ => return Err(bad("invalid unsigned SUM window operand")),
-            };
-            let cur = match *acc {
-                Cell::Null => 0u64,
-                Cell::UInt(v) => v,
-                _ => unreachable!(),
-            };
-            *acc = Cell::UInt(
-                cur.checked_add(add)
-                    .ok_or_else(|| bad("unsigned SUM overflow"))?,
-            );
-        }
-        Kind::Float => {
-            let add = match arg {
-                Cell::Float(v) => v,
-                Cell::Int(v) => v as f64,
-                Cell::UInt(v) => v as f64,
-                Cell::Decimal(ref s) => s.parse::<f64>().unwrap_or(f64::NAN),
-                _ => return Err(bad("invalid float SUM window operand")),
-            };
-            let cur = match *acc {
-                Cell::Null => 0.0,
-                Cell::Float(v) => v,
-                _ => unreachable!(),
-            };
-            *acc = Cell::Float(cur + add);
-        }
-        Kind::Decimal(p, s) => {
-            let coerced = crate::decimal::coerce(arg, *p, *s)?;
-            match (std::mem::replace(acc, Cell::Null), coerced) {
-                (Cell::Null, val) => *acc = val,
-                (Cell::Decimal(left), Cell::Decimal(right)) => {
-                    *acc = crate::decimal::aggregate_add(&left, &right, *p, *s)?;
-                }
-                _ => return Err(bad("invalid DECIMAL SUM window operand")),
-            }
-        }
-        _ => return Err(bad("invalid SUM window output type")),
-    }
+    *acc = crate::aggregate::core::numeric_add(out_kind, acc, &arg)?;
     Ok(())
 }
 

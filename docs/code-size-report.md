@@ -146,7 +146,7 @@
 | [crates/kernel/src/execute/physical/sort.rs](../crates/kernel/src/execute/physical/sort.rs) | 347 |
 | [crates/kernel/src/execute/physical/subquery.rs](../crates/kernel/src/execute/physical/subquery.rs) | 985 |
 | [crates/kernel/src/execute/physical/tests.rs](../crates/kernel/src/execute/physical/tests.rs) | 2086 |
-| [crates/kernel/src/execute/physical/window.rs](../crates/kernel/src/execute/physical/window.rs) | 921 |
+| [crates/kernel/src/execute/physical/window.rs](../crates/kernel/src/execute/physical/window.rs) | 860 |
 | [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 157 |
 | [crates/kernel/src/execute/route.rs](../crates/kernel/src/execute/route.rs) | 1078 |
 | [crates/kernel/src/execute/route/dual_scan.rs](../crates/kernel/src/execute/route/dual_scan.rs) | 312 |
@@ -446,7 +446,7 @@
 | [crates/kernel/tests/integration/view_ownership.rs](../crates/kernel/tests/integration/view_ownership.rs) | 333 |
 | [crates/kernel/tests/integration/view_projected_headings.rs](../crates/kernel/tests/integration/view_projected_headings.rs) | 124 |
 | [crates/kernel/tests/integration/w3a_acceptance.rs](../crates/kernel/tests/integration/w3a_acceptance.rs) | 1134 |
-| [crates/kernel/tests/integration/window.rs](../crates/kernel/tests/integration/window.rs) | 363 |
+| [crates/kernel/tests/integration/window.rs](../crates/kernel/tests/integration/window.rs) | 456 |
 | [internal/compare/compare_test.go](../internal/compare/compare_test.go) | 430 |
 | [internal/compare/report.go](../internal/compare/report.go) | 529 |
 | [internal/compare/runner.go](../internal/compare/runner.go) | 642 |
@@ -651,6 +651,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 644 个代码文件，368821 行。
+合计 644 个代码文件，368853 行。
 
 边界检查通过。cgo 仅在 internal/kernel，C 导出仅在 bridge。Rust 内核顶层模块及纳入检查的子目录未发现显式依赖环。未发现列出的 benchmark 标识及表名分支。生产 Rust 无模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。
