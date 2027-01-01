@@ -6,9 +6,15 @@ use sqlparser::{
     ast::{BinaryOperator, Expr, Ident, ObjectName, OneOrManyWithParens, Statement},
     tokenizer::{Location, Token},
 };
+use std::sync::Arc;
 
 const MAX_STATEMENTS: usize = 32;
 const MAX_VARIABLES: usize = 128;
+
+pub(super) struct Source {
+    pub(super) sql: String,
+    pub(super) database: String,
+}
 
 pub(super) enum Action {
     Complete,
@@ -17,9 +23,8 @@ pub(super) enum Action {
         source: String,
     },
     Execute {
-        source: String,
+        source: Arc<Source>,
         values: Vec<Cell>,
-        database: String,
     },
 }
 
@@ -113,12 +118,11 @@ pub(super) fn resolve(
             using,
         } if parameters.is_empty() => {
             let name = object_statement_name(&name)?;
-            let (source, count, database) = session
+            let (source, count) = session
                 .sql_prepared
                 .get(&name)
-                .cloned()
                 .ok_or_else(|| missing(&name))?;
-            if count != using.len() {
+            if *count != using.len() {
                 return Err(Error::new(
                     1105,
                     "HY000",
@@ -139,9 +143,8 @@ pub(super) fn resolve(
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(Some(Action::Execute {
-                source,
+                source: Arc::clone(source),
                 values,
-                database,
             }))
         }
         Statement::Deallocate {
@@ -331,7 +334,7 @@ pub(super) fn register(
         .sql_prepared
         .iter()
         .filter(|(key, _)| *key != &name)
-        .map(|(key, (text, _, database))| key.len() + text.len() + database.len())
+        .map(|(key, (source, _))| key.len() + source.sql.len() + source.database.len())
         .sum::<usize>()
         + name.len()
         + source.len()
@@ -339,8 +342,10 @@ pub(super) fn register(
     if count > MAX_STATEMENTS || bytes > MAX_REQUEST {
         return Err(Error::resource("SQL prepared statement budget exceeded"));
     }
-    session
-        .sql_prepared
-        .insert(name, (source, parameters, session.database.clone()));
+    let source = Arc::new(Source {
+        sql: source,
+        database: session.database.clone(),
+    });
+    session.sql_prepared.insert(name, (source, parameters));
     Ok(())
 }

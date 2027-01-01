@@ -111,8 +111,13 @@ impl Session {
                 "maximum 32 prepared statements per connection",
             ));
         }
-        self.binary_prepared
-            .insert(id, (sql.to_owned(), self.database.clone()));
+        self.binary_prepared.insert(
+            id,
+            Arc::new(session_prepare::Source {
+                sql: sql.to_owned(),
+                database: self.database.clone(),
+            }),
+        );
         Ok(())
     }
 
@@ -130,20 +135,30 @@ impl Session {
         params: &[Cell],
         column_sink: Option<&mut dyn ColumnResultSink>,
     ) -> Result<Reply> {
-        let (source, database) = self
+        let source = self
             .binary_prepared
             .get(&id)
-            .cloned()
             .ok_or_else(|| Error::new(1243, "HY000", "unknown prepared statement handler"))?;
-        if source != sql {
+        if source.sql != sql {
             return Err(Error::new(
                 1615,
                 "HY000",
                 "prepared statement needs to be re-prepared",
             ));
         }
-        let selected = std::mem::replace(&mut self.database, database);
-        let result = self.execute_prepared_with_sink(&source, params, column_sink);
+        let source = Arc::clone(source);
+        self.with_prepared_database(&source, |session, source| {
+            session.execute_prepared_with_sink(source, params, column_sink)
+        })
+    }
+
+    fn with_prepared_database(
+        &mut self,
+        source: &session_prepare::Source,
+        execute: impl FnOnce(&mut Self, &str) -> Result<Reply>,
+    ) -> Result<Reply> {
+        let selected = std::mem::replace(&mut self.database, source.database.clone());
+        let result = execute(self, &source.sql);
         self.database = selected;
         result
     }
@@ -838,17 +853,10 @@ impl Session {
                 session_prepare::register(self, name, source, info.parameters)?;
                 Ok(Reply::default())
             }
-            session_prepare::Action::Execute {
-                source,
-                values,
-                database,
-            } => {
-                // SQL EXECUTE keeps the database selected at PREPARE.
-                let selected = std::mem::replace(&mut self.database, database);
-                let result =
-                    self.execute_saved_source(&source, &values, false, save_decision, column_sink);
-                self.database = selected;
-                result
+            session_prepare::Action::Execute { source, values } => {
+                self.with_prepared_database(&source, |session, source| {
+                    session.execute_saved_source(source, &values, false, save_decision, column_sink)
+                })
             }
         }
     }

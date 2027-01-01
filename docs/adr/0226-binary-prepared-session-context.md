@@ -17,3 +17,9 @@ Go 的 `PrepareWithID` 为每个会话分配非零 ID，网关把 ID 与协议�
 ## 依据与边界
 
 固定 MO 的 [doPrepareStmt](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_cmd_executor.go#L1274) 将预处理语句登记到会话。mors 按命名 SQL 预处理的选库规则处理二进制句柄，保留原生调用方省略 ID 的旧入口。JSON 请求扩展见[原生接口](../native-api.md)，C ABI 仍为 15.3。句柄不跨连接共享，也不持久化。
+
+## 执行时借用模板
+
+命名和二进制句柄都持有会话内的不可变模板，把源 SQL 与准备库作为一个对象保存。参数个数或二进制源文本检查通过后，执行只增加这个对象的引用计数。登记继续采用各自的配额，释放句柄或会话即释放其所有权。准备库作用域共用进入和恢复逻辑。命名执行在语句内部进入该作用域，二进制执行在进入语句外层之前选库，保持既有结果记录时点。
+
+DuckDB 的 [ClientData](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/include/duckdb/main/client_data.hpp#L37) 把预处理数据按共享所有权保存在会话内。mors 仅共享模板文本和准备库，每次执行继续从当前事务视图绑定并检查权限。

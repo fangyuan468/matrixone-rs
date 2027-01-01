@@ -745,8 +745,8 @@ pub struct Session {
     statement_deadline: Option<Instant>,
     pub cancel: Arc<AtomicBool>,
     last_insert_id: u64,
-    sql_prepared: BTreeMap<String, (String, usize, String)>,
-    binary_prepared: BTreeMap<u64, (String, String)>,
+    sql_prepared: BTreeMap<String, (Arc<session_prepare::Source>, usize)>,
+    binary_prepared: BTreeMap<u64, Arc<session_prepare::Source>>,
     user_variables: crate::user_variable::UserVariables,
     local_input: RefCell<Option<Box<dyn std::io::Read + Send>>>,
 }
