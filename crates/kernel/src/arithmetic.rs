@@ -493,8 +493,6 @@ pub(crate) fn evaluate(
     }
 }
 
-// Scalar ABS is shared by the string slicing count expressions. Keep vector
-// and exact-decimal handling in their existing owners.
 pub(crate) fn abs_kind(expr: &Expr, kind: &Kind) -> Result<Kind> {
     if crate::conditional::boolean_expr(expr) || *kind == Kind::Bool {
         return Err(Error::new(
@@ -530,6 +528,13 @@ pub(crate) fn abs_kind(expr: &Expr, kind: &Kind) -> Result<Kind> {
     }
 }
 
+#[inline]
+pub(crate) fn signed_abs(value: i64) -> Result<i64> {
+    value
+        .checked_abs()
+        .ok_or_else(|| Error::new(1690, "22003", "BIGINT value is out of range"))
+}
+
 pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
     if matches!(kind, Kind::Decimal(..)) {
         return crate::decimal::abs(value, kind);
@@ -537,11 +542,7 @@ pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
     let value = crate::numeric_cast::cast(value, kind)?;
     Ok(match value {
         Cell::Null | Cell::UInt(_) => value,
-        Cell::Int(value) => Cell::Int(
-            value
-                .checked_abs()
-                .ok_or_else(|| Error::new(1690, "22001", "data out of range: ABS BIGINT"))?,
-        ),
+        Cell::Int(value) => Cell::Int(signed_abs(value)?),
         Cell::Float(value) => Cell::Float(value.abs()),
         _ => unreachable!(),
     })

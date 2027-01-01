@@ -602,6 +602,8 @@ GROUP BY 以 Vec 保存首次遇到组序、HashMap 保存键到组索引，保�
 
 ## ABS 精确数值与比较、DISTINCT 共同依赖（2026-11-14）
 
+已转换为有符号 `BIGINT` 的 ABS 由算术模块统一检查最小值，沿用列批的数值越界诊断 `1690/22003`。列批在固定宽度循环中直接读取和写回整数，逐行求值先按原规则绑定和转换。两条路径各自负责 NULL 和求值时点。固定 MO 的 `AbsInt64` 也检查最小值溢出，本条诊断统一以 mors 三入口实测为准。
+
 固定 MO `list_builtIn.go::supportedMathBuiltIns` 的 ABS 重载保留输入整数宽度类别、FLOAT/DOUBLE 及 DECIMAL 精度/scale，`func_unary.go::absDecimal*` 只清除符号。Rust 复用 `decimal::arithmetic_literal` 恢复小数字面量及超宽整数的精确类型，DECIMAL 列和直接字面量经既有 BigDecimal 转换清除符号；整数、FLOAT/DOUBLE、文本与向量重载保持原 owner，未接入的 DECIMAL 混合转换仍由原表达式 owner 拒绝，ABS 内不新增另一套算术求值。BOOL 字面量、比较或其他谓词输入按固定重载匹配返回 20203，不把 BOOL 的 0/1 求值表示伪装成数值入参。
 
 ABS 产生的 DECIMAL 写入整数目标时，复用 `numeric_cast` 已有的精确有符号舍入、无符号截断和宽度检查，保持 staged write 原子性；不新增存储表示或通用浮点转换。普通查询中的比较、AND/OR、IS NULL、IN 等谓词结果按 MO 暴露 BOOL，求值仍使用既有 0/1/NULL，独立 `views` owner 中的持久 schema 保持既有 INT 契约。`<>` 的直接结果标签规范为 `!=`，ABS/SQRT 操作数标签复用既有小写函数名规则。

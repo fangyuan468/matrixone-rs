@@ -1304,3 +1304,103 @@ fn text_integer_repeat_path_and_guards() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn signed_abs_paths_and_guards() {
+    use super::expression::{expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!("mors-signed-abs-{}", std::process::id()));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE numbers(id INT PRIMARY KEY, n BIGINT, txt VARCHAR(24), seconds INT)",
+        "INSERT INTO numbers VALUES (1,-7,'-7',-1),(2,NULL,NULL,0),(3,9223372036854775807,'9223372036854775807',0),(4,-9223372036854775808,'-9223372036854775808',0)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+
+    for (sql, expected, counts) in [
+        (
+            "SELECT ABS(n) FROM numbers WHERE id < 4 ORDER BY id",
+            vec![Cell::Int(7), Cell::Null, Cell::Int(i64::MAX)],
+            (3, 0),
+        ),
+        (
+            "SELECT ABS(txt) FROM numbers WHERE id < 4 ORDER BY id",
+            vec![Cell::Int(7), Cell::Null, Cell::Int(i64::MAX)],
+            (0, 3),
+        ),
+        (
+            "SELECT id FROM numbers WHERE id < 4 AND ABS(n) = 7",
+            vec![Cell::Int(1)],
+            (3, 0),
+        ),
+    ] {
+        reset_expr_eval_counters();
+        let reply = session.execute(sql, &[], false).unwrap();
+        assert_eq!(
+            reply.rows,
+            expected
+                .into_iter()
+                .map(|value| vec![value])
+                .collect::<Vec<_>>(),
+            "{sql}"
+        );
+        eprintln!("{sql}: counts {:?}", expr_eval_counters());
+        assert_eq!(expr_eval_counters(), counts, "{sql}");
+    }
+
+    for (sql, counts) in [
+        ("SELECT ABS(n) FROM numbers WHERE id = 4", (1, 0)),
+        ("SELECT ABS(txt) FROM numbers WHERE id = 4", (0, 1)),
+        ("SELECT id FROM numbers WHERE id = 4 AND ABS(n) = 7", (1, 0)),
+    ] {
+        reset_expr_eval_counters();
+        let error = session.execute(sql, &[], false).unwrap_err();
+        eprintln!(
+            "{sql}: {}/{} {:?}, counts {:?}",
+            error.code,
+            error.state,
+            error.message,
+            expr_eval_counters()
+        );
+        assert_eq!((error.code, error.state), (1690, "22003"), "{sql}");
+        assert_eq!(error.message, "BIGINT value is out of range", "{sql}");
+        assert_eq!(expr_eval_counters(), counts, "{sql}");
+    }
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let reply = session
+        .execute(
+            "SELECT IF(id IN (1,4), 42, ABS(SLEEP(seconds))) FROM numbers ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        reply.rows,
+        [42, 0, 0, 42].map(|value| vec![Cell::Int(value)]).to_vec()
+    );
+    assert_eq!(TEST_SLEEP_CALLS.get(), 2);
+    eprintln!(
+        "IF skipped invalid SLEEP input, observed {} calls",
+        TEST_SLEEP_CALLS.get()
+    );
+
+    TEST_SLEEP_CALLS.set(0);
+    let error = session
+        .execute(
+            "SELECT ABS(SLEEP(seconds)) FROM numbers WHERE id = 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

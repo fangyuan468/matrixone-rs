@@ -1492,9 +1492,7 @@ impl BoundExpr {
         }
         match (func, val) {
             (NativeScalarFunc::Abs, Cell::Int(v)) => {
-                Ok(Cell::Int(v.checked_abs().ok_or_else(|| {
-                    Error::new(1690, "22003", "BIGINT value is out of range")
-                })?))
+                crate::arithmetic::signed_abs(v).map(Cell::Int)
             }
             (NativeScalarFunc::Abs, Cell::Float(v)) => Ok(Cell::Float(v.abs())),
             (NativeScalarFunc::Sign, Cell::Int(v)) => {
@@ -1774,13 +1772,7 @@ impl BoundExpr {
                                     if !valid {
                                         batch.push_projected_int(col_idx, None)?;
                                     } else {
-                                        let v = vals[phys].checked_abs().ok_or_else(|| {
-                                            Error::new(
-                                                1690,
-                                                "22003",
-                                                "BIGINT value is out of range",
-                                            )
-                                        })?;
+                                        let v = crate::arithmetic::signed_abs(vals[phys])?;
                                         batch.push_projected_int(col_idx, Some(v))?;
                                     }
                                 }
