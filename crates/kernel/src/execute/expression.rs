@@ -422,6 +422,7 @@ thread_local! {
     static TEST_SCALAR_FALLBACK_EVALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_VECTOR_ARITHMETIC_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_VECTOR_METRIC_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_COLUMN_IF_ROWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -430,6 +431,7 @@ pub(crate) fn reset_expr_eval_counters() {
     TEST_SCALAR_FALLBACK_EVALS.set(0);
     TEST_VECTOR_METRIC_ROWS.set(0);
     TEST_VECTOR_ARITHMETIC_ROWS.set(0);
+    TEST_COLUMN_IF_ROWS.set(0);
 }
 
 #[cfg(test)]
@@ -446,6 +448,7 @@ pub(super) enum NativeScalarFunc {
         metric: crate::vector_metrics::Metric,
         wide: bool,
     },
+    If,
     Coalesce,
     NullIf,
     Text(TextUnary),
@@ -1218,6 +1221,15 @@ impl BoundExpr {
             NativeScalarFunc::VectorMetric { metric, wide } => {
                 Self::metric_at(metric, wide, args, chunk, physical)
             }
+            NativeScalarFunc::If => {
+                let condition = args[0].row_with_env(chunk, physical, env, cancel, patterns)?;
+                let selected = if crate::conditional::if_truth(condition)? {
+                    &args[1]
+                } else {
+                    &args[2]
+                };
+                selected.row_with_env(chunk, physical, env, cancel, patterns)
+            }
             NativeScalarFunc::Coalesce => {
                 for arg in args {
                     let val = arg.row_with_env(chunk, physical, env, cancel, patterns)?;
@@ -1620,6 +1632,46 @@ impl BoundExpr {
                 }
                 return Ok(());
             }
+            Self::ScalarFunc {
+                func: NativeScalarFunc::If,
+                args,
+                ..
+            } if let [
+                Self::Slot {
+                    slot: condition, ..
+                },
+                Self::Slot {
+                    slot: when_true, ..
+                },
+                Self::Slot {
+                    slot: when_false, ..
+                },
+            ] = args.as_slice() =>
+            {
+                let column = |slot: &SlotId| {
+                    chunk
+                        .columns()
+                        .get(slot.0 as usize)
+                        .ok_or_else(|| bad("invalid slot"))
+                };
+                let (condition, when_true, when_false) =
+                    (column(condition)?, column(when_true)?, column(when_false)?);
+                for row in start..end {
+                    let physical = sel.get(row)? as usize;
+                    let selected = match condition.value(physical)? {
+                        BatchValue::Int(value) if value != 0 => when_true,
+                        BatchValue::Int(_) | BatchValue::Null => when_false,
+                        _ => return Err(bad("invalid IF condition column")),
+                    };
+                    batch.push_projected_fixed(col_idx, selected.value(physical)?)?;
+                }
+                #[cfg(test)]
+                {
+                    TEST_NATIVE_FUNC_EVALS.set(TEST_NATIVE_FUNC_EVALS.get() + (end - start) as u64);
+                    TEST_COLUMN_IF_ROWS.set(TEST_COLUMN_IF_ROWS.get() + (end - start) as u64);
+                }
+                return Ok(());
+            }
             Self::ScalarFunc { func, args, kind } => {
                 if let NativeScalarFunc::VectorMetric { metric, wide } = *func {
                     for row in start..end {
@@ -1885,6 +1937,7 @@ impl BoundExpr {
                             }
                         }
                         NativeScalarFunc::VectorMetric { .. }
+                        | NativeScalarFunc::If
                         | NativeScalarFunc::Coalesce
                         | NativeScalarFunc::NullIf
                         | NativeScalarFunc::Concat

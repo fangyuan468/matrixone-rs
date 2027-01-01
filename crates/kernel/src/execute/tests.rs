@@ -920,3 +920,86 @@ fn p0_native_scalar_functions_bypass_fallback_and_support_deep_nesting() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn signed_column_if_counts_and_short_circuit() {
+    use super::expression::{TEST_COLUMN_IF_ROWS, expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!("mors-column-if-{}", std::process::id()));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE choices (id INT PRIMARY KEY, c INT, a SMALLINT, b SMALLINT, seconds INT)",
+        "INSERT INTO choices VALUES (1, 1, 11, 21, -1), (2, 0, 12, 22, 0), (3, NULL, 13, NULL, 0), (4, -2, NULL, 24, -1)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+
+    for (filter, expected) in [
+        ("id IN (1, 3)", vec![vec![Cell::Int(11)], vec![Cell::Null]]),
+        (
+            "id > 0",
+            vec![
+                vec![Cell::Int(11)],
+                vec![Cell::Int(22)],
+                vec![Cell::Null],
+                vec![Cell::Null],
+            ],
+        ),
+    ] {
+        let sql = format!("SELECT IF(c, a, b) AS chosen FROM choices WHERE {filter} ORDER BY id");
+        reset_expr_eval_counters();
+        let reply = session.execute(&sql, &[], false).unwrap();
+        assert_eq!(reply.rows, expected);
+        assert_eq!(reply.columns[0].name, "chosen");
+        assert_eq!(reply.columns[0].kind, "int16");
+        let counts = expr_eval_counters();
+        let column_rows = TEST_COLUMN_IF_ROWS.get();
+        eprintln!(
+            "{filter}: native={}, fallback={}, IF column rows={column_rows}",
+            counts.0, counts.1
+        );
+        assert_eq!(counts, (expected.len() as u64, 0));
+        assert_eq!(column_rows, expected.len() as u64);
+    }
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let reply = session
+        .execute(
+            "SELECT IF(c, a, SLEEP(seconds)) FROM choices ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![Cell::Float(11.0)],
+            vec![Cell::Float(0.0)],
+            vec![Cell::Float(0.0)],
+            vec![Cell::Null]
+        ]
+    );
+    assert_eq!(TEST_SLEEP_CALLS.get(), 2);
+    assert_eq!(expr_eval_counters(), (0, 4));
+    assert_eq!(TEST_COLUMN_IF_ROWS.get(), 0);
+    eprintln!("volatile control: fallback=4, SLEEP calls=2");
+
+    TEST_SLEEP_CALLS.set(0);
+    let error = session
+        .execute(
+            "SELECT IF(c, SLEEP(seconds), b) FROM choices WHERE id = 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
+    eprintln!("failing control: code={}, SLEEP calls=1", error.code);
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

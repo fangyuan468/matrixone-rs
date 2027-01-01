@@ -2104,7 +2104,46 @@ fn compile_extra_native_func(
             },
         });
     }
-    if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
+    if name == "if" {
+        let [
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(condition)),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(when_true)),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(when_false)),
+        ] = args
+        else {
+            return None;
+        };
+        let bind_column = |expr: &Expr| {
+            let (slot, kind) = slot_lookup(slot_index(expr)?)?;
+            matches!(
+                kind,
+                Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+            )
+            .then_some(BoundExpr::Slot { slot, kind })
+        };
+        let columns = [
+            bind_column(condition)?,
+            bind_column(when_true)?,
+            bind_column(when_false)?,
+        ];
+        let kinds = columns.each_ref().map(|column| column.kind().clone());
+        let kind = crate::conditional::validate_function(
+            name,
+            &[condition, when_true, when_false],
+            &kinds,
+            crate::bind::validate_comparison_operands,
+        )
+        .ok()?;
+        // The column kernel forwards the chosen value without a conversion.
+        if kind != kinds[1] || kind != kinds[2] {
+            return None;
+        }
+        Some(BoundExpr::ScalarFunc {
+            func: NativeScalarFunc::If,
+            args: Vec::from(columns),
+            kind,
+        })
+    } else if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
         let FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)) = &args[0] else {
             return None;
         };

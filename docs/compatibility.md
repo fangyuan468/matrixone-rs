@@ -2,6 +2,12 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
+<a id="if-columns-53e5d693"></a>
+
+**IF 直接选择整数列（2027-01-01，基线 `53e5d693`，实施自测）**
+
+受测 `IF(INT 列, SMALLINT 列, SMALLINT 列)` 投影在 2 行和 4 行输入上分别用列批处理 2 行和 4 行，标量后备从 2 次和 4 次降为零。普通查询、SQL PREPARE/EXECUTE 与二进制预处理的受测结果、列定义和错误时点与基线一致。覆盖 NULL、SLEEP 短路及错误、双会话事务自读与回滚、撤权。固定 MO 的两个定向原例在三入口保持原例行值和逻辑列类型。证据见主仓同级 `matrixone-rs-evidence/expr-convergence-0101/run.md`。[ADR 0102](adr/0102-conditional-expressions.md#if-直接选择整数列)
+
 <a id="sum-checks-31a41dd6"></a>
 
 **窗口 SUM 累加与溢出（2027-01-01，基线 `31a41dd6`）**
