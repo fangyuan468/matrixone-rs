@@ -859,7 +859,7 @@ func validateTypedValue(col Column, k byte, b []byte) error {
 				}
 			}
 		case 5, 6, 7:
-			if !validCalendar(b, col.Scale) {
+			if !ValidCalendar(b, col.Scale) {
 				return errors.New("invalid typed calendar")
 			}
 		case 10:
@@ -898,7 +898,9 @@ func validateTypedValue(col Column, k byte, b []byte) error {
 	return nil
 }
 
-func validCalendar(b []byte, scale *uint32) bool {
+// ValidCalendar checks a native DATE (nil scale) or DATETIME/TIMESTAMP value.
+// The native temporal payload always has six fractional digits.
+func ValidCalendar(b []byte, scale *uint32) bool {
 	layout := "0000-00-00"
 	if scale != nil {
 		if *scale > 6 {

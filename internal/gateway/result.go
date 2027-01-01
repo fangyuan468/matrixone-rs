@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"time"
 	"unsafe"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
@@ -313,6 +312,12 @@ func encodeResultRow(columns []kernel.Column, values []kernel.Cell, binaryRows b
 				return nil, err
 			}
 			row = appendLengthEncodedBytes(row, []byte(text))
+		case "date", "date_time", "timestamp":
+			var err error
+			row, err = appendCalendarCell(row, value, column, binaryRows)
+			if err != nil {
+				return nil, err
+			}
 		case "time":
 			var err error
 			row, err = appendTimeCell(row, value, column, binaryRows)
@@ -444,37 +449,6 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 			return nil, fmt.Errorf("invalid native JSON result")
 		}
 		text = []byte(value)
-	case "date_time", "timestamp":
-		if (cell.Type == "date_time" && kind != "datetime") || (cell.Type == "timestamp" && kind != "timestamp") || column.Scale == nil || *column.Scale > 6 {
-			return nil, fmt.Errorf("datetime/schema mismatch")
-		}
-		var value string
-		if err := json.Unmarshal(cell.Value, &value); err != nil {
-			return nil, err
-		}
-		const layout = "2006-01-02 15:04:05.000000"
-		datetime, err := time.Parse(layout, value)
-		if err != nil || datetime.Year() < 1 || datetime.Format(layout) != value {
-			return nil, fmt.Errorf("invalid native datetime result")
-		}
-		end := 19
-		if *column.Scale > 0 {
-			end += 1 + int(*column.Scale)
-		}
-		for _, digit := range value[end:] {
-			if digit != '0' && digit != '.' {
-				return nil, fmt.Errorf("native datetime exceeds declared scale")
-			}
-		}
-		if binaryRow {
-			row := []byte{7, byte(datetime.Year()), byte(datetime.Year() >> 8), byte(datetime.Month()), byte(datetime.Day()), byte(datetime.Hour()), byte(datetime.Minute()), byte(datetime.Second())}
-			if datetime.Nanosecond() != 0 {
-				row[0] = 11
-				row = binary.LittleEndian.AppendUint32(row, uint32(datetime.Nanosecond()/1000))
-			}
-			return row, nil
-		}
-		text = []byte(value[:end])
 	case "decimal":
 		if kind != "decimal" {
 			return nil, fmt.Errorf("decimal/schema mismatch")
@@ -482,22 +456,6 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 		var value string
 		if err := json.Unmarshal(cell.Value, &value); err != nil {
 			return nil, err
-		}
-		text = []byte(value)
-	case "date":
-		if kind != "date" {
-			return nil, fmt.Errorf("date/schema mismatch")
-		}
-		var value string
-		if err := json.Unmarshal(cell.Value, &value); err != nil {
-			return nil, err
-		}
-		date, err := time.Parse("2006-01-02", value)
-		if err != nil || date.Year() < 1 || date.Format("2006-01-02") != value {
-			return nil, fmt.Errorf("invalid native date result")
-		}
-		if binaryRow {
-			return []byte{4, byte(date.Year()), byte(date.Year() >> 8), byte(date.Month()), byte(date.Day())}, nil
 		}
 		text = []byte(value)
 	case "vector", "vector64":
@@ -695,17 +653,7 @@ func (t *typedResult) appendValue(dst []byte, col kernel.Column, k byte, raw []b
 		}
 		text = strconv.AppendFloat(text, f, 'f', -1, bits)
 	case 5, 6, 7:
-		if t.binary {
-			return appendCalendar(dst, raw)
-		}
-		text = raw
-		if k != 5 {
-			end := 19
-			if *col.Scale > 0 {
-				end += 1 + int(*col.Scale)
-			}
-			text = text[:end]
-		}
+		return appendCalendarValue(dst, raw, col.Scale, t.binary)
 	case 8:
 		return appendTimeValue(dst, int64(binary.LittleEndian.Uint64(raw)), int(*col.Scale), t.binary)
 	case 12, 13:
@@ -730,7 +678,55 @@ func (t *typedResult) appendValue(dst []byte, col kernel.Column, k byte, raw []b
 	return appendLengthEncodedBytes(dst, text)
 }
 
-func appendCalendar(dst, raw []byte) []byte {
+func appendCalendarCell(dst []byte, cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte, error) {
+	var scale *uint32
+	if cell.Type == "date" {
+		if column.Kind != "date" {
+			return nil, fmt.Errorf("date/schema mismatch")
+		}
+	} else {
+		scale = column.Scale
+		if (cell.Type == "date_time" && column.Kind != "datetime") ||
+			(cell.Type == "timestamp" && column.Kind != "timestamp") || scale == nil || *scale > 6 {
+			return nil, fmt.Errorf("datetime/schema mismatch")
+		}
+	}
+	var value string
+	if err := json.Unmarshal(cell.Value, &value); err != nil {
+		return nil, err
+	}
+	raw := []byte(value)
+	if scale == nil {
+		if !kernel.ValidCalendar(raw, nil) {
+			return nil, fmt.Errorf("invalid native date result")
+		}
+	} else {
+		// Check the shape and date before reporting a declared-scale error.
+		fullScale := uint32(6)
+		if !kernel.ValidCalendar(raw, &fullScale) {
+			return nil, fmt.Errorf("invalid native datetime result")
+		}
+		for _, digit := range raw[20+*scale:] {
+			if digit != '0' {
+				return nil, fmt.Errorf("native datetime exceeds declared scale")
+			}
+		}
+	}
+	return appendCalendarValue(dst, raw, scale, binaryRow), nil
+}
+
+// Append a validated native calendar value to the MySQL row.
+func appendCalendarValue(dst, raw []byte, scale *uint32, binaryRow bool) []byte {
+	if !binaryRow {
+		if scale != nil {
+			end := 19
+			if *scale > 0 {
+				end += 1 + int(*scale)
+			}
+			raw = raw[:end]
+		}
+		return appendLengthEncodedBytes(dst, raw)
+	}
 	pair := func(i int) byte { return (raw[i]-'0')*10 + raw[i+1] - '0' }
 	year := uint16(pair(0))*100 + uint16(pair(2))
 	pos := len(dst)

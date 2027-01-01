@@ -171,7 +171,7 @@ func TestTypedStreamTime(t *testing.T) {
 			}
 			for _, bin := range []bool{false, true} {
 				checkStream(t, s, "SELECT a,b,c FROM "+table, bin, true)
-				checkStream(t, s, "SELECT c,f FROM "+table, bin, false)
+				checkStream(t, s, "SELECT a,b,c,f FROM "+table, bin, false)
 			}
 		}
 	}
@@ -529,6 +529,129 @@ func TestTimeResultClient(t *testing.T) {
 			}
 			query(t, "DEALLOCATE PREPARE wire_t")
 		})
+	}
+}
+
+func TestCalendarResultClient(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	query := func(sql string) *mysql.Result {
+		t.Helper()
+		r, err := c.Execute(sql)
+		if err != nil {
+			t.Fatal(sql, err)
+		}
+		return r
+	}
+	query("SET time_zone='+00:00'").Close()
+	query("CREATE TEMPORARY TABLE calendar_result(id INT, d DATE, dt DATETIME(3), ts TIMESTAMP(6), f FLOAT(6,2))").Close()
+	query("INSERT INTO calendar_result VALUES (1,'2000-02-29','2000-02-29 12:34:56.123','2024-02-29 23:59:59.100001',1.25),(2,NULL,NULL,NULL,1.25),(3,'0001-01-01','9999-12-31 00:00:00','2024-01-01 00:00:00',1.25)").Close()
+	query("SET time_zone='+08:00'").Close()
+	const columns = "SELECT d,dt,ts"
+	for _, tc := range []struct {
+		name, sql string
+		rows      int
+	}{
+		{"typed", columns + " FROM calendar_result ORDER BY id", 3},
+		{"json_single", columns + ",f FROM calendar_result ORDER BY id", 3},
+		{"json_continued", columns + ",f,repeat('x',60000) AS body FROM calendar_result CROSS JOIN generate_series(1,50) g ORDER BY result,id", 150},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query("PREPARE calendar_stmt FROM '" + strings.ReplaceAll(tc.sql, "'", "''") + "'").Close()
+			stmt, err := c.Prepare(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			prepared, err := stmt.GetColumnFields()
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin, err := stmt.Execute()
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct, named := query(tc.sql), query("EXECUTE calendar_stmt")
+			defer direct.Close()
+			defer named.Close()
+			defer bin.Close()
+			for entry, r := range []*mysql.Result{direct, named, bin} {
+				if r.RowNumber() != tc.rows || len(r.Fields) != len(direct.Fields) || len(prepared) != len(r.Fields) {
+					t.Fatalf("entry %d: rows=%d fields=%d prepared=%d", entry, r.RowNumber(), len(r.Fields), len(prepared))
+				}
+				for j, f := range r.Fields {
+					if !bytes.Equal(f.Dump(), direct.Fields[j].Dump()) || !bytes.Equal(f.Dump(), prepared[j].Dump()) {
+						t.Fatalf("entry %d field %d: %+v", entry, j, f)
+					}
+				}
+				for j, typ := range []uint8{mysql.MYSQL_TYPE_DATE, mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_TIMESTAMP} {
+					if r.Fields[j].Type != typ {
+						t.Fatalf("entry %d field %d: %+v", entry, j, r.Fields[j])
+					}
+				}
+				want := [3][3]string{
+					{"2000-02-29", "2000-02-29 12:34:56.123", "2024-03-01 07:59:59.100001"},
+					{},
+					{"0001-01-01", "9999-12-31 00:00:00.000", "2024-01-01 08:00:00.000000"},
+				}
+				if entry == 2 {
+					want[0][1] += "000"
+					want[2][1] = "9999-12-31 00:00:00"
+					want[2][2] = "2024-01-01 08:00:00"
+				}
+				for i := range tc.rows {
+					for j, value := range want[i%3] {
+						got, err := r.GetValue(i, j)
+						if err != nil || value == "" && got != nil {
+							t.Fatalf("entry %d row %d col %d: %v %v", entry, i, j, got, err)
+						}
+						if value != "" {
+							got, err := r.GetString(i, j)
+							if err != nil || got != value {
+								t.Fatalf("entry %d row %d col %d: got %q want %q err=%v", entry, i, j, got, value, err)
+							}
+						}
+					}
+				}
+				t.Logf("entry %d SHA256=%x", entry, streamHash(r))
+			}
+			if !bytes.Equal(streamHash(direct), streamHash(named)) {
+				t.Fatal("text result changed across SQL PREPARE")
+			}
+			query("DEALLOCATE PREPARE calendar_stmt").Close()
+			query("SELECT 9").Close()
+		})
+	}
+}
+
+func TestCalendarResultRejectsInvalidJSON(t *testing.T) {
+	scale0, scale3, scale6, scale7 := uint32(0), uint32(3), uint32(6), uint32(7)
+	for _, tc := range []struct {
+		kind, cell, raw, message string
+		scale                    *uint32
+	}{
+		{"date", "date", `"0000-01-01"`, "invalid native date result", nil},
+		{"date", "date", `"1900-02-29"`, "invalid native date result", nil},
+		{"datetime", "date_time", `"2000-02-29 1:00:00.000000"`, "invalid native datetime result", &scale6},
+		{"datetime", "date_time", `"2000-02-29 01:00:00,000000"`, "invalid native datetime result", &scale6},
+		{"datetime", "date_time", `"2000-02-29 01:00:60.000000"`, "invalid native datetime result", &scale0},
+		{"timestamp", "timestamp", `"2000-02-29 01:00:00.000001"`, "native datetime exceeds declared scale", &scale0},
+		{"timestamp", "timestamp", `"2000-02-29 01:00:00.123001"`, "native datetime exceeds declared scale", &scale3},
+		{"timestamp", "date_time", "null", "datetime/schema mismatch", &scale3},
+		{"datetime", "date_time", "null", "datetime/schema mismatch", nil},
+		{"datetime", "date_time", "null", "datetime/schema mismatch", &scale7},
+		{"date", "date", "123", "cannot unmarshal number", nil},
+	} {
+		for _, bin := range []bool{false, true} {
+			row, err := encodeResultRow([]kernel.Column{{Kind: tc.kind, Scale: tc.scale}},
+				[]kernel.Cell{{Type: tc.cell, Value: []byte(tc.raw)}}, bin)
+			if row != nil || err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("%+v binary=%t: row=%x err=%v", tc, bin, row, err)
+			}
+		}
 	}
 }
 
