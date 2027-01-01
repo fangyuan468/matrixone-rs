@@ -14,9 +14,7 @@ pub(crate) mod column_objects;
 mod snapshot_rows;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
-#[cfg(test)]
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
-#[cfg(test)]
 use serde::{Deserialize, Deserializer};
 use std::{
     fmt::Write as _,
@@ -248,11 +246,21 @@ fn decode_row(
     bytes: &[u8],
     projection: Option<&[bool]>,
 ) -> std::result::Result<Row, serde_json::Error> {
+    match projection {
+        Some(projection) => decode_projected_row(bytes, projection),
+        None => {
+            ROW_DECODE_TRACE.with(|count| count.set(count.get() + 1));
+            serde_json::from_slice(bytes)
+        }
+    }
+}
+
+pub(crate) fn decode_projected_row(
+    bytes: &[u8],
+    projection: &[bool],
+) -> std::result::Result<Row, serde_json::Error> {
     #[cfg(test)]
     ROW_DECODE_TRACE.with(|count| count.set(count.get() + 1));
-    let Some(projection) = projection else {
-        return serde_json::from_slice(bytes);
-    };
     struct CellSeed(bool);
     impl<'de> DeserializeSeed<'de> for CellSeed {
         type Value = Cell;

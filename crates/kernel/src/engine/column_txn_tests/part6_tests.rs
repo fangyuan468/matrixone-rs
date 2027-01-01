@@ -1816,6 +1816,208 @@ fn service_repeatable_read_keeps_hot_cold_and_index_views_until_last_reader_ends
 }
 
 #[test]
+fn repeatable_read_replay_checks_each_unique_index_projection() {
+    let path = r17b_test_path("rr-replay-unique-projection");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    let mut other = engine.session();
+    sql(
+        &mut writer,
+        concat!(
+            "CREATE TABLE rr(id INT PRIMARY KEY, label VARCHAR(12), payload VARBINARY(16), ",
+            "category INT, n INT, UNIQUE KEY by_prefix(label(3), category), UNIQUE KEY by_n(n))",
+        ),
+    );
+    let cases = [
+        (
+            "INSERT INTO rr VALUES (1,'abc-one',UNHEX('0102'),7,11)",
+            "INSERT INTO rr VALUES (2,'abc-two',UNHEX('0304'),7,12)",
+            "Duplicate entry '(abc,7)' for key '(label,category)'",
+        ),
+        (
+            "INSERT INTO rr VALUES (1,'xyz-one',UNHEX('0102'),NULL,21)",
+            "INSERT INTO rr VALUES (3,'xyz-two',UNHEX('0304'),NULL,21)",
+            "Duplicate entry '21' for key 'n'",
+        ),
+    ];
+    for (insert, concurrent, message) in cases {
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, insert);
+        sql(&mut other, concurrent);
+        let error = writer.execute("COMMIT", &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1062, "HY000"));
+        assert_eq!(error.message, message);
+        assert_eq!(
+            sql(&mut other, "SELECT COUNT(*) FROM rr WHERE id=1").rows,
+            [[Cell::Int(0)]]
+        );
+    }
+    sql(&mut writer, "BEGIN");
+    sql(
+        &mut writer,
+        "INSERT INTO rr VALUES (1,'xyz-one',UNHEX('0102'),NULL,22)",
+    );
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut other, "SELECT HEX(payload) FROM rr WHERE id=1").rows,
+        [[Cell::Text("0102".into())]]
+    );
+    drop((writer, other, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn repeatable_read_replay_unique_projection_budget_fallback() {
+    use crate::rocks::sql_writes::{BudgetKind, InstanceBudget, LIMIT, TxnBudget};
+    use crate::storage::ROW_DECODE_TRACE;
+    use BudgetKind::{Locks, Workspace};
+
+    const SHARED_LIMIT: usize = 2 * LIMIT;
+    const FIELDS: usize = 3;
+    for (case, all_fields) in [("transaction", false), ("instance", false), ("all", true)] {
+        let path = r17b_test_path(&format!("rr-replay-budget-{case}"));
+        let mut engine =
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let instance = Arc::new(InstanceBudget::with_limit(SHARED_LIMIT));
+        let inner = Arc::get_mut(&mut engine).unwrap();
+        inner.instance_budget = instance.clone();
+        inner.logical_locks = Arc::new(row_locks::Owner::new(instance.clone()));
+        let other_budget = TxnBudget::new(instance.clone(), SHARED_LIMIT);
+        let mut writer = engine.session();
+        let mut other = engine.session();
+        let extra_index = if all_fields {
+            ", UNIQUE KEY all_fields(id,u,p)"
+        } else {
+            ""
+        };
+        sql(
+            &mut other,
+            &format!(
+                "CREATE TABLE rr(id INT PRIMARY KEY,u INT,p VARCHAR(16),UNIQUE KEY by_u(u){extra_index})"
+            ),
+        );
+
+        for conflict in [false, true] {
+            sql(&mut other, "DELETE FROM rr");
+            sql(&mut writer, "BEGIN");
+            sql(
+                &mut writer,
+                "INSERT INTO rr VALUES(1,10,'first'),(2,20,'second')",
+            );
+            let Some(Transaction::Staged(staged)) = &writer.transaction else {
+                panic!("expected staged writes");
+            };
+            let budget = staged.writes.budget();
+            let staged_bytes = budget.used_kind(Workspace);
+            assert_eq!(instance.used(Workspace), staged_bytes);
+
+            // Measure the original reservation on this exact write set and abort
+            // the private native transaction before exercising SQL COMMIT.
+            let native = engine.db.begin_write().unwrap();
+            budget.reset_workspace_peak();
+            ROW_DECODE_TRACE.with(|trace| trace.set(0));
+            staged.replay_into(&native, &writer.cancel).unwrap();
+            let replay_bytes = budget.used_kind(Workspace) - staged_bytes;
+            assert!(replay_bytes > 0);
+            assert_eq!(
+                budget.workspace_peak(),
+                staged_bytes + replay_bytes + FIELDS
+            );
+            assert_eq!(
+                ROW_DECODE_TRACE.with(|trace| trace.get()),
+                if all_fields { 0 } else { 2 }
+            );
+            native.abort().unwrap();
+            assert_eq!(budget.used_kind(Workspace), staged_bytes);
+            assert_eq!(instance.used(Workspace), staged_bytes);
+
+            if conflict {
+                sql(&mut other, "INSERT INTO rr VALUES(3,20,'winner')");
+            }
+            let exact = staged_bytes + replay_bytes;
+            let blocker = match case {
+                "transaction" => Some(budget.reserve(Workspace, LIMIT - exact).unwrap()),
+                "instance" => Some(
+                    other_budget
+                        .reserve(Workspace, SHARED_LIMIT - exact)
+                        .unwrap(),
+                ),
+                _ => None,
+            };
+            let live = budget.used_kind(Workspace);
+            let shared_live = instance.used(Workspace);
+            if blocker.is_some() {
+                let base = budget.reserve(Workspace, replay_bytes).unwrap();
+                assert!(budget.reserve(Workspace, 1).is_err());
+                drop(base);
+                assert_eq!(budget.used_kind(Workspace), live);
+                assert_eq!(instance.used(Workspace), shared_live);
+
+                budget.reset_workspace_peak();
+                let native = engine.db.begin_write().unwrap();
+                let error = staged
+                    .replay_into(&native, &AtomicBool::new(true))
+                    .unwrap_err();
+                assert_eq!((error.code, error.state), (1317, "70100"));
+                assert_eq!(budget.workspace_peak(), live + replay_bytes);
+                native.abort().unwrap();
+                assert_eq!(budget.used_kind(Workspace), live);
+                assert_eq!(instance.used(Workspace), shared_live);
+            }
+
+            budget.reset_workspace_peak();
+            ROW_DECODE_TRACE.with(|trace| trace.set(0));
+            let result = writer.execute("COMMIT", &[], false);
+            let projected = ROW_DECODE_TRACE.with(|trace| trace.get());
+            let peak = budget.workspace_peak();
+            assert_eq!(projected, 0, "{case} conflict={conflict}");
+            assert_eq!(
+                peak,
+                live + replay_bytes + if all_fields { FIELDS } else { 0 }
+            );
+            eprintln!(
+                "case={case} conflict={conflict} staged={staged_bytes} base={replay_bytes} workspace_peak={peak} projected_rows={projected}"
+            );
+            assert!(writer.transaction.is_none());
+            assert_eq!(budget.used_kind(Workspace), live - staged_bytes);
+            assert_eq!(instance.used(Workspace), shared_live - staged_bytes);
+            assert_eq!(budget.used_kind(Locks), 0);
+            assert_eq!(instance.used(Locks), 0);
+            drop(blocker);
+            assert_eq!(budget.used_kind(Workspace), 0);
+            assert_eq!(instance.used(Workspace), 0);
+            if conflict {
+                let error = result.unwrap_err();
+                assert_eq!((error.code, error.state), (1062, "HY000"));
+                assert_eq!(error.message, "Duplicate entry '20' for key 'u'");
+                assert_eq!(
+                    sql(&mut other, "SELECT id,u,p FROM rr ORDER BY id").rows,
+                    [[Cell::Int(3), Cell::Int(20), Cell::Text("winner".into())]]
+                );
+                sql(&mut writer, "INSERT INTO rr VALUES(4,10,'reused')");
+                assert_eq!(
+                    sql(&mut other, "SELECT id FROM rr WHERE u=10").rows,
+                    [[Cell::Int(4)]]
+                );
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    sql(&mut other, "SELECT id,u,p FROM rr ORDER BY id").rows,
+                    [
+                        [Cell::Int(1), Cell::Int(10), Cell::Text("first".into())],
+                        [Cell::Int(2), Cell::Int(20), Cell::Text("second".into())],
+                    ]
+                );
+            }
+        }
+        drop((writer, other, engine));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn service_repeatable_read_commit_rejection_and_unknown_have_distinct_outcomes() {
     let path = r17b_test_path("service-rr-commit-errors");
     let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();

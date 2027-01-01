@@ -504,7 +504,29 @@ impl StagedWriteTxn {
                     return Err(definition_changed());
                 }
                 if schema.secondary_indexes().any(|index| index.unique) {
-                    unique_indexes.insert((tenant, binding.table_id), (view.key(name), schema));
+                    let projection =
+                        self.writes
+                            .charge(schema.fields.len())
+                            .ok()
+                            .and_then(|charge| {
+                                let mut columns = vec![false; schema.fields.len()];
+                                for index in schema.secondary_indexes().filter(|index| index.unique)
+                                {
+                                    for &column in &index.columns {
+                                        if let Some(required) = columns.get_mut(column) {
+                                            *required = true;
+                                        }
+                                    }
+                                }
+                                columns
+                                    .iter()
+                                    .any(|required| !required)
+                                    .then_some((columns, charge))
+                            });
+                    unique_indexes.insert(
+                        (tenant, binding.table_id),
+                        (view.key(name), schema, projection),
+                    );
                 }
             }
         }
@@ -642,7 +664,9 @@ impl StagedWriteTxn {
         if !unique_indexes.is_empty() {
             for (key, delta) in writes.columns() {
                 check_cancel(cancel)?;
-                let Some((table, schema)) = unique_indexes.get(&(key.tenant, key.table)) else {
+                let Some((table, schema, projection)) =
+                    unique_indexes.get(&(key.tenant, key.table))
+                else {
                     continue;
                 };
                 let Some(ColumnValue::KeepIdentity(value) | ColumnValue::Insert(value)) =
@@ -650,8 +674,14 @@ impl StagedWriteTxn {
                 else {
                     continue;
                 };
-                let row: crate::types::Row =
-                    serde_json::from_slice(value.bytes()).map_err(storage)?;
+                // Native row staging already decoded and validated the complete row.
+                let row = match projection {
+                    Some((columns, _charge)) => {
+                        crate::storage::decode_projected_row(value.bytes(), columns)
+                    }
+                    None => serde_json::from_slice(value.bytes()),
+                }
+                .map_err(storage)?;
                 for index in schema.secondary_indexes().filter(|index| index.unique) {
                     if let Some(unique) = crate::indexes::unique_key(table, index, schema, &row)?
                         && crate::indexes::find_unique(&entries, table, &unique)?.len() > 1
