@@ -1,5 +1,10 @@
 # Changelog
 
+### 2027-01-01 — 统一预处理的选库与删库准入
+
+- SQL PREPARE 与二进制预处理统一拒绝 `USE` 和 `DROP DATABASE`，准备失败不会登记句柄、改变 `DATABASE()` 或删除目录对象。普通 `USE` 和 `DROP DATABASE` 继续按原执行路径生效。
+- 真实 MySQL 客户端回归覆盖准备期 `1235/0A000`、同名表读回、删库后的目录状态和失败后同连接复用。详见 [ADR 0226](docs/adr/0226-binary-prepared-session-context.md) 与本单证据目录。
+
 ### 2026-12-31 — 二进制预处理选库、比较语义和结果传输
 
 - 修复切库后执行二进制预处理语句可能读写同名表的问题。Rust 会话按句柄保存准备库和 SQL，每次执行都重新检查权限、对象与事务可见性。[ADR 0226](docs/adr/0226-binary-prepared-session-context.md)

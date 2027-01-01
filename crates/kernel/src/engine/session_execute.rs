@@ -825,12 +825,7 @@ impl Session {
                     if let Some(info) = account_sql::execute(self, &mut preparsed, &[], true)? {
                         info
                     } else {
-                        let command = crate::sql::compile(&source, &[], true)?;
-                        if matches!(command, Command::Use(_) | Command::DropDatabase(..)) {
-                            return Err(Error::unsupported(
-                                "preparing USE or DROP DATABASE is not implemented",
-                            ));
-                        }
+                        crate::sql::compile(&source, &[], true)?;
                         self.execute_saved_source(&source, &[], true, save_decision, None)?
                     };
                 session_prepare::register(self, name, source, info.parameters)?;
@@ -942,6 +937,11 @@ impl Session {
             group_bindings,
             cte_checks,
         } = bound;
+        if prepare && matches!(&command, Command::Use(_) | Command::DropDatabase(..)) {
+            return Err(Error::unsupported(
+                "preparing USE or DROP DATABASE is not implemented",
+            ));
+        }
         if matches!(
             command,
             crate::sql::Command::CreateDataBranch { .. }

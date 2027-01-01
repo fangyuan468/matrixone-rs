@@ -517,7 +517,7 @@
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 161 |
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 251 |
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
-| [internal/gateway/prepared_database_test.go](../internal/gateway/prepared_database_test.go) | 94 |
+| [internal/gateway/prepared_database_test.go](../internal/gateway/prepared_database_test.go) | 181 |
 | [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
 | [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 1600 |
 | [internal/gateway/read_points_test.go](../internal/gateway/read_points_test.go) | 322 |
@@ -651,6 +651,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 644 个代码文件，368418 行。
+合计 644 个代码文件，368505 行。
 
 边界检查通过。cgo 仅在 internal/kernel，C 导出仅在 bridge。Rust 内核顶层模块及纳入检查的子目录未发现显式依赖环。未发现列出的 benchmark 标识及表名分支。生产 Rust 无模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。
