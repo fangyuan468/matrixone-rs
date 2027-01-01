@@ -159,8 +159,8 @@ func TestTypedStreamTime(t *testing.T) {
 		if scale == 0 {
 			frac = ""
 		}
-		for _, q := range []string{fmt.Sprintf("CREATE TEMPORARY TABLE %s(a DATETIME(%d),b TIMESTAMP(%d),c TIME(%d))", table, scale, scale, scale),
-			fmt.Sprintf("INSERT INTO %s VALUES ('2000-02-29 12:34:56%s','2024-02-29 01:02:03%s','-838:59:59%s'),(NULL,NULL,'00:00:00'),(NULL,NULL,'01:02:03')", table, frac, frac, frac)} {
+		for _, q := range []string{fmt.Sprintf("CREATE TEMPORARY TABLE %s(a DATETIME(%d),b TIMESTAMP(%d),c TIME(%d),f FLOAT(6,2))", table, scale, scale, scale),
+			fmt.Sprintf("INSERT INTO %s VALUES ('2000-02-29 12:34:56%s','2024-02-29 01:02:03%s','-838:59:59%s',1.25),(NULL,NULL,'00:00:00',1.25),(NULL,NULL,'01:02:03',1.25),(NULL,NULL,NULL,1.25)", table, frac, frac, frac)} {
 			if _, err := s.Execute(context.Background(), q); err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +170,8 @@ func TestTypedStreamTime(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, bin := range []bool{false, true} {
-				checkStream(t, s, "SELECT * FROM "+table, bin, true)
+				checkStream(t, s, "SELECT a,b,c FROM "+table, bin, true)
+				checkStream(t, s, "SELECT c,f FROM "+table, bin, false)
 			}
 		}
 	}
@@ -415,12 +416,119 @@ func TestTypedStreamEdgeValues(t *testing.T) {
 		}
 		for _, n := range []int64{0, -1, (2562047787*3600+59*60+59)*1000000 + 999999} {
 			col := kernel.Column{Kind: "time", Scale: ptr(6)}
-			want, err := encodeCell(kernel.Cell{Type: "time", Value: strconv.AppendInt(nil, n, 10)}, col, bin)
-			got := builder.appendValue(nil, col, 8, binary.LittleEndian.AppendUint64(nil, uint64(n)))
+			columns := []kernel.Column{col}
+			want, err := encodeResultRow(columns, []kernel.Cell{{Type: "time", Value: strconv.AppendInt(nil, n, 10)}}, bin)
+			var header []byte
+			if bin {
+				header = []byte{0, 0}
+			}
+			got := builder.appendValue(header, col, 8, binary.LittleEndian.AppendUint64(nil, uint64(n)))
 			if err != nil || !bytes.Equal(want, got) {
 				t.Fatal(n, err)
 			}
 		}
+	}
+}
+
+func TestTimeResultRejectsInvalidJSON(t *testing.T) {
+	scale, invalidScale := uint32(3), uint32(7)
+	for _, tt := range []struct {
+		kind  string
+		scale *uint32
+		value string
+		want  string
+	}{
+		{"int", &scale, "1000", "time/schema mismatch"},
+		{"time", nil, "1000", "time/schema mismatch"},
+		{"time", &invalidScale, "1000", "time/schema mismatch"},
+		{"time", &scale, `"1000"`, "cannot unmarshal string"},
+		{"time", &scale, "-9223372036854775808", "invalid native time result"},
+		{"time", &scale, "-1001", "native time exceeds declared scale"},
+	} {
+		for _, bin := range []bool{false, true} {
+			row, err := encodeResultRow([]kernel.Column{{Kind: tt.kind, Scale: tt.scale}},
+				[]kernel.Cell{{Type: "time", Value: []byte(tt.value)}}, bin)
+			if row != nil || err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("%+v binary=%v: row=%x err=%v", tt, bin, row, err)
+			}
+		}
+	}
+}
+
+func TestTimeResultClient(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	query := func(t *testing.T, q string) *mysql.Result {
+		t.Helper()
+		r, err := c.Execute(q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		return r
+	}
+	query(t, "CREATE TEMPORARY TABLE wire_time(id INT PRIMARY KEY, t0 TIME, t3 TIME(3), f FLOAT(6,2))")
+	query(t, "INSERT INTO wire_time VALUES (1,'838:59:59','-25:02:03.120',1.25),(2,'00:00:00','00:00:00',1.25),(3,NULL,NULL,1.25),(4,'01:02:03','01:02:03',1.25)")
+	for _, tc := range []struct {
+		name, projection string
+		columnCount      int
+	}{
+		{"typed", "t0,t3", 2},
+		{"fallback", "t0,t3,f", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := "SELECT " + tc.projection + " FROM wire_time ORDER BY id"
+			query(t, "PREPARE wire_t FROM '"+sql+"'")
+			stmt, err := c.Prepare(sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			direct := query(t, sql)
+			preparedFields, err := stmt.GetColumnFields()
+			if err != nil || len(preparedFields) != tc.columnCount {
+				t.Fatalf("binary prepare fields=%d err=%v", len(preparedFields), err)
+			}
+			bin, err := stmt.Execute()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for entry, r := range []*mysql.Result{direct, query(t, "EXECUTE wire_t"), bin} {
+				want := [][2]string{{"838:59:59", "-25:02:03.120"}, {"00:00:00", "00:00:00.000"}, {"", ""}, {"01:02:03", "01:02:03.000"}}
+				if entry == 2 {
+					want[0][1], want[1][1], want[3][1] = "-25:02:03.120000", "00:00:00", "01:02:03"
+				}
+				if r.RowNumber() != len(want) || r.ColumnNumber() != tc.columnCount {
+					t.Fatalf("entry %d: rows=%d columns=%d", entry, r.RowNumber(), r.ColumnNumber())
+				}
+				for j, f := range r.Fields {
+					if !bytes.Equal(f.Dump(), direct.Fields[j].Dump()) || !bytes.Equal(f.Dump(), preparedFields[j].Dump()) {
+						t.Fatalf("entry %d field %d: %+v", entry, j, f)
+					}
+					if j < 2 && (f.Type != mysql.MYSQL_TYPE_TIME || f.Decimal != 0 || f.ColumnLength != 64) {
+						t.Fatalf("entry %d TIME metadata: %+v", entry, f)
+					}
+				}
+				for i, values := range want {
+					for j, value := range values {
+						null, err := r.IsNull(i, j)
+						if err != nil || null != (i == 2) {
+							t.Fatalf("entry %d row %d col %d NULL=%v err=%v", entry, i, j, null, err)
+						}
+						if !null {
+							got, err := r.GetString(i, j)
+							if err != nil || got != value {
+								t.Fatalf("entry %d row %d col %d: got %q want %q err=%v", entry, i, j, got, value, err)
+							}
+						}
+					}
+				}
+				t.Logf("entry %d SHA256=%x", entry, streamHash(r))
+			}
+			query(t, "DEALLOCATE PREPARE wire_t")
+		})
 	}
 }
 
@@ -575,7 +683,7 @@ func TestJSONContinuationClient(t *testing.T) {
 	query("SELECT 9")
 
 	oversizedFields := strings.Repeat(",CASE WHEN result=2 THEN repeat('a',60000) ELSE 'ok' END", 140)
-	lateSQL := "SELECT f" + oversizedFields + " FROM generate_series(1,2) g CROSS JOIN json_fixture"
+	lateSQL := "SELECT f,CAST('01:02:03.120' AS TIME(3)) AS duration" + oversizedFields + " FROM generate_series(1,2) g CROSS JOIN json_fixture"
 	query("PREPARE too_wide FROM '" + strings.ReplaceAll(lateSQL, "'", "''") + "'")
 	late, err := c.Prepare(lateSQL)
 	if err != nil {

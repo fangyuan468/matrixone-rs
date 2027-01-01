@@ -313,6 +313,12 @@ func encodeResultRow(columns []kernel.Column, values []kernel.Cell, binaryRows b
 				return nil, err
 			}
 			row = appendLengthEncodedBytes(row, []byte(text))
+		case "time":
+			var err error
+			row, err = appendTimeCell(row, value, column, binaryRows)
+			if err != nil {
+				return nil, err
+			}
 		default:
 			data, err := encodeCell(value, column, binaryRows)
 			if err != nil {
@@ -438,60 +444,6 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 			return nil, fmt.Errorf("invalid native JSON result")
 		}
 		text = []byte(value)
-	case "time":
-		if kind != "time" || column.Scale == nil || *column.Scale > 6 {
-			return nil, fmt.Errorf("time/schema mismatch")
-		}
-		var value int64
-		if err := json.Unmarshal(cell.Value, &value); err != nil {
-			return nil, err
-		}
-		const maxTime = int64((2562047787*3600+59*60+59)*1000000 + 999999)
-		if value < -maxTime || value > maxTime {
-			return nil, fmt.Errorf("invalid native time result")
-		}
-		absolute := value
-		if absolute < 0 {
-			absolute = -absolute
-		}
-		divisor := int64(1)
-		for i := *column.Scale; i < 6; i++ {
-			divisor *= 10
-		}
-		if absolute%divisor != 0 {
-			return nil, fmt.Errorf("native time exceeds declared scale")
-		}
-		seconds, micros := absolute/1000000, absolute%1000000
-		if binaryRow {
-			if absolute == 0 {
-				return []byte{0}, nil
-			}
-			length := byte(8)
-			if micros != 0 {
-				length = 12
-			}
-			negative := byte(0)
-			if value < 0 {
-				negative = 1
-			}
-			row := []byte{length, negative}
-			row = binary.LittleEndian.AppendUint32(row, uint32(seconds/86400))
-			row = append(row, byte(seconds/3600%24), byte(seconds/60%60), byte(seconds%60))
-			if micros != 0 {
-				row = binary.LittleEndian.AppendUint32(row, uint32(micros))
-			}
-			return row, nil
-		}
-		sign := ""
-		if value < 0 {
-			sign = "-"
-		}
-		formatted := fmt.Sprintf("%s%02d:%02d:%02d", sign, seconds/3600, seconds/60%60, seconds%60)
-		if *column.Scale > 0 {
-			fraction := fmt.Sprintf("%06d", micros)
-			formatted += "." + fraction[:*column.Scale]
-		}
-		text = []byte(formatted)
 	case "date_time", "timestamp":
 		if (cell.Type == "date_time" && kind != "datetime") || (cell.Type == "timestamp" && kind != "timestamp") || column.Scale == nil || *column.Scale > 6 {
 			return nil, fmt.Errorf("datetime/schema mismatch")
@@ -794,6 +746,24 @@ func appendCalendar(dst, raw []byte) []byte {
 		dst = binary.LittleEndian.AppendUint32(dst, us)
 	}
 	return dst
+}
+
+func appendTimeCell(dst []byte, cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte, error) {
+	if column.Kind != "time" || column.Scale == nil || *column.Scale > 6 {
+		return nil, fmt.Errorf("time/schema mismatch")
+	}
+	var value int64
+	if err := json.Unmarshal(cell.Value, &value); err != nil {
+		return nil, err
+	}
+	const maxTime = int64((2562047787*3600+59*60+59)*1000000 + 999999)
+	if value < -maxTime || value > maxTime {
+		return nil, fmt.Errorf("invalid native time result")
+	}
+	if value%int64(math.Pow10(6-int(*column.Scale))) != 0 {
+		return nil, fmt.Errorf("native time exceeds declared scale")
+	}
+	return appendTimeValue(dst, value, int(*column.Scale), binaryRow), nil
 }
 
 func appendTimeValue(dst []byte, v int64, scale int, bin bool) []byte {
