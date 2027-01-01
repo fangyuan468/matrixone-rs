@@ -1,5 +1,6 @@
 use super::*;
 
+// All database tests that execute native SQL share the process-wide result budget.
 pub(super) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const COUNTERS: [&AtomicU64; 3] = [
     &DIRECT_COLUMN_STREAM_HITS,

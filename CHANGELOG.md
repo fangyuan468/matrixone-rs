@@ -1,5 +1,11 @@
 # Changelog
 
+### 2027-01-01 — 会话退出时清理未消费的结果续批
+
+- Go 会话统一管理列批与 JSON 结果的取消观察器和续批清理。消费回调发生 panic 时也会释放 Rust 待取结果，并继续传播原 panic。[ADR 0223](docs/adr/0223-result-continuation.md#go-会话清理)
+- 定向对照覆盖普通查询、SQL PREPARE 和二进制预处理的结果、列定义与错误阶段，并验证两类续批的取消、预算及连接复用。
+- Rust 原生数据库测试共用待取额度测试锁。大结果用例检查续批占用额度、取完归零，保留超限和并发关闭断言。
+
 ### 2027-01-01 — LOCAL INFILE 输入流随语句释放
 
 - 客户端 reader 由当前语句持有，绑定 LOCAL 文本源时移入命令。绑定前发生栈展开时，reader 随语句释放。原生入口为命名 EXECUTE 显式提供的流仍可交给保存的 LOAD。[ADR 0177](docs/adr/0177-local-infile-stream.md#输入流的语句所有权)

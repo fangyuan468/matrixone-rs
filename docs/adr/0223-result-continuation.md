@@ -13,3 +13,9 @@ JSON 帧在第一次响应前按原生信封和完整行预检大小。游标只
 Go 网关验证文本与列类型并解码 JSON 字符串后，复用列批行包使用的长度编码，将文本直接追加到所属 MySQL 行包。多帧 JSON 仍需在发送字段之前编码和暂存全部行包。原生续批、网关暂存和对客户端发送的生命周期各自沿用上文的所有权与配额。
 
 固定 MO 的文本和二进制行编码也把长度和值直接追加到当前包。它的行编码可以从同一进程的列向量取值。DuckDB 的结果格式要求在流水线复用列缓冲前复制需要保留的数据。mors 在已经解码的 Go 值上复用长度编码，并将独立行包交给现有暂存层。[MO 长度编码](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_protocol.go#L1315-L1344) · [DuckDB ResultFormat](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/include/duckdb/main/result_format.hpp#L48-L55)
+
+## Go 会话清理
+
+Go 会话在执行锁内负责严格列批、自适应列批和 JSON 结果的消费。退出时先停止并等待本次请求的取消观察器，消费未成功完成时由同一位置调用 `reset_cancel` 丢弃 Rust 待取帧，再释放执行锁。回调发生 panic 时也执行清理，原 panic 继续传播。严格列批保留返回前的上下文取消检查，JSON 和自适应入口仍以原生结果确定成功，保留已成功提交语句的返回状态。
+
+固定 MO 在同进程转换结果时用 defer 关闭批次列视图。DuckDB 在持有上下文锁时清理异常退出的活动结果。mors 的执行结果已经跨越 C ABI，Go 会话因此在结束消费时通知 Rust 释放待取资源，事务由 Rust 内核管理。[MO 批次列视图](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_protocol.go#L402-L428) · [DuckDB 异常清理](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/main/query_result.cpp#L428-L463)

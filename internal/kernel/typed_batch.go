@@ -243,14 +243,7 @@ func typedHeaderMinimal(b []byte) (byte, typedWireReader, error) {
 }
 func typedSequence(b []byte) uint64 { return binary.LittleEndian.Uint64(b[41:49]) }
 func typedCall(ctx context.Context, handle uint64, request map[string]any) (out Reply, err error) {
-	request["handle"] = handle
 	out.Autocommit = true
-	started := false
-	defer func() {
-		if err != nil && started {
-			_, _ = nativeBytes(map[string]any{"op": "reset_cancel", "handle": handle})
-		}
-	}()
 	if err = ctx.Err(); err != nil {
 		return out, err
 	}
@@ -258,7 +251,6 @@ func typedCall(ctx context.Context, handle uint64, request map[string]any) (out 
 	if e != nil {
 		return out, e
 	}
-	started = true
 	if ne := nativeError(data); ne != nil {
 		return out, ne
 	}

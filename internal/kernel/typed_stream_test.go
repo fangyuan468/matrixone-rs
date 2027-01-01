@@ -100,6 +100,95 @@ func TestTypedStreamLifecycle(t *testing.T) {
 	}
 }
 
+func TestResultContinuationAfterConsumerPanic(t *testing.T) {
+	e, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	s, err := e.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for _, setup := range []string{
+		"CREATE TEMPORARY TABLE json_fixture(f FLOAT(6,2))",
+		"INSERT INTO json_fixture VALUES(1.25)",
+	} {
+		if _, err := s.Execute(ctx, setup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const typedSQL = "SELECT repeat('x',60000) AS body FROM generate_series(1,150) g"
+	const jsonSQL = "SELECT repeat('x',60000) AS body,f FROM generate_series(1,300) g CROSS JOIN json_fixture"
+	sentinel := errors.New("consumer panic")
+	for _, tc := range []struct {
+		stage string
+		sql   string
+		at    int
+	}{
+		{"schema", typedSQL, 1},
+		{"batch", typedSQL, 2},
+		{"JSON first", jsonSQL, 1},
+		{"JSON continuation", jsonSQL, 2},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			s.resetStreamHits()
+			typed := tc.sql == typedSQL
+			callbacks := 0
+			consume := func() {
+				callbacks++
+				if callbacks == tc.at {
+					panic(sentinel)
+				}
+			}
+			func() {
+				defer func() {
+					if got := recover(); got != sentinel {
+						t.Errorf("panic = %v, want %v", got, sentinel)
+					}
+				}()
+				_, _, err := s.ExecuteStreamWithJSON(ctx, tc.sql, false, nil, func([]Column) error {
+					consume()
+					return nil
+				}, func(b *TypedBatch) error {
+					if b.RowCount == 0 {
+						t.Error("empty typed batch")
+					}
+					consume()
+					return nil
+				}, func(frame Reply) error {
+					if frame.Cursor == 0 || len(frame.Rows) == 0 {
+						t.Error("expected nonterminal JSON frame")
+					}
+					consume()
+					return nil
+				})
+				t.Errorf("consumer returned without panic: %v", err)
+			}()
+			typedHits, jsonHits := s.StreamHits()
+			if callbacks != tc.at || typedHits+jsonHits != 1 || (typedHits == 1) != typed {
+				t.Fatalf("callbacks=%d typed hits=%d JSON hits=%d", callbacks, typedHits, jsonHits)
+			}
+			// Inspect the continuation before a new Execute can discard it.
+			data, err := nativeRequest(fetchRequest(s.handle))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var native *Error
+			if err := nativeError(data); !errors.As(err, &native) || native.Code != 1105 ||
+				native.State != "HY000" || native.Message != "no result continuation" {
+				t.Errorf("Fetch returned %d bytes after consumer panic, error = %v", len(data), err)
+			}
+			if reply, err := s.Execute(ctx, "SELECT 9"); err != nil ||
+				len(reply.Rows) != 1 || string(reply.Rows[0][0].Value) != "9" {
+				t.Fatalf("reuse: rows=%v err=%v", reply.Rows, err)
+			}
+		})
+	}
+}
+
 func TestTypedStringMetadata(t *testing.T) {
 	for _, flag := range []byte{0, 1, 2, 3, 4, 5, 6} {
 		for _, w := range []uint32{0, 64, 255, 256, 1024, ^uint32(0)} {

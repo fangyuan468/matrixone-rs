@@ -394,56 +394,10 @@ func (s *Session) Execute(ctx context.Context, sql string, args ...any) (Reply, 
 	return s.execute(ctx, sql, args, false, false)
 }
 func (s *Session) ExecuteTyped(ctx context.Context, sql string, args ...any) (Reply, error) {
-	return s.executeTyped(ctx, sql, false, args...)
+	return s.executeResult(ctx, sql, args, false, false, 0, nil, true)
 }
 func (s *Session) ExecutePreparedTyped(ctx context.Context, sql string, args ...any) (Reply, error) {
-	return s.executeTyped(ctx, sql, true, args...)
-}
-func (s *Session) executeTyped(ctx context.Context, sql string, preparedExecution bool, args ...any) (Reply, error) {
-	var result Reply
-	if !utf8.ValidString(sql) {
-		return result, errors.New("SQL must be UTF-8")
-	}
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	params := make([]Cell, len(args))
-	for i, v := range args {
-		c, e := parameter(v)
-		if e != nil {
-			return result, e
-		}
-		params[i] = c
-	}
-	s.callMu.Lock()
-	defer s.callMu.Unlock()
-	s.stateMu.Lock()
-	if s.closed {
-		s.stateMu.Unlock()
-		return result, errors.New("session is closed")
-	}
-	resetErr := call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
-	s.stateMu.Unlock()
-	if resetErr != nil {
-		return result, resetErr
-	}
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case <-ctx.Done():
-			_ = s.Cancel()
-		case <-stop:
-		}
-	}()
-	result, err := typedCall(ctx, s.handle, map[string]any{"op": "execute", "sql": sql, "params": params, "prepare": false, "prepared_execution": preparedExecution, "result_format": "typed_batch"})
-	close(stop)
-	<-done
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Reply{}, ctxErr
-	}
-	return result, err
+	return s.executeResult(ctx, sql, args, false, true, 0, nil, true)
 }
 func (s *Session) ExecutePrepared(ctx context.Context, sql string, args ...any) (Reply, error) {
 	return s.execute(ctx, sql, args, false, true)
@@ -473,7 +427,7 @@ func (s *Session) PrepareWithID(ctx context.Context, sql string) (Reply, uint64,
 	id := s.nextPreparedID
 	s.nextPreparedID++
 	s.stateMu.Unlock()
-	reply, err := s.executeResult(ctx, sql, nil, true, false, id, nil)
+	reply, err := s.executeResult(ctx, sql, nil, true, false, id, nil, false)
 	return reply, id, err
 }
 func (s *Session) UseDatabase(name string) (Reply, error) {
@@ -513,7 +467,7 @@ func (s *Session) HasCurrentDatabase() (bool, error) {
 }
 
 func (s *Session) execute(ctx context.Context, sql string, args []any, prepare, preparedExecution bool) (Reply, error) {
-	return s.executeResult(ctx, sql, args, prepare, preparedExecution, 0, nil)
+	return s.executeResult(ctx, sql, args, prepare, preparedExecution, 0, nil, false)
 }
 
 // StreamHits returns per-session typed and fallback counts, including SQL errors.
@@ -537,11 +491,11 @@ func (s *Session) executeStreamWithJSON(ctx context.Context, sql string, prepare
 		return Reply{}, false, errors.New("missing typed callback")
 	}
 	stream := &streamCallbacks{schema: onSchema, batch: onBatch, json: onJSON}
-	reply, err := s.executeResult(ctx, sql, args, false, prepared, preparedID, stream)
+	reply, err := s.executeResult(ctx, sql, args, false, prepared, preparedID, stream, false)
 	return reply, stream.used, err
 }
 
-func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, preparedID uint64, stream *streamCallbacks) (result Reply, err error) {
+func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, preparedID uint64, stream *streamCallbacks, strictTyped bool) (result Reply, err error) {
 	if !utf8.ValidString(sql) {
 		return result, errors.New("SQL must be UTF-8")
 	}
@@ -578,10 +532,20 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 		case <-stop:
 		}
 	}()
+	completed := false
 	defer func() {
 		close(stop)
 		<-done
-		if err != nil {
+		// Strict SELECT has historically reported cancellation after draining.
+		// Other modes preserve success for durable statements that already committed.
+		if strictTyped {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				result, err = Reply{}, ctxErr
+			}
+		}
+		if !completed || err != nil {
+			// This also runs if a consumer panics. Join the watcher first so
+			// it cannot send a late cancel after the pending result is reset.
 			_ = call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
 		}
 	}()
@@ -589,19 +553,24 @@ func (s *Session) executeResult(ctx context.Context, sql string, args []any, pre
 	if preparedID != 0 {
 		req["prepared_id"] = preparedID
 	}
-	if stream != nil {
-		return s.adaptive(ctx, req, stream)
+	switch {
+	case strictTyped:
+		req["result_format"] = "typed_batch"
+		result, err = typedCall(ctx, s.handle, req)
+	case stream != nil:
+		result, err = s.adaptive(ctx, req, stream)
+	default:
+		var data []byte
+		data, err = nativeBytes(req)
+		if err != nil {
+			return result, err
+		}
+		result, err = decodeResultFrame(data)
+		if err == nil {
+			err = s.drain(ctx, &result)
+		}
 	}
-	data, err := nativeBytes(req)
-	if err != nil {
-		return result, err
-	}
-	result, err = decodeResultFrame(data)
-	if err == nil {
-		err = s.drain(ctx, &result)
-	}
-
-	// Successful durable writes stay successful even if their context was cancelled after commit.
+	completed = err == nil
 	return result, err
 }
 

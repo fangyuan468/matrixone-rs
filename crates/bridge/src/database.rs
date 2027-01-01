@@ -1235,6 +1235,8 @@ mod tests {
         use std::sync::Barrier;
         use std::time::{SystemTime, UNIX_EPOCH};
 
+        // Keep the workers' native queries within the result budget test guard.
+        let _guard = column_tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::env::temp_dir().join(format!(
             "mors-bridge-tenant-{}-{}",
             std::process::id(),
@@ -1360,6 +1362,7 @@ mod tests {
 
     #[test]
     fn execute_frames_an_ordered_result_above_eight_mib() {
+        let _guard = column_tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::env::temp_dir().join(format!(
             "mors-frame-{}-{}",
             std::process::id(),
@@ -1390,6 +1393,7 @@ mod tests {
         );
         let mut page = exec("SELECT id, b FROM t ORDER BY k, id");
         assert_eq!(page["cursor"].as_u64(), Some(1));
+        assert!(ResultMemory::used() > 0);
         let mut rows = page["rows"].as_array().cloned().unwrap();
         let mut frames = 1usize;
         while page["cursor"].as_u64() == Some(1) {
@@ -1398,6 +1402,7 @@ mod tests {
             rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
         }
         assert!(frames > 1);
+        assert_eq!(ResultMemory::used(), 0);
         assert_eq!(rows.len(), 200);
         let ids = rows
             .iter()
