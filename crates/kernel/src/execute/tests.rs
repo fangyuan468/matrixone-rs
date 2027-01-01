@@ -1143,3 +1143,164 @@ fn integer_column_space_path_and_guards() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn text_integer_repeat_path_and_guards() {
+    use super::expression::{expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!("mors-repeat-slots-{}", std::process::id()));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE repeats (id INT PRIMARY KEY, s VARCHAR(32), n INT, u BIGINT UNSIGNED, seconds INT)",
+        "CREATE TABLE kept_repeats (id INT PRIMARY KEY)",
+        "INSERT INTO kept_repeats VALUES (1), (3)",
+        "INSERT INTO repeats VALUES (1,'猫',2,2,-1),(2,'x',-1,0,0),(3,NULL,2,2,0),(4,'x',NULL,NULL,-1),(5,NULL,1,18446744073709551615,0),(6,'猫',21846,21846,0),(7,'猫',21845,21845,0),(8,'',2147483647,9223372036854775807,0)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+
+    let check = |label, native: u64, adjacent_fallback: u64| {
+        let expected = (native, adjacent_fallback);
+        let counts = expr_eval_counters();
+        eprintln!("{label}: native={}, fallback={}", counts.0, counts.1);
+        assert_eq!(counts, expected, "{label}");
+    };
+
+    for column in ["n", "u"] {
+        reset_expr_eval_counters();
+        let reply = session
+            .execute(
+                &format!("SELECT REPEAT(s,{column}) AS repeated FROM repeats WHERE id IN (1,2,3,4,6,7,8) ORDER BY id"),
+                &[],
+                false,
+            )
+            .unwrap();
+        assert_eq!(reply.columns[0].name, "repeated");
+        assert_eq!(reply.columns[0].kind, "varchar");
+        assert_eq!(reply.columns[0].length, None);
+        assert_eq!(
+            reply.rows,
+            vec![
+                vec![Cell::Text("猫猫".into())],
+                vec![Cell::Text(String::new())],
+                vec![Cell::Null],
+                vec![Cell::Null],
+                vec![Cell::Null],
+                vec![Cell::Text("猫".repeat(21845))],
+                vec![Cell::Text(String::new())],
+            ]
+        );
+        check(column, 7, 0);
+    }
+
+    for (label, sql, rows, calls) in [
+        (
+            "predicate",
+            "SELECT id FROM repeats WHERE REPEAT(s,n) = '猫猫'",
+            vec![vec![Cell::Int(1)]],
+            8,
+        ),
+        (
+            "derived",
+            "SELECT r FROM (SELECT id, REPEAT(s,u) AS r FROM repeats WHERE id IN (1,3)) AS d ORDER BY id",
+            vec![vec![Cell::Text("猫猫".into())], vec![Cell::Null]],
+            2,
+        ),
+        (
+            "join",
+            "SELECT r.id FROM kept_repeats k JOIN repeats r ON k.id=r.id WHERE REPEAT(r.s,r.u) IS NOT NULL ORDER BY r.id",
+            vec![vec![Cell::Int(1)]],
+            2,
+        ),
+        (
+            "empty selection",
+            "SELECT REPEAT(s,u) FROM repeats WHERE id=99",
+            vec![],
+            0,
+        ),
+    ] {
+        reset_expr_eval_counters();
+        assert_eq!(
+            session.execute(sql, &[], false).unwrap().rows,
+            rows,
+            "{label}"
+        );
+        check(label, calls, 0);
+    }
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let reply = session.execute(
+        "SELECT CASE WHEN id IN (1,3) THEN REPEAT(s,u) ELSE REPEAT(s,SLEEP(seconds)) END FROM repeats WHERE id IN (1,2,3,5) ORDER BY id",
+        &[], false,
+    ).unwrap();
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![Cell::Text("猫猫".into())],
+            vec![Cell::Text(String::new())],
+            vec![Cell::Null],
+            vec![Cell::Null],
+        ]
+    );
+    check("mixed CASE", 2, 2);
+    assert_eq!(TEST_SLEEP_CALLS.get(), 2);
+    eprintln!("mixed CASE: SLEEP calls={}", TEST_SLEEP_CALLS.get());
+
+    reset_expr_eval_counters();
+    let error = session
+        .execute("SELECT REPEAT(s,u) FROM repeats WHERE id=5", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1690, "22001"));
+    eprintln!(
+        "NULL source with unsigned overflow: {}/{}",
+        error.code, error.state
+    );
+    check("NULL source with unsigned overflow", 1, 0);
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let error = session
+        .execute(
+            "SELECT REPEAT(s,SLEEP(seconds)) FROM repeats WHERE id=1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    check("volatile control", 0, 1);
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
+
+    reset_expr_eval_counters();
+    let reply = session
+        .execute("SELECT REPEAT(s,2) FROM repeats WHERE id=1", &[], false)
+        .unwrap();
+    assert_eq!(reply.rows, vec![vec![Cell::Text("猫猫".into())]]);
+    check("literal count control", 0, 1);
+
+    let budget = Budget::new(48 * 1024);
+    let (short, wide) = route::TEST_PARENT_BUDGET.with(|parent| {
+        *parent.borrow_mut() = Some(budget.clone());
+        let short = session.execute("SELECT REPEAT(s,n) FROM repeats WHERE id=1", &[], false);
+        assert_eq!(budget.used(), 0);
+        let wide = session.execute("SELECT REPEAT(s,n) FROM repeats WHERE id=7", &[], false);
+        *parent.borrow_mut() = None;
+        (short, wide)
+    });
+    assert_eq!(short.unwrap().rows, vec![vec![Cell::Text("猫猫".into())]]);
+    let error = wide.unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(budget.used(), 0);
+    eprintln!(
+        "48 KiB budget: small result passed, wide result {}/{}, returned to {} bytes",
+        error.code,
+        error.state,
+        budget.used()
+    );
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

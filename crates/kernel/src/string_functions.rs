@@ -949,7 +949,7 @@ fn pad(value: &str, length: i64, fill: &str, left: bool) -> Result<Cell> {
     Ok(Cell::Text(result))
 }
 
-fn repeat(value: &[u8], count: i64) -> Cell {
+pub(crate) fn repeat(value: &[u8], count: i64) -> Cell {
     if count <= 0 || value.is_empty() {
         return Cell::Text(String::new());
     }

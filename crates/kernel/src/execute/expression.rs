@@ -457,6 +457,7 @@ pub(super) enum NativeScalarFunc {
     ConcatWs,
     Replace,
     Space,
+    Repeat,
     Floor,
     Ceil,
     Sign,
@@ -1268,6 +1269,34 @@ impl BoundExpr {
                 let count = args[0].row_with_env(chunk, physical, env, cancel, patterns)?;
                 crate::string_functions::space(count)
             }
+            NativeScalarFunc::Repeat => {
+                let Self::Slot { slot, .. } = &args[0] else {
+                    return Err(bad("REPEAT requires a text slot"));
+                };
+                let source = chunk
+                    .columns()
+                    .get(slot.0 as usize)
+                    .ok_or_else(|| bad("invalid slot"))?
+                    .value(physical)?;
+                let bytes = match source {
+                    BatchValue::Text(text) => Some(text.as_bytes()),
+                    BatchValue::Binary(bytes) => Some(bytes),
+                    BatchValue::Null => None,
+                    _ => return Err(Error::unsupported("expression value outside fixed domain")),
+                };
+                let count = args[1].row_with_env(chunk, physical, env, cancel, patterns)?;
+                // The unsigned conversion can fail even when the source is NULL.
+                let count = match count {
+                    Cell::Int(_) | Cell::Null => count,
+                    value => crate::numeric_cast::cast(value, &Kind::Int)?,
+                };
+                Ok(match (bytes, count) {
+                    (Some(bytes), Cell::Int(count)) => {
+                        crate::string_functions::repeat(bytes, count)
+                    }
+                    _ => Cell::Null,
+                })
+            }
             NativeScalarFunc::Concat => {
                 let mut out = String::new();
                 for arg in args {
@@ -1949,6 +1978,7 @@ impl BoundExpr {
                         | NativeScalarFunc::ConcatWs
                         | NativeScalarFunc::Replace
                         | NativeScalarFunc::Space
+                        | NativeScalarFunc::Repeat
                         | NativeScalarFunc::StartsWith
                         | NativeScalarFunc::EndsWith
                         | NativeScalarFunc::Strcmp => {}
