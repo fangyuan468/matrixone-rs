@@ -1,5 +1,11 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## 双文本列 INSTR
+
+查询绑定 `INSTR(文本列, 文本列)` 为列批表达式。执行器从选中行借用两个列槽的字节，与逐行求值共用字符串搜索函数。文本列的绑定结果为 BIGINT，保留 NULL、非 ASCII 匹配规则和按字符计的位置。小写映射可能超过 4 MiB，因而 INSTR 不属于可安全提前到 JOIN 输入的表达式。
+
+字面量、复合参数及非文本列的搜索沿用原标量转换。默认值和写入值仍由标量入口求值。固定 MO 同样以两个字符串向量生成 int64 向量，内部使用小写映射和字符位置搜索。mors 复用现有映射及资源错误规则。[MO 的向量入口](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_binary.go#L6538) · [MO 的搜索规则](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vectorize/instr/instr.go#L57)
+
 ## 2026-12-12 的 64 位有符号与无符号混合运算
 
 固定 MO 的 `pkg/sql/plan/function/type_check.go` 中 `fixedTypeCastRule1` 将 INT64 与 UINT64 两侧提升到 DECIMAL128。普通表达式对这两类操作数的加、减、乘与取余返回 DECIMAL(38,0)。先按精确整数计算，超出十进制精度时拒绝；取余仍受既有除零设置约束。CHAR_LENGTH 返回的 UINT64 也走同一入口。

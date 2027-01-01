@@ -1481,7 +1481,7 @@ fn mapped_text(value: &[u8], upper: bool) -> Result<String> {
     Ok(result)
 }
 
-fn instr(value: &[u8], needle: &[u8]) -> Result<i64> {
+pub(crate) fn instr(value: &[u8], needle: &[u8]) -> Result<i64> {
     if value.is_ascii() && !needle.is_ascii() {
         return Ok(0);
     }

@@ -1404,3 +1404,143 @@ fn signed_abs_paths_and_guards() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn instr_text_columns_and_guards() {
+    use super::expression::{expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-instr-columns-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE DATABASE instr_test",
+        "USE instr_test",
+        "CREATE TABLE searches(id INT PRIMARY KEY, body TEXT, needle VARCHAR(20), seconds INT)",
+        "INSERT INTO searches VALUES (1,'你Ab好','aB',0),(2,'ABC','K',0),(3,'KABC','k',0),(4,'','',0),(5,NULL,'a',0),(6,'a',NULL,0)",
+        "CREATE TABLE kept(id INT PRIMARY KEY)",
+        "INSERT INTO kept VALUES (1)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+    session
+        .execute(
+            "INSERT INTO searches VALUES (9, ?, 'a', 0)",
+            &[Cell::Text("Ⱥ".repeat(1_398_102))],
+            false,
+        )
+        .unwrap();
+
+    let check = |label, native: u64, fallback: u64| {
+        let counts = expr_eval_counters();
+        eprintln!("{label}: native={}, fallback={}", counts.0, counts.1);
+        assert_eq!(counts, (native, fallback), "{label}");
+    };
+    let check_instr = |label, rows| check(label, rows, 0);
+
+    reset_expr_eval_counters();
+    let reply = session
+        .execute(
+            "SELECT INSTR(body,needle) AS pos FROM searches WHERE id < 9 ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(reply.columns[0].name, "pos");
+    assert_eq!(reply.columns[0].kind, "int");
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![Cell::Int(2)],
+            vec![Cell::Int(0)],
+            vec![Cell::Int(1)],
+            vec![Cell::Int(1)],
+            vec![Cell::Null],
+            vec![Cell::Null],
+        ]
+    );
+    check_instr("projection", 6);
+
+    for (label, sql, rows, calls) in [
+        (
+            "filter",
+            "SELECT id FROM (SELECT id,body,needle FROM searches WHERE id < 9 LIMIT 6) AS q WHERE INSTR(body,needle) = 2",
+            vec![vec![Cell::Int(1)]],
+            6,
+        ),
+        (
+            "join",
+            "SELECT s.id FROM kept k JOIN searches s ON k.id=s.id WHERE INSTR(s.body,s.needle)=2",
+            vec![vec![Cell::Int(1)]],
+            1,
+        ),
+        (
+            "case",
+            "SELECT CASE WHEN id=9 THEN 42 ELSE INSTR(body,needle) END FROM searches WHERE id IN (1,9) ORDER BY id",
+            vec![vec![Cell::Int(2)], vec![Cell::Int(42)]],
+            1,
+        ),
+        (
+            "empty",
+            "SELECT INSTR(body,needle) FROM searches WHERE id=99",
+            vec![],
+            0,
+        ),
+    ] {
+        reset_expr_eval_counters();
+        assert_eq!(
+            session.execute(sql, &[], false).unwrap().rows,
+            rows,
+            "{label}"
+        );
+        check_instr(label, calls);
+    }
+
+    reset_expr_eval_counters();
+    let error = session
+        .execute(
+            "SELECT INSTR(body,needle) FROM searches WHERE id=9",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(error.message, "string expression exceeds 4 MiB");
+    check_instr("Unicode mapping budget error", 1);
+
+    reset_expr_eval_counters();
+    let reply = session
+        .execute(
+            "SELECT INSTR(body,'a') FROM searches WHERE id=1",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(reply.rows, vec![vec![Cell::Int(2)]]);
+    check("literal fallback control", 0, 1);
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let reply = session
+        .execute(
+            "SELECT INSTR(body,CAST(SLEEP(seconds) AS CHAR)) FROM searches WHERE id=5",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(reply.rows, vec![vec![Cell::Null]]);
+    check("volatile fallback control", 0, 1);
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
+    eprintln!("NULL body, SLEEP calls={}", TEST_SLEEP_CALLS.get());
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

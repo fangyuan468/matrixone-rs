@@ -2206,6 +2206,34 @@ fn compile_extra_native_func(
             ],
             kind,
         })
+    } else if name == "instr" {
+        let [
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(source)),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(needle)),
+        ] = args
+        else {
+            return None;
+        };
+        let bind_text_slot = |expr| {
+            let index = slot_index(expr)?;
+            let (slot, kind) = custom
+                .and_then(|lookup| lookup(expr))
+                .or_else(|| slot_lookup(index))?;
+            kind.is_text().then_some(BoundExpr::Slot { slot, kind })
+        };
+        let source_slot = bind_text_slot(source)?;
+        let needle_slot = bind_text_slot(needle)?;
+        let kind = crate::string_functions::validate(
+            name,
+            &[source, needle],
+            &[source_slot.kind().clone(), needle_slot.kind().clone()],
+        )
+        .ok()?;
+        Some(BoundExpr::ScalarFunc {
+            func: NativeScalarFunc::Instr,
+            args: vec![source_slot, needle_slot],
+            kind,
+        })
     } else if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
         let FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)) = &args[0] else {
             return None;

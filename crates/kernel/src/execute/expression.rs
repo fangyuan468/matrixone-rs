@@ -458,6 +458,7 @@ pub(super) enum NativeScalarFunc {
     Replace,
     Space,
     Repeat,
+    Instr,
     Floor,
     Ceil,
     Sign,
@@ -715,7 +716,7 @@ impl BoundExpr {
         match self {
             Self::Slot { .. } | Self::Const(_) => true,
             // Coercion, comparisons across types, substring indexes and
-            // expanding strings (such as SPACE) can still fail for well-typed input.
+            // string expansion and INSTR's case mapping can still fail for well-typed input.
             Self::ScalarFunc { func, args, kind } => {
                 let safe = match func {
                     NativeScalarFunc::Coalesce => args.iter().all(|e| e.kind() == kind),
@@ -1296,6 +1297,30 @@ impl BoundExpr {
                     }
                     _ => Cell::Null,
                 })
+            }
+            NativeScalarFunc::Instr => {
+                let text_slot = |arg: &Self| {
+                    let Self::Slot { slot, .. } = arg else {
+                        return Err(bad("INSTR requires a text slot"));
+                    };
+                    match chunk
+                        .columns()
+                        .get(slot.0 as usize)
+                        .ok_or_else(|| bad("invalid slot"))?
+                        .value(physical)?
+                    {
+                        BatchValue::Text(text) => Ok(Some(text.as_bytes())),
+                        BatchValue::Binary(bytes) => Ok(Some(bytes)),
+                        BatchValue::Null => Ok(None),
+                        _ => Err(Error::unsupported("expression value outside fixed domain")),
+                    }
+                };
+                match (text_slot(&args[0])?, text_slot(&args[1])?) {
+                    (Some(source), Some(needle)) => {
+                        crate::string_functions::instr(source, needle).map(Cell::Int)
+                    }
+                    _ => Ok(Cell::Null),
+                }
             }
             NativeScalarFunc::Concat => {
                 let mut out = String::new();
@@ -1971,6 +1996,7 @@ impl BoundExpr {
                         | NativeScalarFunc::Replace
                         | NativeScalarFunc::Space
                         | NativeScalarFunc::Repeat
+                        | NativeScalarFunc::Instr
                         | NativeScalarFunc::StartsWith
                         | NativeScalarFunc::EndsWith
                         | NativeScalarFunc::Strcmp => {}
