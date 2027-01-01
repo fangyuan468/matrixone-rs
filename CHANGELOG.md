@@ -1,5 +1,10 @@
 # Changelog
 
+### 2027-01-01 — 多窗口 FIRST_VALUE 延迟首值求值
+
+- 修复多窗口执行器在构造排序项时提前计算 `FIRST_VALUE` 实参的问题。现在与单窗口路径一致，只在每个已排序分区的首行计算一次并复用，NULL 首值仍保持 NULL，首行本身的错误仍返回原错误码和 SQLSTATE。
+- 增加 BIGINT 最小值、NULL 分区、并列排序、复合分区、空输入、实际求值次数和预算释放回归。普通查询、SQL PREPARE/EXECUTE 与二进制预处理均验证多窗口结果及列类型。
+
 ### 2027-01-01 — 统一预处理的选库与删库准入
 
 - SQL PREPARE 与二进制预处理统一拒绝 `USE` 和 `DROP DATABASE`，准备失败不会登记句柄、改变 `DATABASE()` 或删除目录对象。普通 `USE` 和 `DROP DATABASE` 继续按原执行路径生效。

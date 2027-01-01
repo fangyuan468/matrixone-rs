@@ -273,6 +273,40 @@ struct RankedItem<P> {
     arg: Cell,
 }
 
+struct WindowEval<'source, 'context> {
+    source: &'source Schema,
+    context: EvalContext<'context>,
+}
+
+fn push_window_cell(
+    rows: &mut [Row],
+    tickets: &mut Vec<Reservation>,
+    budget: &crate::batch::lease::Budget,
+    window: &Window,
+    row_idx: usize,
+    value: Cell,
+) -> Result<()> {
+    debug_assert_eq!(rows[row_idx].len(), window.output);
+    tickets.push(budget.reserve(estimated_cell_bytes(&value))?);
+    rows[row_idx].push(value);
+    Ok(())
+}
+
+fn eval_window_arg(
+    window: &Window,
+    source: &Schema,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    match &window.kind {
+        WindowKind::FirstValue(_) | WindowKind::RowNumber | WindowKind::CountStar => Ok(Cell::Null),
+        _ => match window.kind.arg_slot() {
+            Some(slot) => slot.eval_owned(source, row, context),
+            None => Ok(Cell::Null),
+        },
+    }
+}
+
 fn assign_window_values<P: Ord>(
     mut ranked: Vec<RankedItem<P>>,
     rows: &mut [Row],
@@ -280,6 +314,7 @@ fn assign_window_values<P: Ord>(
     budget: &crate::batch::lease::Budget,
     window: &Window,
     cancel: &AtomicBool,
+    eval: &WindowEval<'_, '_>,
 ) -> Result<()> {
     check_cancel(cancel)?;
     let mut comparison_error = None;
@@ -312,12 +347,6 @@ fn assign_window_values<P: Ord>(
         return Err(error);
     }
     check_cancel(cancel)?;
-    let mut push_cell = |row_idx: usize, value: Cell| -> Result<()> {
-        debug_assert_eq!(rows[row_idx].len(), window.output);
-        tickets.push(budget.reserve(estimated_cell_bytes(&value))?);
-        rows[row_idx].push(value);
-        Ok(())
-    };
     let mut p_start = 0usize;
     while p_start < ranked.len() {
         let mut p_end = p_start + 1;
@@ -329,13 +358,14 @@ fn assign_window_values<P: Ord>(
                 for (offset, item) in ranked[p_start..p_end].iter().enumerate() {
                     let number = i64::try_from(offset + 1)
                         .map_err(|_| Error::resource("ROW_NUMBER exceeds int64"))?;
-                    push_cell(item.index, Cell::Int(number))?;
+                    push_window_cell(rows, tickets, budget, window, item.index, Cell::Int(number))?;
                 }
             }
-            WindowKind::FirstValue(_) => {
-                let first = ranked[p_start].arg.clone();
+            WindowKind::FirstValue(slot) => {
+                let first =
+                    slot.eval_owned(eval.source, &rows[ranked[p_start].index], eval.context)?;
                 for item in &ranked[p_start..p_end] {
-                    push_cell(item.index, first.clone())?;
+                    push_window_cell(rows, tickets, budget, window, item.index, first.clone())?;
                 }
             }
             WindowKind::CountStar
@@ -349,7 +379,7 @@ fn assign_window_values<P: Ord>(
                         fold_window_acc(&window.kind, &mut acc, item.arg.clone())?;
                     }
                     for item in &ranked[p_start..p_end] {
-                        push_cell(item.index, acc.clone())?;
+                        push_window_cell(rows, tickets, budget, window, item.index, acc.clone())?;
                     }
                 } else {
                     let mut peer_start = p_start;
@@ -363,7 +393,14 @@ fn assign_window_values<P: Ord>(
                             fold_window_acc(&window.kind, &mut acc, item.arg.clone())?;
                         }
                         for item in &ranked[peer_start..peer_end] {
-                            push_cell(item.index, acc.clone())?;
+                            push_window_cell(
+                                rows,
+                                tickets,
+                                budget,
+                                window,
+                                item.index,
+                                acc.clone(),
+                            )?;
                         }
                         peer_start = peer_end;
                     }
@@ -632,6 +669,10 @@ impl WindowPlan {
         }
 
         let mut scratch = Cell::Null;
+        let eval = WindowEval {
+            source: &self.source,
+            context: eval_context,
+        };
         for window in &self.windows {
             let mut rank_tickets: Vec<Reservation> = Vec::new();
             match window.partition.as_slice() {
@@ -645,10 +686,7 @@ impl WindowPlan {
                         for item in &window.order {
                             order.push(item.slot.eval_owned(&self.source, row, eval_context)?);
                         }
-                        let arg = match window.kind.arg_slot() {
-                            Some(slot) => slot.eval_owned(&self.source, row, eval_context)?,
-                            None => Cell::Null,
-                        };
+                        let arg = eval_window_arg(window, &self.source, row, eval.context)?;
                         let bytes =
                             estimated_row_bytes(&order).saturating_add(estimated_cell_bytes(&arg));
                         rank_tickets.push(budget.reserve(bytes)?);
@@ -659,7 +697,15 @@ impl WindowPlan {
                             arg,
                         });
                     }
-                    assign_window_values(ranked, &mut rows, &mut tickets, budget, window, cancel)?;
+                    assign_window_values(
+                        ranked,
+                        &mut rows,
+                        &mut tickets,
+                        budget,
+                        window,
+                        cancel,
+                        &eval,
+                    )?;
                 }
                 [slot] => {
                     let mut ranked = Vec::with_capacity(rows.len());
@@ -674,10 +720,7 @@ impl WindowPlan {
                         for item in &window.order {
                             order.push(item.slot.eval_owned(&self.source, row, eval_context)?);
                         }
-                        let arg = match window.kind.arg_slot() {
-                            Some(slot) => slot.eval_owned(&self.source, row, eval_context)?,
-                            None => Cell::Null,
-                        };
+                        let arg = eval_window_arg(window, &self.source, row, eval.context)?;
                         let bytes = estimated_cell_bytes(part_cell)
                             .saturating_add(estimated_row_bytes(&order))
                             .saturating_add(estimated_cell_bytes(&arg));
@@ -689,7 +732,15 @@ impl WindowPlan {
                             arg,
                         });
                     }
-                    assign_window_values(ranked, &mut rows, &mut tickets, budget, window, cancel)?;
+                    assign_window_values(
+                        ranked,
+                        &mut rows,
+                        &mut tickets,
+                        budget,
+                        window,
+                        cancel,
+                        &eval,
+                    )?;
                 }
                 slots => {
                     let mut ranked = Vec::with_capacity(rows.len());
@@ -709,10 +760,7 @@ impl WindowPlan {
                         for item in &window.order {
                             order.push(item.slot.eval_owned(&self.source, row, eval_context)?);
                         }
-                        let arg = match window.kind.arg_slot() {
-                            Some(slot) => slot.eval_owned(&self.source, row, eval_context)?,
-                            None => Cell::Null,
-                        };
+                        let arg = eval_window_arg(window, &self.source, row, eval.context)?;
                         let bytes = part_bytes
                             .saturating_add(estimated_row_bytes(&order))
                             .saturating_add(estimated_cell_bytes(&arg));
@@ -724,7 +772,15 @@ impl WindowPlan {
                             arg,
                         });
                     }
-                    assign_window_values(ranked, &mut rows, &mut tickets, budget, window, cancel)?;
+                    assign_window_values(
+                        ranked,
+                        &mut rows,
+                        &mut tickets,
+                        budget,
+                        window,
+                        cancel,
+                        &eval,
+                    )?;
                 }
             }
         }

@@ -2,6 +2,12 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
+<a id="first-value-a61d928c"></a>
+
+**多窗口 FIRST_VALUE 求值（2027-01-01，基线 `a61d928c`）**
+
+单窗口和多窗口的 FIRST_VALUE 均按排序后的分区首行求值。独立复验覆盖有序和无序 COUNT(*)、复合分区、首值 NULL、空输入、首行溢出和同连接恢复。固定 MO 的 value_window_functions.sql 仍为 25 条匹配、23 条待核实差异，逐条对照无新增回归。该项验证 mors 执行路径的一致性，未判定固定 MO 的求值次数。
+
 <a id="prepared-scope-80a2f96c"></a>
 
 **预处理会话命令准入修正（2027-01-01，基线 `80a2f96c`）**
@@ -422,7 +428,7 @@ READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键�
 普通构件 956f0bda 在 local-dev 通过空库初始化、登录、工作区、知识库基础读写及向量 DAO 的提交和回滚。初始管理员以显式角色登录后，表授权前读取被拒，授权后可读，撤销后现有会话和重新登录都被拒。此构件在带来源注释的角色初始化上报 1235，语义模型返回 500，工作流发布超时，重启读回未通过。两连接独立表并发从 5/24 改善到 20/24，固定 MO 为 24/24；重复键更新仍阻塞无关表。28 份固定原件尚有 326 条差异和 11 条异常。[双端证据](../compatibility/results/2026-12-12-moi-vector-transaction/README.md)
 
 
-**默认框架的窗口函数与混合整数。** 有界窗口可执行 COUNT、SUM、MIN、MAX、FIRST_VALUE，覆盖分区、排序同值行与 NULL。显式框架仍受限。BIGINT 与 BIGINT UNSIGNED 的加、减、乘、取余按 DECIMAL(38,0) 返回，包含超过 i64 正上限的结果。验证范围见 [ADR 0161](adr/0161-row-number-window.md) 和 [ADR 0119](adr/0119-string-expansion.md)。
+**默认框架的窗口函数与混合整数。** 有界窗口可执行 COUNT、SUM、MIN、MAX、FIRST_VALUE，覆盖分区、排序同值行与 NULL。单窗口和多窗口的 FIRST_VALUE 均只计算每个已排序分区的首行实参，首行错误仍传播。显式框架仍受限。BIGINT 与 BIGINT UNSIGNED 的加、减、乘、取余按 DECIMAL(38,0) 返回，包含超过 i64 正上限的结果。验证范围见 [ADR 0161](adr/0161-row-number-window.md) 和 [ADR 0119](adr/0119-string-expansion.md)。
 
 **向量的二进制写入和读回。** 固定 MO `f964de9b` 与普通服务 `bea7daba…` 在两连接预处理 INSERT、事务回滚与提交、维数错 20301/HY000、BLOB 列转换、类型化 HEX、过滤后精确 Top-3 上一致。候选进程强杀重开后六行 f32/f64 字节逐位一致。原版 20 份 array/vector 文件逐语句重放的结果见[证据](../compatibility/results/2026-12-12-vector-blob.md)。常量 CAST 错误、维度上限、XC 距离和 HNSW 仍有差异。
 

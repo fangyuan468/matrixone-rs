@@ -145,8 +145,8 @@
 | [crates/kernel/src/execute/physical/set.rs](../crates/kernel/src/execute/physical/set.rs) | 247 |
 | [crates/kernel/src/execute/physical/sort.rs](../crates/kernel/src/execute/physical/sort.rs) | 347 |
 | [crates/kernel/src/execute/physical/subquery.rs](../crates/kernel/src/execute/physical/subquery.rs) | 985 |
-| [crates/kernel/src/execute/physical/tests.rs](../crates/kernel/src/execute/physical/tests.rs) | 1987 |
-| [crates/kernel/src/execute/physical/window.rs](../crates/kernel/src/execute/physical/window.rs) | 865 |
+| [crates/kernel/src/execute/physical/tests.rs](../crates/kernel/src/execute/physical/tests.rs) | 2086 |
+| [crates/kernel/src/execute/physical/window.rs](../crates/kernel/src/execute/physical/window.rs) | 921 |
 | [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 157 |
 | [crates/kernel/src/execute/route.rs](../crates/kernel/src/execute/route.rs) | 1078 |
 | [crates/kernel/src/execute/route/dual_scan.rs](../crates/kernel/src/execute/route/dual_scan.rs) | 312 |
@@ -651,6 +651,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 644 个代码文件，368505 行。
+合计 644 个代码文件，368660 行。
 
 边界检查通过。cgo 仅在 internal/kernel，C 导出仅在 bridge。Rust 内核顶层模块及纳入检查的子目录未发现显式依赖环。未发现列出的 benchmark 标识及表名分支。生产 Rust 无模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。

@@ -1768,6 +1768,105 @@ fn pruning_retains_limit_membership_and_fallible_expressions() {
         "SELECT FIRST_VALUE(ABS(n)) OVER(ORDER BY id) FROM guarded",
     );
     assert_eq!(lazy.rows, vec![vec![Cell::Int(10)]; 3]);
+    let lazy_multi = exec(
+        &mut s,
+        "SELECT FIRST_VALUE(ABS(n)) OVER(ORDER BY id), \
+        ROW_NUMBER() OVER(ORDER BY id DESC) FROM guarded ORDER BY id",
+    );
+    assert_eq!(
+        lazy_multi.rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(3)],
+            vec![Cell::Int(10), Cell::Int(2)],
+            vec![Cell::Int(10), Cell::Int(1)],
+        ]
+    );
+    let first_row_error = failure(
+        &mut s,
+        "SELECT FIRST_VALUE(ABS(n)) OVER(ORDER BY id DESC), \
+        ROW_NUMBER() OVER(ORDER BY id) FROM guarded",
+    );
+    assert_eq!(
+        (first_row_error.code, first_row_error.state),
+        (1690, "22001")
+    );
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn multi_window_first_value_is_lazy_per_partition_and_releases_state() {
+    let (guard, budget) = S2aTestGuards::new("first-value-multi", 64 * 1024 * 1024);
+    let engine = Engine::open(&guard.dir).unwrap();
+    let mut s = engine.session();
+    exec(
+        &mut s,
+        "CREATE TABLE first_edges(id INT PRIMARY KEY, grp INT, tie INT, n BIGINT)",
+    );
+    exec(
+        &mut s,
+        "INSERT INTO first_edges VALUES \
+        (1,1,1,10),(2,1,1,20),(3,1,2,30),\
+        (4,2,1,NULL),(5,2,2,-9223372036854775808)",
+    );
+
+    crate::execute::window::TEST_WINDOW_SCALAR.set(0);
+    let result = exec(
+        &mut s,
+        "SELECT id, FIRST_VALUE(ABS(n)) OVER(PARTITION BY grp ORDER BY tie), \
+        ROW_NUMBER() OVER(PARTITION BY grp ORDER BY id DESC) \
+        FROM first_edges ORDER BY id",
+    );
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10), Cell::Int(3)],
+            vec![Cell::Int(2), Cell::Int(10), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(10), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Null, Cell::Int(2)],
+            vec![Cell::Int(5), Cell::Null, Cell::Int(1)],
+        ]
+    );
+    assert_eq!(crate::execute::window::TEST_WINDOW_SCALAR.get(), 2);
+
+    let ordered_count = exec(
+        &mut s,
+        "SELECT FIRST_VALUE(ABS(n)) OVER(PARTITION BY grp ORDER BY tie), \
+        COUNT(*) OVER(PARTITION BY grp ORDER BY tie), \
+        ROW_NUMBER() OVER(ORDER BY id DESC) FROM first_edges ORDER BY id",
+    );
+    assert_eq!(
+        ordered_count.rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(2), Cell::Int(5)],
+            vec![Cell::Int(10), Cell::Int(2), Cell::Int(4)],
+            vec![Cell::Int(10), Cell::Int(3), Cell::Int(3)],
+            vec![Cell::Null, Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Null, Cell::Int(2), Cell::Int(1)],
+        ]
+    );
+
+    let unordered_count = exec(
+        &mut s,
+        "SELECT FIRST_VALUE(ABS(n)) OVER(PARTITION BY grp), \
+        COUNT(*) OVER(PARTITION BY grp) FROM first_edges ORDER BY grp,id",
+    );
+    assert_eq!(
+        unordered_count.rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(3)],
+            vec![Cell::Int(10), Cell::Int(3)],
+            vec![Cell::Int(10), Cell::Int(3)],
+            vec![Cell::Null, Cell::Int(2)],
+            vec![Cell::Null, Cell::Int(2)],
+        ]
+    );
+
+    let empty = exec(
+        &mut s,
+        "SELECT FIRST_VALUE(ABS(n)) OVER(PARTITION BY grp, tie ORDER BY id), \
+        ROW_NUMBER() OVER(ORDER BY id DESC) FROM first_edges WHERE id > 9",
+    );
+    assert!(empty.rows.is_empty());
     assert_eq!(budget.used(), 0);
 }
 
