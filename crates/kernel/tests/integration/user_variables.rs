@@ -199,3 +199,64 @@ fn nested_string_functions_keep_variable_checks_in_assignment_and_limit() {
     }
     assert_eq!(sql(&mut s, "SELECT @result").rows, vec![vec![text("1")]]);
 }
+
+#[test]
+fn assignment_budget_counts_the_final_value_once_and_discards_failed_changes() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let payload = "p".repeat(40_000);
+    let spare = "s".repeat(25_000);
+    sql(
+        &mut s,
+        &format!("SET @payload='{payload}',@spare='{spare}'"),
+    );
+
+    // The first assignment exceeds the budget by itself. Only the final state counts.
+    let large = "x".repeat(50_000);
+    sql(
+        &mut s,
+        &format!("SET @payload='{large}',@payload='short',@copied=@payload"),
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT @payload,@copied,LENGTH(@spare)").rows,
+        vec![vec![text("short"), text("short"), Cell::Int(25_000)]]
+    );
+
+    let error = s
+        .execute(
+            &format!("SET @copied='discard',@new='discard',@payload='{large}'"),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(
+        sql(&mut s, "SELECT @payload,@copied,@new,LENGTH(@spare)").rows,
+        vec![vec![
+            text("short"),
+            text("short"),
+            Cell::Null,
+            Cell::Int(25_000)
+        ]]
+    );
+}
+
+#[test]
+fn assignment_at_variable_limit_can_overwrite_but_cannot_add_names() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let assignments = (0..128)
+        .map(|index| format!("@v{index}=NULL"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut s, &format!("SET {assignments}"));
+    sql(&mut s, "SET @v0='first',@V0='second',@v1=@v0");
+    let error = s
+        .execute("SET @v0='discard',@v128='discard'", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(
+        sql(&mut s, "SELECT @v0,@v1,@v128").rows,
+        vec![vec![text("second"), text("second"), Cell::Null]]
+    );
+}

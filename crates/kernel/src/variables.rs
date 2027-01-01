@@ -1,7 +1,7 @@
 pub(crate) const DEFAULT_LOCK_WAIT_TIMEOUT: u64 = 120;
 
 use crate::types::*;
-use crate::user_variable::{UserVariable, UserVariables};
+use crate::user_variable::{UserVariable, UserVariableView};
 use sqlparser::ast::{Expr, Ident, Statement, Visit, Visitor};
 use std::ops::ControlFlow;
 
@@ -72,7 +72,10 @@ pub(crate) fn user_name(expr: &Expr) -> Option<Result<String>> {
     }
 }
 
-pub(crate) fn user_read(expr: &Expr, variables: Option<&UserVariables>) -> Option<Result<Cell>> {
+pub(crate) fn user_read(
+    expr: &Expr,
+    variables: Option<UserVariableView<'_>>,
+) -> Option<Result<Cell>> {
     Some(
         user_name(expr)?.and_then(|name| {
             user_value(&name, variables)?.map_or(Ok(Cell::Null), UserVariable::read)
@@ -82,15 +85,18 @@ pub(crate) fn user_read(expr: &Expr, variables: Option<&UserVariables>) -> Optio
 
 fn user_value<'a>(
     name: &str,
-    variables: Option<&'a UserVariables>,
+    variables: Option<UserVariableView<'a>>,
 ) -> Result<Option<&'a UserVariable>> {
     let variables = variables
         .ok_or_else(|| Error::unsupported("user variable reads require a live session"))?;
     Ok(variables.get(name))
 }
 
-pub(crate) fn validate_user_reads(expr: &Expr, variables: Option<&UserVariables>) -> Result<()> {
-    struct Validate<'a>(Option<&'a UserVariables>);
+pub(crate) fn validate_user_reads(
+    expr: &Expr,
+    variables: Option<UserVariableView<'_>>,
+) -> Result<()> {
+    struct Validate<'a>(Option<UserVariableView<'a>>);
     impl Visitor for Validate<'_> {
         type Break = Error;
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {

@@ -1038,7 +1038,9 @@ impl Session {
         super::session_eval_context!(
             self,
             password_policy,
-            Some(&self.user_variables),
+            Some(crate::user_variable::UserVariableView::new(
+                &self.user_variables
+            )),
             None,
             Some(&group_bindings),
             std::time::SystemTime::now(),

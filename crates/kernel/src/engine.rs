@@ -352,7 +352,7 @@ impl TemporaryFile {
 pub(super) fn with_session_eval_context<T>(
     session: &Session,
     password_policy: crate::password_policy::Policy,
-    user_variables: Option<&crate::user_variable::UserVariables>,
+    user_variables: Option<crate::user_variable::UserVariableView<'_>>,
     evaluation_cache: Option<&EvaluationCache>,
     group_bindings: Option<&GroupBindings>,
     statement_time: std::time::SystemTime,

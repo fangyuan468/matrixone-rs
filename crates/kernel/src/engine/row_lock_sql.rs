@@ -284,7 +284,9 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
     super::with_session_eval_context(
         self_,
         crate::password_policy::Policy::default(),
-        Some(&self_.user_variables),
+        Some(crate::user_variable::UserVariableView::new(
+            &self_.user_variables,
+        )),
         None,
         None,
         std::time::SystemTime::now(),

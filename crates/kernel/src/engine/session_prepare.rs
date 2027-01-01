@@ -1,6 +1,6 @@
 use super::{Cell, EvalContext, MAX_REQUEST, MAX_SQL_REQUEST, Result, Session, View};
 use crate::types::{Error, Kind, bad};
-use crate::user_variable::{UserVariable, UserVariables};
+use crate::user_variable::{UserVariable, UserVariableView, UserVariables};
 use crate::variables::user_variable;
 use sqlparser::{
     ast::{BinaryOperator, Expr, Ident, ObjectName, OneOrManyWithParens, Statement},
@@ -184,29 +184,37 @@ pub(super) fn resolve(
                 }
             }
             let staged = session.with_view(|view| {
-                let mut staged = session.user_variables.clone();
+                let published = &session.user_variables;
+                let mut staged = UserVariables::new();
                 for (name, value) in assignments {
+                    let variables = UserVariableView::with_staged(published, &staged);
                     let cell = match value {
                         Expr::Identifier(other)
                             if other.value.starts_with('@') && !other.value.starts_with("@@") =>
                         {
-                            staged
+                            variables
                                 .get(&user_variable(other)?)
                                 .cloned()
                                 .unwrap_or_else(|| {
                                     UserVariable::new(Cell::Null, Kind::Text, &session.time_zone)
                                 })
                         }
-                        _ => evaluate_in_view(session, &view, value, &staged)?,
+                        _ => evaluate_in_view(session, &view, value, variables)?,
                     };
                     staged.insert(name, cell);
                 }
-                if staged.len() > MAX_VARIABLES || variable_bytes(&staged) > MAX_REQUEST {
+                let additions = staged.keys().filter(|name| !published.contains_key(*name));
+                let unchanged = published
+                    .iter()
+                    .filter(|(name, _)| !staged.contains_key(*name));
+                if published.len() + additions.count() > MAX_VARIABLES
+                    || variable_bytes(unchanged.chain(&staged)) > MAX_REQUEST
+                {
                     return Err(Error::resource("user variable budget exceeded"));
                 }
                 Ok(staged)
             })?;
-            session.user_variables = staged;
+            session.user_variables.extend(staged);
             Ok(Some(Action::Complete))
         }
         _ => Ok(None),
@@ -218,14 +226,16 @@ pub(super) fn evaluate(
     expression: &Expr,
     variables: &UserVariables,
 ) -> Result<UserVariable> {
-    session.with_view(|view| evaluate_in_view(session, &view, expression, variables))
+    session.with_view(|view| {
+        evaluate_in_view(session, &view, expression, UserVariableView::new(variables))
+    })
 }
 
 fn evaluate_in_view(
     session: &Session,
     view: &View<'_>,
     expression: &Expr,
-    variables: &UserVariables,
+    variables: UserVariableView<'_>,
 ) -> Result<UserVariable> {
     let _column_access = view.column_access();
     let mut expression = expression.clone();
@@ -300,9 +310,8 @@ fn missing(name: &str) -> Error {
     )
 }
 
-fn variable_bytes(values: &UserVariables) -> usize {
+fn variable_bytes<'a>(values: impl Iterator<Item = (&'a String, &'a UserVariable)>) -> usize {
     values
-        .iter()
         .map(|(name, variable)| {
             name.len()
                 + match &variable.value {

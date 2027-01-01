@@ -563,7 +563,7 @@ pub(crate) struct EvalContext<'a> {
     pub ivf_preload_entries: bool,
     pub fulltext: Option<&'a dyn Fulltext>,
     pub fulltext_filter: bool,
-    pub user_variables: Option<&'a crate::user_variable::UserVariables>,
+    pub user_variables: Option<crate::user_variable::UserVariableView<'a>>,
     pub statement_time: std::time::SystemTime,
     pub password_policy: crate::password_policy::Policy,
     // Statement type and the live SQL mode determine division-by-zero errors.

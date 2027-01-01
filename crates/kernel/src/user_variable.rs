@@ -10,6 +10,34 @@ pub(crate) struct UserVariable {
 
 pub(crate) type UserVariables = BTreeMap<String, UserVariable>;
 
+#[derive(Clone, Copy)]
+pub(crate) struct UserVariableView<'a> {
+    published: &'a UserVariables,
+    staged: Option<&'a UserVariables>,
+}
+
+impl<'a> UserVariableView<'a> {
+    pub(crate) fn new(published: &'a UserVariables) -> Self {
+        Self {
+            published,
+            staged: None,
+        }
+    }
+
+    pub(crate) fn with_staged(published: &'a UserVariables, staged: &'a UserVariables) -> Self {
+        Self {
+            published,
+            staged: Some(staged),
+        }
+    }
+
+    pub(crate) fn get(self, name: &str) -> Option<&'a UserVariable> {
+        self.staged
+            .and_then(|staged| staged.get(name))
+            .or_else(|| self.published.get(name))
+    }
+}
+
 impl UserVariable {
     pub(crate) fn new(value: Cell, kind: Kind, zone: &crate::time_zone::TimeZone) -> Self {
         let timestamp_zone = matches!(kind, Kind::Timestamp(_)).then(|| zone.clone());
