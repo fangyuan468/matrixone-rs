@@ -422,21 +422,11 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 		if (kind != "float" && kind != "float32" && kind != "vector_metric") || math.IsNaN(n) || math.IsInf(n, 0) {
 			return nil, fmt.Errorf("invalid native floating result")
 		}
-		if kind == "float32" {
-			narrow := float32(n)
-			if math.IsInf(float64(narrow), 0) || float64(narrow) != n {
-				return nil, fmt.Errorf("invalid native float32 result")
-			}
-			if binaryRow {
-				return binary.LittleEndian.AppendUint32(nil, math.Float32bits(narrow)), nil
-			}
-			text = strconv.AppendFloat(nil, n, 'f', -1, 32)
-			break
+		narrow := kind == "float32"
+		if narrow && float64(float32(n)) != n {
+			return nil, fmt.Errorf("invalid native float32 result")
 		}
-		if binaryRow {
-			return binary.LittleEndian.AppendUint64(nil, math.Float64bits(n)), nil
-		}
-		text = strconv.AppendFloat(nil, n, 'f', -1, 64)
+		return appendFloatValue(nil, n, narrow, binaryRow), nil
 	case "json":
 		if kind != "json" {
 			return nil, fmt.Errorf("JSON/schema mismatch")
@@ -640,18 +630,7 @@ func (t *typedResult) appendValue(dst []byte, col kernel.Column, k byte, raw []b
 			text = strconv.AppendUint(text, n, 10)
 		}
 	case 3:
-		f := math.Float64frombits(binary.LittleEndian.Uint64(raw))
-		bits := 64
-		if col.Kind == "float32" {
-			bits = 32
-		}
-		if t.binary {
-			if bits == 32 {
-				return binary.LittleEndian.AppendUint32(dst, math.Float32bits(float32(f)))
-			}
-			return append(dst, raw...)
-		}
-		text = strconv.AppendFloat(text, f, 'f', -1, bits)
+		return appendFloatValue(dst, math.Float64frombits(binary.LittleEndian.Uint64(raw)), col.Kind == "float32", t.binary)
 	case 5, 6, 7:
 		return appendCalendarValue(dst, raw, col.Scale, t.binary)
 	case 8:
@@ -676,6 +655,21 @@ func (t *typedResult) appendValue(dst []byte, col kernel.Column, k byte, raw []b
 		text = raw
 	}
 	return appendLengthEncodedBytes(dst, text)
+}
+
+func appendFloatValue(dst []byte, value float64, narrow, binaryRow bool) []byte {
+	if binaryRow {
+		if narrow {
+			return binary.LittleEndian.AppendUint32(dst, math.Float32bits(float32(value)))
+		}
+		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(value))
+	}
+	bits := 64
+	if narrow {
+		bits = 32
+	}
+	var text [32]byte
+	return appendLengthEncodedBytes(dst, strconv.AppendFloat(text[:0], value, 'f', -1, bits))
 }
 
 func appendCalendarCell(dst []byte, cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte, error) {

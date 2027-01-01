@@ -430,6 +430,141 @@ func TestTypedStreamEdgeValues(t *testing.T) {
 	}
 }
 
+func TestFloatResultEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		kind, text string
+		value      float64
+		width      int
+	}{
+		{"float32", "0.1", float64(float32(0.1)), 4},
+		{"float32", "-0", math.Copysign(0, -1), 4},
+		{"float", "-0", math.Copysign(0, -1), 8},
+		{"float", "0." + strings.Repeat("0", 247) + "1", 1e-248, 8},
+		{"float", "0." + strings.Repeat("0", 248) + "1", 1e-249, 8},
+		{"float", "0." + strings.Repeat("0", 323) + "5", math.SmallestNonzeroFloat64, 8},
+		{"vector_metric", "1.25", 1.25, 8},
+	} {
+		col := kernel.Column{Kind: tc.kind}
+		raw := binary.LittleEndian.AppendUint64(nil, math.Float64bits(tc.value))
+		cell := kernel.Cell{Type: "float", Value: strconv.AppendFloat(nil, tc.value, 'g', -1, 64)}
+		for _, bin := range []bool{false, true} {
+			var header, want []byte
+			if bin {
+				header = []byte{0, 0}
+				if tc.width == 4 {
+					want = binary.LittleEndian.AppendUint32(bytes.Clone(header), math.Float32bits(float32(tc.value)))
+				} else {
+					want = append(bytes.Clone(header), raw...)
+				}
+			} else {
+				want = mysql.PutLengthEncodedString([]byte(tc.text))
+			}
+			row, err := encodeResultRow([]kernel.Column{col}, []kernel.Cell{cell}, bin)
+			if err != nil || !bytes.Equal(row, want) {
+				t.Fatalf("%s binary=%t value=%g: got %x want %x, err=%v", tc.kind, bin, tc.value, row, want, err)
+			}
+			if tc.kind != "vector_metric" {
+				builder := typedResult{binary: bin}
+				if got := builder.appendValue(header, col, 3, raw); !bytes.Equal(got, want) {
+					t.Fatalf("typed %s binary=%t value=%g: got %x want %x", tc.kind, bin, tc.value, got, want)
+				}
+			}
+		}
+	}
+
+	for _, tc := range []struct{ kind, raw, message string }{
+		{"float", "1e309", "cannot unmarshal number"},
+		{"float", "\"NaN\"", "cannot unmarshal string"},
+		{"float", "1e", "invalid character"},
+		{"float32", "0.1", "invalid native float32 result"},
+		{"float32", "3.5e38", "invalid native float32 result"},
+		{"decimal", "1", "invalid native floating result"},
+	} {
+		for _, bin := range []bool{false, true} {
+			row, err := encodeResultRow([]kernel.Column{{Kind: tc.kind}},
+				[]kernel.Cell{{Type: "float", Value: []byte(tc.raw)}}, bin)
+			if row != nil || err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("%+v binary=%t: row=%x err=%v", tc, bin, row, err)
+			}
+		}
+	}
+}
+
+func TestFloatResultClient(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	query := func(sql string) *mysql.Result {
+		t.Helper()
+		r, err := c.Execute(sql)
+		if err != nil {
+			t.Fatal(sql, err)
+		}
+		return r
+	}
+	query("CREATE TEMPORARY TABLE float_result(id INT, f FLOAT, d DOUBLE, display_f FLOAT(6,2), display_d DOUBLE(10,2))").Close()
+	query("INSERT INTO float_result VALUES (1,0.1,1e-20,1.25,-2.5),(2,NULL,NULL,NULL,NULL)").Close()
+	for _, tc := range []struct {
+		name, sql string
+		fields    int
+	}{
+		{"plain", "SELECT f,d FROM float_result ORDER BY id", 2},
+		{"display", "SELECT f,d,display_f,display_d FROM float_result ORDER BY id", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query("PREPARE float_stmt FROM '" + tc.sql + "'").Close()
+			stmt, err := c.Prepare(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			prepared, err := stmt.GetColumnFields()
+			if err != nil || len(prepared) != tc.fields {
+				t.Fatalf("prepare fields: %d, %v", len(prepared), err)
+			}
+			bin, err := stmt.Execute()
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct, named := query(tc.sql), query("EXECUTE float_stmt")
+			defer direct.Close()
+			defer named.Close()
+			defer bin.Close()
+			for entry, r := range []*mysql.Result{direct, named, bin} {
+				if r.RowNumber() != 2 || len(r.Fields) != tc.fields || len(direct.Fields) != tc.fields {
+					t.Fatalf("entry %d: rows=%d fields=%d", entry, r.RowNumber(), len(r.Fields))
+				}
+				for j, f := range r.Fields {
+					typ := []byte{mysql.MYSQL_TYPE_FLOAT, mysql.MYSQL_TYPE_DOUBLE}[j%2]
+					if f.Type != typ || !bytes.Equal(f.Dump(), direct.Fields[j].Dump()) || !bytes.Equal(f.Dump(), prepared[j].Dump()) {
+						t.Fatalf("entry %d field %d: %+v", entry, j, f)
+					}
+					if j >= 2 && (f.Decimal != 2 || f.ColumnLength != []uint32{6, 10}[j-2]) {
+						t.Fatalf("entry %d display field %d: %+v", entry, j, f)
+					}
+					want := [4]float64{0.1, 1e-20, 1.25, -2.5}
+					if entry == 2 {
+						want[0] = float64(float32(want[0]))
+					}
+					got, err := r.GetFloat(0, j)
+					null, nullErr := r.IsNull(1, j)
+					if err != nil || got != want[j] || nullErr != nil || !null {
+						t.Fatalf("entry %d field %d: value=%g want=%g null=%t %v %v", entry, j, got, want[j], null, err, nullErr)
+					}
+				}
+				t.Logf("float wire entry %d SHA256=%x", entry, streamHash(r))
+			}
+			if !bytes.Equal(streamHash(direct), streamHash(named)) {
+				t.Fatal("text result changed across SQL PREPARE")
+			}
+			query("DEALLOCATE PREPARE float_stmt").Close()
+		})
+	}
+	query("SELECT 9").Close()
+}
+
 func TestTimeResultRejectsInvalidJSON(t *testing.T) {
 	scale, invalidScale := uint32(3), uint32(7)
 	for _, tt := range []struct {
@@ -790,7 +925,7 @@ func TestJSONContinuationClient(t *testing.T) {
 				}
 			}
 		}
-		t.Logf("entry %d: %d ordered rows, all payloads verified", i, r.RowNumber())
+		t.Logf("continuation wire entry %d SHA256=%x", i, streamHash(r))
 	}
 	const held = jsonResultSpillLimit - 1
 	err = func() error {
@@ -823,6 +958,7 @@ func TestJSONContinuationClient(t *testing.T) {
 		if used := jsonResultSpillBytes.Load(); used != 0 {
 			t.Fatalf("failed execution retained %d bytes of staging", used)
 		}
+		t.Logf("late execution error %d/%s: %s", native.Code, native.State, native.Message)
 		query("SELECT 9")
 	}
 	checkLateError(c.Execute(lateSQL))

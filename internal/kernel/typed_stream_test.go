@@ -164,6 +164,31 @@ func TestTypedStreamFrameRejection(t *testing.T) {
 	}
 }
 
+func TestTypedFloatBatchValidation(t *testing.T) {
+	// One non-NULL value with the kind 3 eight-byte floating payload.
+	frame := make([]byte, 34)
+	frame[0], frame[4], frame[8], frame[13], frame[18] = 1, 1, 3, 1, 8
+	for _, tc := range []struct {
+		kind  string
+		value float64
+		valid bool
+	}{
+		{"float32", float64(float32(0.1)), true},
+		{"float32", 0.1, false},
+		{"float32", 3.5e38, false},
+		{"float", 0.1, true},
+		{"float", math.NaN(), false},
+		{"float", math.Inf(-1), false},
+	} {
+		binary.LittleEndian.PutUint64(frame[26:], math.Float64bits(tc.value))
+		reply := Reply{Columns: []Column{{Kind: tc.kind}}}
+		err := decodeTypedBatchView(&reply, []byte{3}, &typedWireReader{b: frame}, &TypedBatch{})
+		if tc.valid && err != nil || !tc.valid && (err == nil || err.Error() != "invalid typed float") {
+			t.Fatalf("%s value %g valid=%t: %v", tc.kind, tc.value, tc.valid, err)
+		}
+	}
+}
+
 func TestFetchRequestHandle(t *testing.T) {
 	for _, h := range []uint64{0, 1, 1<<53 + 1, math.MaxUint64} {
 		var req struct {
