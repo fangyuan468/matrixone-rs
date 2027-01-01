@@ -2143,6 +2143,29 @@ fn compile_extra_native_func(
             args: Vec::from(columns),
             kind,
         })
+    } else if name == "space" {
+        let [FunctionArg::Unnamed(FunctionArgExpr::Expr(count))] = args else {
+            return None;
+        };
+        // Other arguments need the scalar path's literal, coercion, or
+        // deferred evaluation rules.
+        let (slot, count_kind) = custom
+            .and_then(|lookup| lookup(count))
+            .or_else(|| slot_lookup(slot_index(count)?))?;
+        if !count_kind.is_integer() {
+            return None;
+        }
+        let kind =
+            crate::string_functions::validate(name, &[count], std::slice::from_ref(&count_kind))
+                .ok()?;
+        Some(BoundExpr::ScalarFunc {
+            func: NativeScalarFunc::Space,
+            args: vec![BoundExpr::Slot {
+                slot,
+                kind: count_kind,
+            }],
+            kind,
+        })
     } else if matches!(name, "nullif" | "ifnull") && args.len() == 2 {
         let FunctionArg::Unnamed(FunctionArgExpr::Expr(e0)) = &args[0] else {
             return None;

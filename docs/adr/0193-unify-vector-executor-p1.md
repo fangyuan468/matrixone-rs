@@ -19,6 +19,12 @@ MatrixOne 可见的 SQL 行为、错误码、SQLSTATE、列名标签与 MySQL wi
    - `route::select` 中的 Q6 `DecimalSum` 并行双扫保留独立数值累加特化，但元数据独立构造，不再寄生调用 `query::select_ordered(..., true, true, None)`；未提交写、特殊表源或索引点查直接下沉 `select_general`。
    - `engine.rs` 在进入 `select_general` 执行 CTE/派生表前通过 `authorize_query_relations` 完成全量关系权限与系统表可见性校验。
 
+## 整数列 SPACE
+
+投影和谓词直接绑定整数列槽位，在列批选中的行上调用共享的 `string_functions::space`。有符号和无符号列均保留原有空值和上限语义，超过 8000 仍可在执行期报错，因此继续受谓词移动检查约束。其他参数形状仍由标量求值器处理，保留字面量、转换和易变表达式的求值规则。写入和默认值等标量调用复用同一函数。
+
+固定 MO 的 `SpaceNumber` 从数值向量生成字符串，受选行和错误检查约束。DuckDB 的 `repeat` 同样从列批参数生成字符串，但有自己的长度规则。mors 使用已有的列批绑定和共享函数，保留固定 MO 的 `SPACE` 上限和错误语义。[MO 实现](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_unary.go#L4392-L4411) · [MO 原例](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/test/distributed/cases/function/func_string_space.result) · [DuckDB 实现](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/extension/core_functions/scalar/string/repeat.cpp#L34-L61)
+
 ## 后续演进
 
 阶段 A 第 2–4 刀将在 `execute/` 补齐通用聚合、窗口函数、外连接与集合运算后，整块删除老逐行执行器（`query.rs` / `aggregate.rs` / `join.rs` / `derived_query.rs` / `view_query.rs`）。

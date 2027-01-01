@@ -1003,3 +1003,143 @@ fn signed_column_if_counts_and_short_circuit() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn integer_column_space_path_and_guards() {
+    use super::expression::{expr_eval_counters, reset_expr_eval_counters};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let path = std::env::temp_dir().join(format!("mors-integer-space-{}", std::process::id()));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE widths (id INT PRIMARY KEY, n BIGINT, u BIGINT UNSIGNED, seconds INT)",
+        "CREATE TABLE selected_widths (id INT PRIMARY KEY)",
+        "INSERT INTO selected_widths VALUES (1), (3)",
+        "INSERT INTO widths VALUES (1, 3, 3, -1), (2, -2, NULL, 0), (3, NULL, 0, -1), (4, 8001, 18446744073709551615, 0), (5, 8000, 8000, 0)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+
+    let check = |label, expected| {
+        let (native, fallback) = expr_eval_counters();
+        eprintln!("{label}: native={native}, fallback={fallback}");
+        assert_eq!((native, fallback), expected);
+    };
+
+    for column in ["n", "u"] {
+        reset_expr_eval_counters();
+        let reply = session
+            .execute(
+                &format!(
+                    "SELECT SPACE({column}) AS pad FROM widths WHERE id IN (1, 2, 3, 5) ORDER BY id"
+                ),
+                &[],
+                false,
+            )
+            .unwrap();
+        let (second, third) = if column == "n" {
+            (Cell::Text(String::new()), Cell::Null)
+        } else {
+            (Cell::Null, Cell::Text(String::new()))
+        };
+        assert_eq!(reply.columns[0].name, "pad");
+        assert_eq!(reply.columns[0].kind, "varchar");
+        assert_eq!(reply.columns[0].length, None);
+        assert_eq!(
+            reply.rows,
+            vec![
+                vec![Cell::Text("   ".into())],
+                vec![second],
+                vec![third],
+                vec![Cell::Text(" ".repeat(8000))],
+            ]
+        );
+        check(column, (4, 0));
+    }
+
+    for (label, sql, rows, calls) in [
+        (
+            "predicate",
+            "SELECT id FROM widths WHERE id < 4 AND SPACE(n) = '   ' ORDER BY id",
+            vec![vec![Cell::Int(1)]],
+            3,
+        ),
+        (
+            "derived",
+            "SELECT pad FROM (SELECT id, SPACE(n) AS pad FROM widths WHERE id < 4) AS d WHERE id = 1",
+            vec![vec![Cell::Text("   ".into())]],
+            3,
+        ),
+        (
+            "unmatched join",
+            "SELECT w.id FROM widths w JOIN selected_widths k ON w.id=k.id WHERE SPACE(w.n) = '   ' ORDER BY w.id",
+            vec![vec![Cell::Int(1)]],
+            2,
+        ),
+        (
+            "unselected case arm",
+            "SELECT CASE WHEN id = 4 THEN '' ELSE SPACE(n) END FROM widths WHERE id IN (1,4) ORDER BY id",
+            vec![
+                vec![Cell::Text("   ".into())],
+                vec![Cell::Text(String::new())],
+            ],
+            1,
+        ),
+    ] {
+        reset_expr_eval_counters();
+        assert_eq!(session.execute(sql, &[], false).unwrap().rows, rows);
+        check(label, (calls, 0));
+    }
+
+    for column in ["n", "u"] {
+        reset_expr_eval_counters();
+        let error = session
+            .execute(
+                &format!("SELECT SPACE({column}) FROM widths WHERE id = 4"),
+                &[],
+                false,
+            )
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (20301, "HY000"));
+        assert!(
+            error
+                .message
+                .contains("greater than max allowed value 8000")
+        );
+        check("oversize", (1, 0));
+    }
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let reply = session
+        .execute("SELECT CASE WHEN id=1 THEN SPACE(n) ELSE SPACE(SLEEP(seconds)) END FROM widths WHERE id IN (1,2,4) ORDER BY id", &[], false)
+        .unwrap();
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![Cell::Text("   ".into())],
+            vec![Cell::Text(String::new())],
+            vec![Cell::Text(String::new())]
+        ]
+    );
+    assert_eq!(TEST_SLEEP_CALLS.get(), 2);
+    check("volatile count stays on fallback", (1, 2));
+
+    TEST_SLEEP_CALLS.set(0);
+    reset_expr_eval_counters();
+    let error = session
+        .execute(
+            "SELECT SPACE(SLEEP(seconds)) FROM widths WHERE id = 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    assert_eq!(TEST_SLEEP_CALLS.get(), 1);
+    check("volatile error stays on fallback", (0, 1));
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

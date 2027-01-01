@@ -456,6 +456,7 @@ pub(super) enum NativeScalarFunc {
     Concat,
     ConcatWs,
     Replace,
+    Space,
     Floor,
     Ceil,
     Sign,
@@ -713,7 +714,7 @@ impl BoundExpr {
         match self {
             Self::Slot { .. } | Self::Const(_) => true,
             // Coercion, comparisons across types, substring indexes and
-            // expanding strings can still fail for well-typed input.
+            // expanding strings (such as SPACE) can still fail for well-typed input.
             Self::ScalarFunc { func, args, kind } => {
                 let safe = match func {
                     NativeScalarFunc::Coalesce => args.iter().all(|e| e.kind() == kind),
@@ -1262,6 +1263,10 @@ impl BoundExpr {
                 } else {
                     Ok(left)
                 }
+            }
+            NativeScalarFunc::Space => {
+                let count = args[0].row_with_env(chunk, physical, env, cancel, patterns)?;
+                crate::string_functions::space(count)
             }
             NativeScalarFunc::Concat => {
                 let mut out = String::new();
@@ -1943,6 +1948,7 @@ impl BoundExpr {
                         | NativeScalarFunc::Concat
                         | NativeScalarFunc::ConcatWs
                         | NativeScalarFunc::Replace
+                        | NativeScalarFunc::Space
                         | NativeScalarFunc::StartsWith
                         | NativeScalarFunc::EndsWith
                         | NativeScalarFunc::Strcmp => {}

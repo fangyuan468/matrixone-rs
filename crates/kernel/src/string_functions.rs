@@ -962,7 +962,7 @@ fn repeat(value: &[u8], count: i64) -> Cell {
     byte_cell(value.repeat(count))
 }
 
-fn space(value: Cell) -> Result<Cell> {
+pub(crate) fn space(value: Cell) -> Result<Cell> {
     let count = match value {
         Cell::Null => return Ok(Cell::Null),
         Cell::UInt(n) => n,
